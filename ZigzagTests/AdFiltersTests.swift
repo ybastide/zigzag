@@ -485,6 +485,33 @@ struct AdFiltersTests {
         #expect(styles.filter { $0 == "{" }.count == 1)
     }
 
+    /// A rule's own style may hide or restyle, but one that could load an address or run past its rule is left out.
+    @Test func aStyleThatLoadsOrEscapesIsLeftOut() async throws {
+        Self.serveEverything(filters: Self.list("Test filters", """
+            www.youtube.com##.bad-url:style(background: url(https://evil.example/a.png) !important)
+            www.youtube.com##.bad-case:style(background: URL(//evil.example/a.png))
+            www.youtube.com##.bad-escape:style(background: u\\72l(//evil.example/a.png))
+            www.youtube.com##.bad-set:style(background: image-set("https://evil.example/a.png" 1x))
+            www.youtube.com##.bad-webkit-set:style(background: -webkit-image-set("https://evil.example/a.png" 1x))
+            www.youtube.com##.bad-paren:style(color: ()
+            www.youtube.com##.bad-quote:style(content: ")
+            www.youtube.com##.bad-comment:style(color: red /*)
+            www.youtube.com##.good-visibility:style(visibility: hidden !important)
+            www.youtube.com##.good-size:style(height: 0 !important; opacity: 0.5 !important)
+            www.youtube.com##.ad-box
+            """))
+        let (engine, directory) = makeEngine()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        engine.start()
+        try await waitUntilReady(engine)
+        let styles = await engine.injection(for: URL(string: "https://www.youtube.com/")!).styles
+        #expect(!styles.contains(".bad-"))
+        #expect(!styles.contains("evil.example"))
+        #expect(styles.contains(".good-visibility { visibility: hidden !important }"))
+        #expect(styles.contains(".good-size { height: 0 !important; opacity: 0.5 !important }"))
+        #expect(styles.contains(".ad-box { display: none !important; }"))
+    }
+
     // MARK: Pages
 
     private final class Loading: NSObject, WKNavigationDelegate {
