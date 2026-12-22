@@ -11,6 +11,7 @@ Every release of Zigzag, newest first. The app shows the notes for the version y
 ### Fixed
 - On Instagram, pausing and playing a reel opened from the feed no longer lags behind your clicks. Pausing a video let Zigzag change the page's frame rate, which hid the page for a moment just as you clicked again. A page where a video or sound has played now keeps its frame rate until you leave the tab or the page reloads, wherever the page puts the video. ([#1019](https://github.com/ZigaoWang/zigzag/issues/1019))
 - Open Section in Zigzag Mini now shows only the part you picked, laid out as it was on the page. Zooming or resizing the Mini scales it without changing its shape, scrolling stays inside it, and parts of a sidebar can be picked too. Thanks to [Lakeland97](https://github.com/Lakeland97). ([#998](https://github.com/ZigaoWang/zigzag/issues/998))
+- An extension's background can no longer open a WebSocket to any program on this Mac without being allowed to. Before, `ws://localhost` always connected; now, as for its requests, the extension needs access to that address, or both Settings › Privacy › Allow websites to reach apps on this Mac and its own Apps on This Mac switch in Settings › Extensions. Its sockets also no longer follow a redirect to another address, as in Chrome.
 
 ## [1.1.0] - 2026-12-18
 

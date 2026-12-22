@@ -160,6 +160,9 @@
   Test: LocalReceiversTests.theSiteDoorNeedsBothSwitches
 - Turned off again → every site is shut out, whatever it was allowed.
   Test: LocalReceiversTests.theMasterSwitchShutsEverySiteDoor
+- An extension's background opening a WebSocket to this Mac → only with that setting and the extension's own Apps on This Mac switch in Settings › Extensions both on, or with site access to that address, as for its requests; refused, the socket gets an error and closes.
+  Test: ExtensionLocalReceiversTests.anExtensionNeedsBothSwitches
+  Test: ExtensionBridgeTests.backgroundSocketsToThisMacNeedTheSwitches
 - A port browsers refuse (25, 587 and the like) → stays blocked, for sites and extensions.
   Test: LocalReceiversTests.aBlockedPortNeverLeaves
 - A helper's answer past 32 MB, or with more than 64 KB of headers → refused while it arrives, so a helper that streams without end cannot fill memory.

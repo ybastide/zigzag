@@ -31,6 +31,33 @@ struct ExtensionLocalReceiversTests {
         #expect(old.localReceivers == nil)
     }
 
+    @MainActor @Test func anExtensionNeedsBothSwitches() {
+        let library = Library.shared
+        let info = library.addProfile(name: "Extension local receivers test")
+        let installs = Profiles.shared.profile(info.id).installs
+        let id = "extension-local-receivers-test"
+        let name = "ExtensionLocalReceiversTests-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: name)!
+        let before = SitePermissions.defaults
+        SitePermissions.defaults = defaults
+        defer {
+            SitePermissions.defaults = before
+            defaults.removeScratchSuite(name)
+            installs.remove(id)
+            library.removeProfile(info.id)
+            library.finishedRemovingProfile(info.id)
+        }
+        installs.save(ExtensionInstalls.State(), for: id)
+
+        #expect(!LocalReceivers.allowsExtension(id, installs: installs), "off out of the box")
+        LocalReceivers.isEnabled = true
+        #expect(!LocalReceivers.allowsExtension(id, installs: installs), "the Settings switch alone isn't enough")
+        installs.setLocalReceivers(true, for: id)
+        #expect(LocalReceivers.allowsExtension(id, installs: installs))
+        LocalReceivers.isEnabled = false
+        #expect(!LocalReceivers.allowsExtension(id, installs: installs), "the Settings switch shuts every extension's door")
+    }
+
     @Test func aLoopbackExtensionRequestKeepsItsMethodHeadersBodyAndCredentials() throws {
         let url = URL(string: "http://localhost:9990/save")!
         let request = try BridgeExtensionFetch.localReceiverRequest(

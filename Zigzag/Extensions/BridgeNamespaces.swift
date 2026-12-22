@@ -1540,7 +1540,7 @@ final class BridgeExtensionFetch: BridgeNamespace {
         // This Mac is its own door, opened by the Settings switch and this extension's own, not by a manifest
         // permission. With either off, the call goes as it did before there was a door: host access decides.
         if LocalReceivers.isLoopback(url) {
-            guard LocalReceivers.isEnabled, host.installs.localReceivers(extensionID) else {
+            guard LocalReceivers.allowsExtension(extensionID, installs: host.installs) else {
                 guard let before = Self.withoutDoor(options) else { return ["fallback": true] }
                 return try await sendWithHostAccess(before, url: url, context: context, extensionID: extensionID, requestID: requestID)
             }

@@ -122,6 +122,12 @@ nonisolated enum LocalReceivers {
         isEnabled && SitePermissions.localReceivers(origin: origin, profile: profile)
     }
 
+    /// The same for an extension's own fetches and sockets: the Settings switch, and its own in Settings › Extensions.
+    @MainActor
+    static func allowsExtension(_ id: String, installs: ExtensionInstalls) -> Bool {
+        isEnabled && installs.localReceivers(id)
+    }
+
     /// The one thing a caller may replace, so the policy can be tested without a helper running.
     typealias Transport = @Sendable (URLRequest) async throws -> (Data, URLResponse)
 
