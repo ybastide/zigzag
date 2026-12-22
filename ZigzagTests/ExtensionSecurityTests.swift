@@ -822,6 +822,15 @@ struct ExtensionPermissionRequestTests {
         #expect(regranted.patterns.isEmpty)
     }
 
+    @Test func aRemovalThatStaysRebuildsUserScripts() {
+        let site = "https://ublacklist.github.io/*"
+        #expect(ExtensionHost.stayRemoved(permissions: [], patterns: [site], granted: (["userScripts"], [])))
+        #expect(ExtensionHost.stayRemoved(permissions: ["userScripts"], patterns: [], granted: ([], [site])))
+        #expect(ExtensionHost.stayRemoved(permissions: [], patterns: [site, "https://example.com/*"], granted: ([], [site])))
+        // Granted again by Zigzag's own change by the time it's looked at: nothing to rebuild.
+        #expect(!ExtensionHost.stayRemoved(permissions: ["userScripts"], patterns: [site], granted: (["userScripts"], [site])))
+    }
+
     @Test func anotherSiteAccessChoiceStartsOver() {
         let library = Library.shared
         let info = library.addProfile(name: "Permission request test")
