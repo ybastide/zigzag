@@ -2,8 +2,8 @@ import AppKit
 import UniformTypeIdentifiers
 import WebKit
 
-/// upload_file (#666): which files an app may hand a page. Only regular files your account can read, never from
-/// your keychains, SSH keys, Zigzag's own data or another browser's profiles, and only so much at once.
+/// upload_file (#666): which files an app may hand a page. Only regular files your account can read, never your
+/// keychains, keys, credentials, Mail or Messages, Zigzag's own data or another app's, and only so much at once.
 nonisolated enum MCPUploadFiles {
     static let maxFiles = 10
     static let maxMegabytes = 25
@@ -19,18 +19,41 @@ nonisolated enum MCPUploadFiles {
         let type: String
     }
 
-    /// Folders no upload is ever taken from, under `home`, with `support` for Zigzag's own data.
+    /// Folders and files no upload is ever taken from, under `home`, with `support` for Zigzag's own data.
     static func guardedFolders(home: URL, support: URL) -> [URL] {
         let library = home.appendingPathComponent("Library", isDirectory: true)
         let appSupport = library.appendingPathComponent("Application Support", isDirectory: true)
         let browsers = ChromiumImporter.browsers.map(\.root) + FirefoxImporter.browsers.map(\.root)
             + ["Microsoft Edge Beta", "Microsoft Edge Dev", "Microsoft Edge Canary", "Orion", "Zigzag", "Zigzag Dev"]
-        return [home.appendingPathComponent(".ssh"), home.appendingPathComponent(".gnupg"),
-                library.appendingPathComponent("Keychains"), URL(fileURLWithPath: "/Library/Keychains"),
-                library.appendingPathComponent("Safari"), library.appendingPathComponent("Containers/com.apple.Safari"),
-                library.appendingPathComponent("Cookies"), library.appendingPathComponent("WebKit"),
-                library.appendingPathComponent("HTTPStorages"), support]
-            + browsers.map { appSupport.appendingPathComponent($0, isDirectory: true) }
+        let credentials = [".ssh", ".gnupg", ".aws", ".azure", ".config", ".docker", ".kube", ".terraform.d", ".password-store",
+                           ".vault-token", ".zsh_sessions"]
+        let passwordManagers = ["1Password", "Bitwarden", "KeePassXC"]
+        return credentials.map { home.appendingPathComponent($0) }
+            + [library.appendingPathComponent("Keychains"), URL(fileURLWithPath: "/Library/Keychains"),
+               library.appendingPathComponent("Safari"), library.appendingPathComponent("Containers"),
+               library.appendingPathComponent("Group Containers"), library.appendingPathComponent("Mail"),
+               library.appendingPathComponent("Messages"), library.appendingPathComponent("Cookies"),
+               library.appendingPathComponent("WebKit"), library.appendingPathComponent("HTTPStorages"), support]
+            + (browsers + passwordManagers).map { appSupport.appendingPathComponent($0, isDirectory: true) }
+    }
+
+    /// Whether a file called `name`, in lowercase, holds credentials or shell history wherever it is.
+    static func isSecretName(_ name: String) -> Bool {
+        let names: Set = [".env", ".envrc", ".netrc", ".npmrc", ".pypirc", ".pgpass", ".git-credentials", ".zhistory", "fish_history"]
+        let extensions: Set = ["env", "pem", "p8", "p12", "pfx", "ppk", "kdbx"]
+        let keys = ["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"]
+        let ext = (name as NSString).pathExtension
+        return names.contains(name) || extensions.contains(ext) || name.hasPrefix(".env.")
+            || (name.hasPrefix(".") && name.hasSuffix("_history"))
+            || (ext != "pub" && keys.contains { name.hasPrefix($0) })
+    }
+
+    /// Whether the file at `path` is a .key that isn't a Keynote presentation, which is a zip archive.
+    static func isPrivateKey(_ path: String) -> Bool {
+        guard (path as NSString).pathExtension.lowercased() == "key" else { return false }
+        guard let handle = FileHandle(forReadingAtPath: path) else { return true }
+        defer { try? handle.close() }
+        return (try? handle.read(upToCount: 4)) != Data([0x50, 0x4B, 0x03, 0x04])
     }
 
     static var guarded: [URL] { guardedFolders(home: FileManager.default.homeDirectoryForCurrentUser, support: Paths.support) }
@@ -49,9 +72,11 @@ nonisolated enum MCPUploadFiles {
         return (standard.hasSuffix("/") ? standard : standard + "/").lowercased()
     }
 
-    /// Whether `path` is in one of `folders`, as given or wherever its links lead.
+    /// Whether `path` is in one of `folders` or has a secret's name, as given or wherever its links lead.
     static func isGuarded(_ path: String, resolved: String, folders: [URL]) -> Bool {
         let candidates = [comparable(path), comparable(resolved), ((path as NSString).standardizingPath + "/").lowercased()]
+        // realpath keeps macOS's /.nofollow/ prefix, which would hide the folder behind it.
+        if candidates.contains(where: { $0.hasPrefix("/.") || isSecretName(($0 as NSString).lastPathComponent) }) { return true }
         return folders.contains { folder in
             let guarded = comparable(folder.path)
             return candidates.contains { $0.hasPrefix(guarded) }
@@ -72,7 +97,7 @@ nonisolated enum MCPUploadFiles {
                 return .failure(.init("\(given) isn't a full path. Give the whole path, like \(home.path)/Documents/report.pdf."))
             }
             let shown = (path as NSString).lastPathComponent
-            let refused = MCPArgumentError("\(shown) is in a folder Zigzag never uploads from: keychains, SSH and GPG keys, Zigzag's own data and other browsers' profiles stay on this Mac.")
+            let refused = MCPArgumentError("\(shown) is a file, or in a folder, that Zigzag never uploads from this Mac: keychains, keys, passwords and other credentials, shell history, Mail and Messages, other apps' private data, Zigzag's own data and other browsers' profiles.")
             // Before anything else, so nothing is told of what's there.
             if isGuarded(path, resolved: path, folders: folders) { return .failure(refused) }
             var info = stat()
@@ -90,6 +115,7 @@ nonisolated enum MCPUploadFiles {
             guard FileManager.default.isReadableFile(atPath: real) else {
                 return .failure(.init("\(shown) can't be read with the person's account, so it can't be uploaded."))
             }
+            if isPrivateKey(real) { return .failure(refused) }
             let size = Int(info.st_size)
             guard size <= maxBytes else { return .failure(.init("\(shown) is \(megabytes(size)) MB. Zigzag uploads at most \(maxMegabytes) MB at once.")) }
             total += size
@@ -166,10 +192,10 @@ enum MCPUpload {
     /// The card on the tab: the app, the site and the files. Neither answer is the default, Escape is Don't Allow,
     /// and Allow takes no click for its first second. Allowed with the box checked, the app uploads to the site
     /// without asking until Zigzag quits.
-    static func ask(client: MCPClient, origin: String, site: String, files: [String], tab: Tab, in controller: BrowserWindowController) async -> Answer {
+    static func ask(client: MCPClient, origin: String, site: String, files: [MCPUploadFiles.File], tab: Tab, in controller: BrowserWindowController) async -> Answer {
         if AgentControl.shared.mayUpload(client, to: origin) { return .allowed }
         #if DEBUG
-        if let testAnswer { return testAnswer(site, files) }
+        if let testAnswer { return testAnswer(site, files.map(\.name)) }
         #endif
         let cancellation = QuestionCancellation()
         let timer = Task { @MainActor in
@@ -177,15 +203,21 @@ enum MCPUpload {
             if !Task.isCancelled { cancellation.cancel() }
         }
         defer { timer.cancel() }
-        let answer = await PermissionPrompt.ask(host: site, origin: origin, what: "", symbol: "arrow.up.doc", in: controller, tab: tab,
-                                                title: MCPUploadWords.question(app: client.name, site: site, files: files),
+        let answer = await PermissionPrompt.ask(host: site, origin: origin, answerKey: answerKey(origin: origin, files: files),
+                                                what: "", symbol: "arrow.up.doc", in: controller, tab: tab,
+                                                title: MCPUploadWords.question(app: client.name, site: site, files: files.map(\.name)),
                                                 actions: [.deny, .allow], canRemember: true, rememberTitle: MCPUploadWords.remember,
-                                                detail: MCPUploadWords.detail(files: files), cancellation: cancellation,
+                                                detail: MCPUploadWords.detail(site: site, files: files), detailLines: 4, cancellation: cancellation,
                                                 hasDefault: false, allowDelay: SignInCard.allowDelay)
         guard let answer else { return cancellation.isCancelled ? .unanswered : .declined }
         guard answer.action == PermissionAction.allow.id else { return .declined }
         if answer.remember { AgentControl.shared.allowUploads(client, to: origin) }
         return .allowed
+    }
+
+    /// Two uploads share one card only when they're the same files.
+    static func answerKey(origin: String, files: [MCPUploadFiles.File]) -> String {
+        ([origin] + files.map(\.url.path)).joined(separator: "\n")
     }
 }
 
@@ -205,9 +237,16 @@ enum MCPUploadWords {
         return String(localized: "Let \(name) upload these files to \(site)", comment: "Question on the card when an AI app wants to upload several files from your Mac to a site; a question mark follows, and the files' names are listed under it. Placeholders: the app's name as it gives it, the site, like example.com.")
     }
 
-    /// Under the question: the files by name, or with one, the site.
-    static func detail(files: [String]) -> String? {
-        files.count > 1 ? files.map(clipped).joined(separator: ", ") : nil
+    /// Under the question: the files by name, or with one, the site and where the file really is.
+    static func detail(site: String, files: [MCPUploadFiles.File]) -> String? {
+        if files.count == 1, let file = files.first { return site + "\n" + location(file.url.path) }
+        return files.isEmpty ? nil : files.map { clipped($0.name) }.joined(separator: ", ")
+    }
+
+    /// The path with ~ for your home folder, a long one cut in its middle so its start and the file's name stay.
+    static func location(_ path: String) -> String {
+        let short = (path as NSString).abbreviatingWithTildeInPath
+        return MCPBrowser.plain(short.count > 70 ? "\(short.prefix(24))…\(short.suffix(45))" : short)
     }
 
     static var remember: String {
