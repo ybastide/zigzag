@@ -161,11 +161,12 @@ var ZigzagAdEngine = (() => {
   }
 
   // A hiding rule goes into a style sheet as it is, and the engine's own check of a selector needs a document, which
-  // this context doesn't have: one that could close the rule and start another, or an at-rule, is left out.
+  // this context doesn't have: one that could close the rule and start another, or an at-rule, is left out. So is
+  // a `:style()` that could, or that calls a function: everything that loads from an address is one.
   function isPlainSelector(filter) {
     const selector = filter.getSelector();
     if (typeof selector !== 'string' || /[{}@;]/.test(selector)) return false;
-    return filter.style === undefined || !/[{}@]/.test(filter.style);
+    return filter.style === undefined || !/[{}@()[\]\\"']|\/\*/.test(filter.style);
   }
 
   function adopt(built) {

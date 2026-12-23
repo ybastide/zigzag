@@ -27,7 +27,7 @@ import WebKit
 /// with releases.
 ///
 /// What a list can do, then, whoever writes it (Zigzag's own included): name one of the scriptlets and hand it strings,
-/// and hide elements with a style sheet. It brings no code of its own: a filter's arguments only ever reach a scriptlet
+/// and hide or restyle elements. It brings no code of its own: a filter's arguments only ever reach a scriptlet
 /// as strings (ad-engine.js, scriptFor), and a style sheet runs nothing. The code that runs in pages is the scriptlets',
 /// and only a revision whose SHA-256 this release was built with is taken (`pinnedScriptletRevisions`): a download that
 /// is anything else, the CDN's or someone's in between, is never used. Without a pinned copy the lists still hide what
@@ -37,7 +37,8 @@ import WebKit
 /// Some scriptlets uBlock Origin runs only from its own lists (`requiresTrust`, the trusted-* ones: they set cookies,
 /// click, rewrite a page's scripts). Here too: a list that isn't uBlock Origin's, Zigzag's own included, has those
 /// lines left out before the engine takes it (ad-engine.js, withoutTrustedScriptlets). And a hiding rule whose
-/// selector holds `{`, `}`, `@` or `;` never reaches a style sheet, so a list can only hide, not write CSS of its own.
+/// selector or `:style()` could end the rule, or whose `:style()` calls a function such as `url()`, never reaches a
+/// style sheet (ad-engine.js, isPlainSelector): a list can hide or restyle what it names, not load anything.
 nonisolated enum AdFilterSources {
     struct List: Sendable {
         let id: String
