@@ -1,5 +1,6 @@
 # The suites GitHub Actions runs (.github/workflows/test.yml): quick ones with no page or animation timing, for
 # models, sync, history, downloads, imports, settings, strings and spec links. The full suite runs on our Macs.
+AdFiltersTests
 ArchiveTests
 ArcFolderTests
 ArcOpenTabsTests
@@ -20,13 +21,19 @@ DownloadPolicyTests
 DownloadReplaceTests
 DownloadRuleTests
 ExportTests
+ExtensionBridgeTests
+ExtensionLocalReceiversTests
+ExtensionPermissionRequestTests
 FirefoxDecryptionTests
 HistoryClustersTests
 HistoryMenuTests
 HistoryQueueTests
 HistoryStoreTests
 ImportAgainTests
+LiveFoldersTests
 LocalizationTests
+MCPUploadFilesTests
+MCPUploadTests
 OrionImportTests
 PasswordGeneratorTests
 PasswordHealthTests
