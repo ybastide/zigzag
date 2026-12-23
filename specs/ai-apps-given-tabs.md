@@ -65,7 +65,7 @@ In every choice but their own window, in the background.
   Test: MCPUploadPageTests.setsFilesAndFiresInputAndChange
 - A zone that takes dropped files, with no input → the files are dropped on it; a zone nothing takes them on → refused, saying so.
   Test: MCPUploadPageTests.dropsOnAZone
-- The first upload to a site → Zigzag's question on the tab names the app, the site and each file; neither answer is the default: Return does nothing, Escape is Don't Allow, and Allow takes no click for its first second.
+- The first upload to a site → Zigzag's question on the tab names the app, the site and each file, and with one file where it really is, links followed; neither answer is the default: Return does nothing, Escape is Don't Allow, and Allow takes no click for its first second.
   Test: MCPUploadTests.theCardNamesTheAppSiteAndFiles
 - Don't Allow, Escape, or no answer in 50 seconds → nothing is read or uploaded, and the app is told in plain words.
   Test: MCPUploadTests.deniedUploadSendsNothing
@@ -74,8 +74,14 @@ In every choice but their own window, in the background.
 - A folder, a path that isn't whole, a file that isn't there or isn't a regular file, or one the account can't read → refused before anyone is asked, saying why.
   Test: MCPUploadFilesTests.refusedPaths
   Test: MCPUploadTests.deniedUploadSendsNothing
-- Keychains, ~/.ssh, ~/.gnupg, Zigzag's own data or another browser's profiles, as given or through a link → refused, saying why, without telling whether the file is there.
+- Keychains, ~/.ssh, ~/.gnupg, credential folders like ~/.aws, ~/.config, ~/.docker and ~/.kube, password managers' data, Mail, Messages, ~/Library/Containers and Group Containers, Zigzag's own data or another browser's profiles, as given, in any case or through a link → refused, saying why, without telling whether the file is there.
   Test: MCPUploadFilesTests.refusedPaths
+  Test: MCPUploadFilesTests.credentialsRefused
+- A file named like a secret in any folder: .env files, .netrc, .npmrc, .pypirc, .git-credentials, shell history, private keys (.pem, .p12, .pfx, id_rsa and the like, but not .pub) → refused the same way. A .key file → refused unless it's a Keynote presentation.
+  Test: MCPUploadFilesTests.credentialsRefused
+  Test: MCPUploadFilesTests.ordinaryFilesPass
+- Two uploads asked at once for different files → each gets its own question.
+  Test: MCPUploadTests.differentFilesAskApart
 - More than 10 files, or more than 25 MB together → refused, saying so.
   Test: MCPUploadFilesTests.sizeLimit
 - An app's click on a file input or its label → not clicked; the answer says to use upload_file with its ref. A click or key that makes the page ask for a file → no file panel; the answer says the same.

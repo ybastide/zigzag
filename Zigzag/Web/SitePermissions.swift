@@ -1135,13 +1135,13 @@ final class PermissionPrompt: FloatingPanelView {
     /// filled answer). `chooser`: a dropdown that only picks, returned as `choice`, with no duration. The Remember
     /// checkbox (`rememberTitle`, else "Remember for this site") shows only when `canRemember`, checked to start when
     /// `remembersByDefault`. `detail` replaces the
-    /// site line with a sentence. A `.cancel` action takes the close button's place. Nil means Not Now.
+    /// site line with a sentence, of `detailLines` at most. A `.cancel` action takes the close button's place. Nil means Not Now.
     static func ask(host: String, origin: String? = nil, answerKey: String? = nil, what: String, symbol: String, icon: NSImage? = nil,
                     in controller: PromptHost, tab: Tab? = nil, title: String? = nil,
                     actions: [PermissionAction] = [.deny, .allow], menu: [PermissionAction] = [],
                     chooser: [PermissionAction] = [],
                     durations: [String]? = nil,
-                    canRemember: Bool = true, remembersByDefault: Bool = false, rememberTitle: String? = nil, detail: String? = nil,
+                    canRemember: Bool = true, remembersByDefault: Bool = false, rememberTitle: String? = nil, detail: String? = nil, detailLines: Int = 2,
                     cancellation: QuestionCancellation? = nil, hasDefault: Bool = true, allowDelay: TimeInterval = 0.5,
                     answered: @escaping () -> PermissionAnswer? = { nil }) async -> PermissionAnswer? {
         let remembers = canRemember && !controller.promptIsPrivate
@@ -1170,7 +1170,7 @@ final class PermissionPrompt: FloatingPanelView {
             setWaiting(questionsWaiting(in: controller) + 1, in: controller)
             let answer = await show(host: host, request: request,
                                   symbol: symbol, icon: icon, actions: actions, menu: menu, chooser: chooser,
-                                  canRemember: remembers, remembersByDefault: remembersByDefault, rememberTitle: rememberTitle, detail: detail,
+                                  canRemember: remembers, remembersByDefault: remembersByDefault, rememberTitle: rememberTitle, detail: detail, detailLines: detailLines,
                                   durations: durations,
                                   origin: origin, in: controller, tab: tab, cancellation: cancellation,
                                   hasDefault: hasDefault, allowDelay: allowDelay, answered: answered)
@@ -1197,7 +1197,7 @@ final class PermissionPrompt: FloatingPanelView {
 
     private static func show(host: String, request: String, symbol: String, icon: NSImage?, actions: [PermissionAction],
                              menu: [PermissionAction], chooser: [PermissionAction], canRemember: Bool, remembersByDefault: Bool = false,
-                             rememberTitle: String?, detail: String?,
+                             rememberTitle: String?, detail: String?, detailLines: Int,
                              durations: [String]? = nil,
                              origin: String?, in controller: PromptHost, tab: Tab?,
                              cancellation: QuestionCancellation? = nil, hasDefault: Bool = true, allowDelay: TimeInterval = 0.5,
@@ -1226,7 +1226,7 @@ final class PermissionPrompt: FloatingPanelView {
                 // A sentence wraps; a bare host keeps its end.
                 prompt.asker.lineBreakMode = .byWordWrapping
                 prompt.asker.usesSingleLineMode = false
-                prompt.asker.maximumNumberOfLines = 2
+                prompt.asker.maximumNumberOfLines = detailLines
             }
             prompt.askingHost = host
             prompt.askingOrigin = origin
