@@ -298,6 +298,7 @@ extension ZigzagBackup {
         }
         if useSettings, let settings = backup.settings {
             apply(settings, to: .standard, profiles: Set(library.profiles.map(\.id)), icons: icons)
+            ContentBlocker.changed.send()
             if let engine = settings.searchEngine, engine != .fromExtension { library.searchEngine = engine }
             if let language = settings.language, Bundle.main.localizations.contains(language) { AppLanguage.chosen = language }
             undo?.record(settingsCame: true)

@@ -9,11 +9,11 @@ import WebKit
 /// filter lists, which is how every major blocker keeps YouTube's ads out. Ghostery's adblocker engine
 /// (Resources/AdEngine) matches them; each page is handed what its own site needs as it starts to load (PageFilters).
 ///
-/// The lists and the scriptlets come from their publishers, not with Zigzag: they're downloaded at launch and again as
-/// they expire, kept when a download fails, and swapped in whole once the engine has taken them. So the lists' fixes
-/// (YouTube's, most often) arrive within hours, without an update to Zigzag. The engine is MPL-2.0 and ships as its
-/// own, unmodified file. The lists and the scriptlets (GPL-3.0) never ship in Zigzag: each Mac downloads them, as
-/// every blocker's users do; a first launch has them a few seconds in.
+/// The lists and the scriptlets come from their publishers, not with Zigzag: while blocking is on, they're
+/// downloaded at launch and again as they expire, kept when a download fails, and swapped in whole once the engine has
+/// taken them. So the lists' fixes (YouTube's, most often) arrive within hours, without an update to Zigzag. The engine
+/// is MPL-2.0 and ships as its own, unmodified file. The lists and the scriptlets (GPL-3.0) never ship in Zigzag: each
+/// Mac downloads them, as every blocker's users do; a first launch has them a few seconds in.
 ///
 /// Zigzag's own fixes for sites its blocking gets in the way of are a list too, "Zigzag fixes", in the same syntax:
 /// site/filters/zigzag-fixes.txt, published at zigzagbrowser.com/filters/zigzag-fixes.txt with the website, and in the
@@ -311,8 +311,13 @@ nonisolated final class AdEngine: @unchecked Sendable {
     // MARK: Starting
 
     /// Takes the lists Zigzag has, ready-built if this engine built them before, then checks for newer ones.
+    /// Does nothing while already running.
     func start() {
+        guard timer == nil else { return }
+        withRetry { $0.stopped = false }
         queue.async { [self] in
+            // Started before: the lists in use then still are.
+            guard self.context == nil else { return }
             let started = Date()
             guard let context = makeContext() else { return }
             self.context = context
@@ -341,6 +346,14 @@ nonisolated final class AdEngine: @unchecked Sendable {
         timer.setEventHandler { [weak self] in self?.refresh() }
         timer.resume()
         self.timer = timer
+    }
+
+    /// No more downloads until the next `start`; one already under way finishes. The lists in use stay.
+    func stop() {
+        timer?.cancel()
+        timer = nil
+        withRetry { $0.stopped = true }
+        stopRetrying()
     }
 
     private struct EngineInfo: Codable {
@@ -507,7 +520,7 @@ nonisolated final class AdEngine: @unchecked Sendable {
         // shortly, leave it to that.
         if !force, let asking = withRetry({ $0.running ? $0.last : nil }) {
             if await asking.value { changed = true }
-        } else if force || !withRetry({ $0.pending != nil }), await updateScriptlets() {
+        } else if force || !withRetry({ $0.pending != nil || $0.stopped }), await updateScriptlets() {
             changed = true
         }
         writeFetched(fetched)
@@ -531,6 +544,8 @@ nonisolated final class AdEngine: @unchecked Sendable {
         var running = false
         /// The fetch running now; the next one waits for it, so one revision is never downloaded twice at once.
         var last: Task<Bool, Never>?
+        /// Set by `stop`: nothing is asked again until `start`.
+        var stopped = false
     }
     private let retryLock = NSLock()
     private var retryState = Retry()
@@ -539,7 +554,7 @@ nonisolated final class AdEngine: @unchecked Sendable {
     /// Fetches the pinned scriptlets now if they're missing, and builds with them once they're here.
     func ensureScriptlets() {
         guard needsScriptlets, let asking = withRetry({ state -> Task<Bool, Never>? in
-            guard !state.running else { return nil }
+            guard !state.running, !state.stopped else { return nil }
             state.running = true
             return fetch(after: &state)
         }) else { return }
@@ -589,7 +604,7 @@ nonisolated final class AdEngine: @unchecked Sendable {
     private func retryLater() {
         let work = DispatchWorkItem { [weak self] in self?.retried() }
         let start = withRetry { state -> (delay: TimeInterval, watch: Bool)? in
-            guard state.pending == nil else { return nil }
+            guard state.pending == nil, !state.stopped else { return nil }
             let delay = retryDelays[min(state.attempt, retryDelays.count - 1)]
             state.attempt += 1
             state.pending = work

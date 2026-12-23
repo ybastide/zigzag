@@ -150,10 +150,10 @@ connections Zigzag makes on its own, apart from the pages you open:
   that names a suggestions address; with any other engine, nothing is sent. Turn them off in Settings › Search.
 - **Site icons.** Icons come from each site itself, also for pinned tabs, favorites and imported bookmarks you
   haven't opened yet.
-- **Filter lists.** At launch and then as they expire, every few hours to once a day, Zigzag downloads uBlock
-  Origin's filter lists from uBlock Origin's own addresses (GitHub Pages, Cloudflare Pages or jsDelivr) and its
-  scriptlets from Ghostery's CDN. It also downloads Zigzag's own short list of site fixes from zigzagbrowser.com.
-  The requests carry no cookies, and nothing about you or your browsing.
+- **Filter lists.** While ad blocking is on, at launch and then as they expire, every few hours to once a day, Zigzag
+  downloads uBlock Origin's filter lists from uBlock Origin's own addresses (GitHub Pages, Cloudflare Pages or
+  jsDelivr) and its scriptlets from Ghostery's CDN. It also downloads Zigzag's own short list of site fixes from
+  zigzagbrowser.com. The requests carry no cookies, and nothing about you or your browsing.
 - **Extensions.** Installing one downloads it from the Chrome Web Store, or from addons.mozilla.org for a Firefox
   add-on. At launch, at most once a day, Zigzag asks the Chrome Web Store whether your extensions from it have
   updates, which sends their IDs and versions to Google.

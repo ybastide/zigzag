@@ -94,3 +94,7 @@
   Test: ServiceTransportTests.zigzagsOwnServicesAreHTTPSOnly
 - Ad-filter and scriptlet downloads, and the icons fetched while setting up → sent with the user agent a page here sends, never the app's name.
   Test: AdFiltersTests.listDownloadsSendThePageUserAgent
+- Ad blocking off → no ad-filter or scriptlet list is downloaded, at launch or later; turning it on downloads them then, and turning it off stops the updates.
+  Test: AdFiltersTests.withBlockingOffNothingIsDownloaded
+  Test: AdFiltersTests.stoppingEndsTheDownloadsAndStartingAgainKeepsTheLists
+  Test: AdFiltersTests.stoppingEndsTheScriptletRetries
