@@ -68,7 +68,7 @@ final class AutoPictureInPicture {
     }
 
     private func appWillResign() {
-        debugLog("autopip: Zigzag going to the background (on=\(Self.isOn) front=\(Self.front()?.tab.displayTitle ?? "none"))")
+        debugLog("autopip: Lacet going to the background (on=\(Self.isOn) front=\(Self.front()?.tab.displayTitle ?? "none"))")
         guard Self.isOn, let (tab, controller) = Self.front() else { return }
         leaving = tab
         leavingIn = controller

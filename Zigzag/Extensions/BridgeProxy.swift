@@ -178,7 +178,7 @@ final class BridgeProxy: BridgeNamespace {
         if let holder, let value = settings[holder], case .script = try? ProxyRules.parse(value) {
             return "\(host?.displayName(for: holder) ?? holder), proxy script"
         }
-        if case .refusedFromExtension(let name) = route(for: URL(string: "https://example.com/")!) { return "\(name) set one Zigzag can't use" }
+        if case .refusedFromExtension(let name) = route(for: URL(string: "https://example.com/")!) { return "\(name) set one Lacet can't use" }
         return nil
     }
 
@@ -247,7 +247,7 @@ final class BridgeProxy: BridgeNamespace {
             tunnel = made
             return made
         } catch {
-            report(ProxyFailure(error: "net::ERR_PROXY_CONNECTION_FAILED", details: "Zigzag couldn't start its proxy script runner: \(error)", fatal: true))
+            report(ProxyFailure(error: "net::ERR_PROXY_CONNECTION_FAILED", details: "Lacet couldn't start its proxy script runner: \(error)", fatal: true))
             return nil
         }
     }
@@ -406,7 +406,7 @@ enum ProxyRules {
             }
             guard let first = servers.first else { throw BridgeError("fixed_servers needs a proxy server") }
             guard servers.allSatisfy({ $0 == first }) else {
-                throw BridgeError("Zigzag uses one proxy server for all addresses: give singleProxy, or the same server for each scheme")
+                throw BridgeError("Lacet uses one proxy server for all addresses: give singleProxy, or the same server for each scheme")
             }
             return .fixed(first, excluded: excludedDomains(rules["bypassList"] as? [String] ?? []))
         case "pac_script":
@@ -416,9 +416,9 @@ enum ProxyRules {
             if let text = script.string("url"), let url = URL(string: text), ["http", "https", "data"].contains(url.scheme?.lowercased() ?? "") {
                 return .script(PacSource(data: nil, url: url, mandatory: mandatory))
             }
-            throw BridgeError("pac_script needs pacScript.data, or a pacScript.url Zigzag can fetch (http, https or data)")
+            throw BridgeError("pac_script needs pacScript.data, or a pacScript.url Lacet can fetch (http, https or data)")
         case "auto_detect":
-            throw BridgeError("Zigzag can't detect proxies on its own: use \"system\" for the Mac's network settings")
+            throw BridgeError("Lacet can't detect proxies on its own: use \"system\" for the Mac's network settings")
         default:
             throw BridgeError("Invalid proxy mode")
         }
@@ -428,7 +428,7 @@ enum ProxyRules {
     static func server(_ object: [String: Any]) throws -> ProxyServer {
         let scheme = (object.string("scheme") ?? "http").lowercased()
         guard let kind = ProxyServer.Kind(rawValue: scheme) else {
-            throw BridgeError("Zigzag doesn't support \(scheme) proxies: use http, https or socks5")
+            throw BridgeError("Lacet doesn't support \(scheme) proxies: use http, https or socks5")
         }
         let host = (object.string("host") ?? "").trimmingCharacters(in: .whitespaces)
         // An IPv6 address may come in brackets, as in an address.

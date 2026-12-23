@@ -7,12 +7,12 @@ import Testing
 @MainActor
 struct HeadlessTests {
     @Test func openedForItByTheArgumentOnly() {
-        #expect(Headless.isAsked(by: ["/Applications/Zigzag.app/Contents/MacOS/Zigzag", "--headless"]))
-        #expect(Headless.isAsked(by: ["Zigzag", "-NSDocumentRevisionsDebugMode", "YES", "--headless"]))
-        #expect(!Headless.isAsked(by: ["Zigzag"]))
+        #expect(Headless.isAsked(by: ["/Applications/Lacet.app/Contents/MacOS/Lacet", "--headless"]))
+        #expect(Headless.isAsked(by: ["Lacet", "-NSDocumentRevisionsDebugMode", "YES", "--headless"]))
+        #expect(!Headless.isAsked(by: ["Lacet"]))
         // The app's own path is never an argument, whatever it's called.
         #expect(!Headless.isAsked(by: ["--headless"]))
-        #expect(!Headless.isAsked(by: ["Zigzag", "--headless-not"]))
+        #expect(!Headless.isAsked(by: ["Lacet", "--headless-not"]))
     }
 
     /// Needs both switches: AI apps allowed, and in the background.

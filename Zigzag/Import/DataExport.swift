@@ -293,7 +293,7 @@ nonisolated enum ExportWriter {
                       exists: (URL) -> Bool = { FileManager.default.fileExists(atPath: $0.path) }) -> Failure? {
         guard let first = files.first else { return nil }
         let folder = first.url.deletingLastPathComponent()
-        let staging = folder.appendingPathComponent(".Zigzag Export \(UUID().uuidString)", isDirectory: true)
+        let staging = folder.appendingPathComponent(".Lacet Export \(UUID().uuidString)", isDirectory: true)
         guard (try? FileManager.default.createDirectory(at: staging, withIntermediateDirectories: false)) != nil else {
             return Failure(failed: first.url.lastPathComponent)
         }

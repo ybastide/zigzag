@@ -165,7 +165,7 @@ struct AIUseStripShots {
                 AgentControl.shared.idleAfter = 30
                 let card = controller.root.card
                 let topBefore = card.webView.map { $0.convert($0.bounds, to: card).minY } ?? -1
-                _ = await MCPBrowser.run(.type(nil, .selector("#q"), text: "Zigzag", clear: true, submit: false), client: app)
+                _ = await MCPBrowser.run(.type(nil, .selector("#q"), text: "Lacet", clear: true, submit: false), client: app)
                 #expect(strip(controller)?.debugText == "Test App is typing in “Search Wikipedia”")
                 try checkGeometry(controller)
                 #expect(card.isUsedByApp)

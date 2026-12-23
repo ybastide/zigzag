@@ -32,7 +32,7 @@ struct MiniLinkWakeTests {
     @Test func theDockNotificationsAndZigzagItselfNeverWait() {
         #expect(!waits(click: 0.05, key: 30, modifier: 40, (false, "Dock")))
         #expect(!waits(click: 0.05, key: 30, modifier: 40, (false, "NotificationCenter")))
-        #expect(!waits(click: 0.05, key: 30, modifier: 40, (true, "Zigzag")))
+        #expect(!waits(click: 0.05, key: 30, modifier: 40, (true, "Lacet")))
     }
 
     @Test func missionControlNeverWaits() {
@@ -49,7 +49,7 @@ struct MiniLinkWakeTests {
             ("Spotlight or a shortcut", 0.3, 0.05, 10, (false, "Spotlight"), false, false),
             ("the Dock", 0.05, 30, 40, (false, "Dock"), false, false),
             ("a notification", 0.05, 30, 40, (false, "NotificationCenter"), false, false),
-            ("a click on a Zigzag window", 0.05, 30, 40, (true, "Zigzag"), false, false),
+            ("a click on a Lacet window", 0.05, 30, 40, (true, "Lacet"), false, false),
             ("Mission Control or App Exposé", 0.05, 30, 40, (false, "WeChat"), true, false),
         ]
         for (way, click, key, modifier, owner, missionControl, holds) in ways {

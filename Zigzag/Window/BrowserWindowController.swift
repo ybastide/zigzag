@@ -3266,7 +3266,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         let tab = tabManager.selectedTab
         // Every title change makes AppKit lay out the title bar again, so skip no-op changes. Setting `representedURL`
         // does too, even to nil, so it's never set: no document icon.
-        let title = tab?.displayTitle ?? "Zigzag"
+        let title = tab?.displayTitle ?? "Lacet"
         if window?.title != title { window?.title = title }
         // Lets accessibility clients (1Password, Raycast, Shortcuts) know which page is showing.
         window?.setAccessibilityDocument(tab?.url?.absoluteString)

@@ -161,8 +161,8 @@ struct FirefoxSurfaceTests {
     @Test func getBrowserInfoAnswersAsZigzag() {
         let context = Self.firefoxWorld(manifest: Self.firefoxManifest)
         context.evaluateScript("var __info = null; browser.runtime.getBrowserInfo().then((info) => { __info = info; });")
-        #expect(context.evaluateScript("__info.name")?.toString() == "Zigzag")
-        #expect(context.evaluateScript("__info.vendor")?.toString() == "Zigzag")
+        #expect(context.evaluateScript("__info.name")?.toString() == "Lacet")
+        #expect(context.evaluateScript("__info.vendor")?.toString() == "Lacet")
         #expect(context.evaluateScript("__info.buildID")?.toString() == "")
         // The app's version, as ExtensionBridge.swift writes it in — never the extension manifest's.
         #expect(context.evaluateScript("__info.version")?.toString() == ExtensionBridgeScript.firefoxAppVersion)

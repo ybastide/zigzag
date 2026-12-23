@@ -5,8 +5,8 @@
 # Keep it short: everything people read goes through String(localized:). Say why above each group.
 
 # Brands read the same in every language.
-*: Zigzag
-*: Zigzag Dev
+*: Lacet
+*: Lacet Dev
 *: GitHub
 
 # Debug-only tools, never in a release.

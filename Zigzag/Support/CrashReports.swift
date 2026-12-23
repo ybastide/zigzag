@@ -42,11 +42,11 @@ final class CrashReports: NSObject, MXMetricManagerSubscriber {
         var parts: [String] = []
         for crash in payload.crashDiagnostics ?? [] {
             let meta = crash.metaData
-            parts.append("Crash in Zigzag \(meta.applicationBuildVersion): \(crash.exceptionType.map { "exception \($0)" } ?? "")"
+            parts.append("Crash in Lacet \(meta.applicationBuildVersion): \(crash.exceptionType.map { "exception \($0)" } ?? "")"
                 + "\(crash.signal.map { " signal \($0)" } ?? "")\(crash.terminationReason.map { ", \($0)" } ?? "")")
         }
         for hang in payload.hangDiagnostics ?? [] {
-            parts.append("Freeze of \(hang.hangDuration.formatted()) in Zigzag \(hang.metaData.applicationBuildVersion)")
+            parts.append("Freeze of \(hang.hangDuration.formatted()) in Lacet \(hang.metaData.applicationBuildVersion)")
         }
         return parts.joined(separator: "\n")
     }

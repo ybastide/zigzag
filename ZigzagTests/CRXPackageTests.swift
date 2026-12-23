@@ -225,7 +225,7 @@ struct CRXFileInstallTests {
         #expect(prepared.fromFile && !prepared.isStoreSigned)
         let content = ExtensionSheet.content(for: prepared, installedVersion: nil)
         #expect(!content.returnConfirms)
-        #expect(content.note == "This file isn’t from the Chrome Web Store. Add it only if you trust where it came from. Zigzag won’t update it.")
+        #expect(content.note == "This file isn’t from the Chrome Web Store. Add it only if you trust where it came from. Lacet won’t update it.")
         guard case .success = await ExtensionStore.finishInstall(prepared, in: work.profile) else {
             Issue.record("the file didn't install")
             return
@@ -272,7 +272,7 @@ struct CRXFileInstallTests {
         let older = try await Self.prepared(try Self.crx("1.0", storeSigned: true).data)
         #expect(older.id == newer.id && older.isStoreSigned)
         let content = ExtensionSheet.content(for: older, installedVersion: ExtensionStore.package(older.id)?.version)
-        #expect(content.note == "Added from a file, so Zigzag won’t update it from the Chrome Web Store. It replaces the version installed now: 2.0 → 1.0.")
+        #expect(content.note == "Added from a file, so Lacet won’t update it from the Chrome Web Store. It replaces the version installed now: 2.0 → 1.0.")
         #expect(!content.returnConfirms)
         guard case .success = await ExtensionStore.finishInstall(older, in: work.profile) else {
             Issue.record("the file didn't replace it")

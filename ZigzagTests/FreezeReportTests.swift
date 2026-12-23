@@ -10,13 +10,13 @@ struct FreezeReportTests {
     private let app = MainThreadStack.appImage
 
     @Test func swiftNamesComeOutShort() {
-        #expect(MainThreadStack.shortName("Zigzag.BrowserWindowController.showPages(animated: Swift.Bool) -> ()") == "BrowserWindowController.showPages")
-        #expect(MainThreadStack.shortName("static Zigzag.DarkPages.attach(to: __C.WKWebView) -> ()") == "DarkPages.attach")
-        #expect(MainThreadStack.shortName("partial apply for closure #26 (Zigzag.TabManager.Change) -> () in Zigzag.BrowserWindowController.init(tabManager: Zigzag.TabManager) -> Zigzag.BrowserWindowController")
+        #expect(MainThreadStack.shortName("Lacet.BrowserWindowController.showPages(animated: Swift.Bool) -> ()") == "BrowserWindowController.showPages")
+        #expect(MainThreadStack.shortName("static Lacet.DarkPages.attach(to: __C.WKWebView) -> ()") == "DarkPages.attach")
+        #expect(MainThreadStack.shortName("partial apply for closure #26 (Lacet.TabManager.Change) -> () in Lacet.BrowserWindowController.init(tabManager: Lacet.TabManager) -> Lacet.BrowserWindowController")
                 == "BrowserWindowController.init")
-        #expect(MainThreadStack.shortName("function signature specialization <Arg[1] = Dead> of static Zigzag.DarkPages.(isOurs in _3C1A2B)(__C.WKUserScript) -> Swift.Bool")
+        #expect(MainThreadStack.shortName("function signature specialization <Arg[1] = Dead> of static Lacet.DarkPages.(isOurs in _3C1A2B)(__C.WKUserScript) -> Swift.Bool")
                 == "DarkPages.isOurs")
-        #expect(MainThreadStack.shortName("generic specialization <Swift.Array<Swift.Int>> of Zigzag.TabTree.levels(Swift.Array<Zigzag.TabTree.Node>) -> Swift.Dictionary<Foundation.UUID, Swift.Int>") == "TabTree.levels")
+        #expect(MainThreadStack.shortName("generic specialization <Swift.Array<Swift.Int>> of Lacet.TabTree.levels(Swift.Array<Lacet.TabTree.Node>) -> Swift.Dictionary<Foundation.UUID, Swift.Int>") == "TabTree.levels")
     }
 
     @Test func otherNamesKeepWhatTheySay() {
@@ -114,7 +114,7 @@ struct FreezeReportTests {
         let opened = Date().addingTimeInterval(-30)
         let lines = ProblemReport.scrollSettings(dark: .system, bar: .autohide, swipes: true, held: held, since: opened)
         #expect(lines == ["Dark pages system", "Address bar above the page, Autohide", "Swipe between pages on",
-                          "Held near 60 fps: 2 sites, since Zigzag opened amazon.com"])
+                          "Held near 60 fps: 2 sites, since Lacet opened amazon.com"])
         // Sites held before Zigzag opened are only counted.
         #expect(ProblemReport.scrollSettings(dark: .off, bar: .off, swipes: false, held: held, since: Date()).last == "Held near 60 fps: 2 sites")
         #expect(ProblemReport.scrollSettings(dark: .off, bar: .off, swipes: false, held: .init(), since: opened).last == "Held near 60 fps: none")
@@ -125,14 +125,14 @@ struct FreezeReportTests {
         held.insert("github.com", reason: .scrolling, now: Date().addingTimeInterval(-10))
         held.insert("youtube.com", reason: .input)
         let lines = ProblemReport.scrollSettings(dark: .off, bar: .off, swipes: false, held: held, since: Date().addingTimeInterval(-30))
-        #expect(lines.last == "Held near 60 fps: 2 sites, since Zigzag opened youtube.com (after clicks and keys), github.com (scrolling)")
+        #expect(lines.last == "Held near 60 fps: 2 sites, since Lacet opened youtube.com (after clicks and keys), github.com (scrolling)")
     }
 
     @MainActor @Test func theReportSaysASiteHeldForLateAnswers() {
         var held = FramePacing.HeldSites()
         held.insert("youtube.com", reason: .answers)
         let lines = ProblemReport.scrollSettings(dark: .off, bar: .off, swipes: false, held: held, since: Date().addingTimeInterval(-30))
-        #expect(lines.last == "Held near 60 fps: 1 site, since Zigzag opened youtube.com (answering clicks late)")
+        #expect(lines.last == "Held near 60 fps: 1 site, since Lacet opened youtube.com (answering clicks late)")
     }
 
     /// A report says where each window's space swipe stands, so swipes that stopped can be told apart (#775).
@@ -190,7 +190,7 @@ struct StallNoteTests {
     /// Mac short of memory (#716); one spent working doesn't say its CPU time.
     @Test func aStallSaysWhetherItWasWaitingInTheBackgroundOrShortOfMemory() {
         #expect(Stalls.detail(ms: 2326, working: 41.4, inBackground: true, lowMemory: true, event: nil, marks: [], more: 0, longest: 0)
-                == "2326 ms, 41 ms of it working, Zigzag in the background, Mac low on memory")
+                == "2326 ms, 41 ms of it working, Lacet in the background, Mac low on memory")
         #expect(Stalls.detail(ms: 90, working: 85, event: "a scroll", marks: ["address change"], more: 0, longest: 0)
                 == "90 ms, handling a scroll, in address change")
         #expect(Stalls.detail(ms: 300, working: 20, lowMemory: true, event: nil, marks: [], more: 2, longest: 900)

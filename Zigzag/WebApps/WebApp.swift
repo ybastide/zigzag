@@ -88,7 +88,7 @@ nonisolated enum WebApps {
         id.count == 16 && id.allSatisfy { ("0"..."9").contains($0) || ("a"..."f").contains($0) }
     }
 
-    /// Each app's bundle id, under the Zigzag that made it: wang.zigao.zigzag.app.<id>.
+    /// Each app's bundle id, under the Zigzag that made it: com.github.ybastide.lacet.app.<id>.
     static func bundleIdentifier(host: String, id: String) -> String { "\(host).app.\(id)" }
 
     /// ~/Applications/Zigzag Apps (the dev build's, Zigzag Dev Apps). Debug builds take ZIGZAG_WEBAPPS_DIR instead, so
@@ -99,7 +99,7 @@ nonisolated enum WebApps {
             return URL(fileURLWithPath: custom, isDirectory: true)
         }
         #endif
-        let name = Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? "Zigzag"
+        let name = Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? "Lacet"
         return FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Applications", isDirectory: true)
             .appendingPathComponent("\(name) Apps", isDirectory: true)

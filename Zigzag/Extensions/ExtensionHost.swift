@@ -1316,7 +1316,7 @@ final class ExtensionHost: NSObject {
     private var popupRequest: PopupRequest?
     private static var onePasswordTrust = OnePasswordTrust()
     private var popupShownAt: Date?
-    static let log = Logger(subsystem: "wang.zigao.zigzag", category: "extensions")
+    static let log = Logger(subsystem: "com.github.ybastide.lacet", category: "extensions")
     weak var lastAction: WKWebExtension.Action?
     /// A popup showing. Kept here rather than asked of WebKit: asking an action for its popup makes WebKit build one
     /// (a hidden page that runs) when there isn't one.
@@ -1552,7 +1552,7 @@ final class ExtensionHost: NSObject {
             }
         case .turnedAway:
             if wasConnected {
-                ExtensionLog.write("1Password turned one connection away after another got through; not asking to add Zigzag")
+                ExtensionLog.write("1Password turned one connection away after another got through; not asking to add Lacet")
                 return
             }
             // Wait: a success on another connection means 1Password was just slow.
@@ -2075,7 +2075,7 @@ extension ExtensionHost: WKWebExtensionControllerDelegate {
             ?? ([WindowManager.shared.keyController].compactMap { $0 } + WindowManager.shared.controllers).first(where: seen)
         let fromPin = request?.fromPin == true && request?.controller === controller
         guard let place = controller?.popupAnchor(forPin: fromPin ? context.uniqueIdentifier : nil), place.view.window != nil else {
-            completionHandler(NSError(domain: "Zigzag", code: 2, userInfo: [NSLocalizedDescriptionKey: "No window to show the popup in"]))
+            completionHandler(NSError(domain: "Lacet", code: 2, userInfo: [NSLocalizedDescriptionKey: "No window to show the popup in"]))
             return
         }
         // A popup takes the place of an open panel, as a panel takes a popup's.
@@ -2173,7 +2173,7 @@ extension ExtensionHost: WKWebExtensionControllerDelegate {
         // A WebSocket for a background, which WebKit can't open there itself (see WebSocketBridge).
         if port.applicationIdentifier == WebSocketBridge.host {
             guard ExtensionShims.usesWebSocketShim(manifest: ExtensionStore.manifest(for: extensionContext.uniqueIdentifier)) else {
-                completionHandler(NSError(domain: "Zigzag", code: 1, userInfo: [NSLocalizedDescriptionKey: "No native host"]))
+                completionHandler(NSError(domain: "Lacet", code: 1, userInfo: [NSLocalizedDescriptionKey: "No native host"]))
                 return
             }
             let key = ObjectIdentifier(port)
@@ -2429,7 +2429,7 @@ final class NativeMessagingHost {
     }
 
     /// Chrome's error for a missing host. Extensions match it to tell "not installed" from a failure (Better Passwords, #248).
-    static var notFound: NSError { NSError(domain: "Zigzag", code: 1, userInfo: [NSLocalizedDescriptionKey: "Specified native messaging host not found."]) }
+    static var notFound: NSError { NSError(domain: "Lacet", code: 1, userInfo: [NSLocalizedDescriptionKey: "Specified native messaging host not found."]) }
 
     /// Chrome's rule for a host's name: lowercase words of letters, digits and underscores, joined by dots. Anything
     /// else (a slash, "..") could reach a file outside the hosts folder.
@@ -2608,7 +2608,7 @@ final class NativeMessagingHost {
     }
 
     private static func failure(_ text: String) -> NSError {
-        NSError(domain: "Zigzag", code: 2, userInfo: [NSLocalizedDescriptionKey: text])
+        NSError(domain: "Lacet", code: 2, userInfo: [NSLocalizedDescriptionKey: text])
     }
 
     /// One message, one answer, as Chrome's sendNativeMessage: the helper ends after its first reply, or when it
@@ -2771,7 +2771,7 @@ enum ExtensionLog {
         queue.async {
             if let last, last.line == line, now.timeIntervalSince(last.at) < 60 { return }
             last = (line, now)
-            let folder = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(Bundle.main.bundleIdentifier?.hasSuffix(".dev") == true ? "Library/Logs/Zigzag Dev" : "Library/Logs/Zigzag", isDirectory: true)
+            let folder = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(Bundle.main.bundleIdentifier?.hasSuffix(".dev") == true ? "Library/Logs/Lacet Dev" : "Library/Logs/Lacet", isDirectory: true)
             try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             let url = folder.appendingPathComponent("extensions.log")
             let text = Data("\(now) \(line)\n".utf8)
@@ -2806,5 +2806,5 @@ func debugLog(_ message: @autoclosure () -> String) {
 }
 
 #if DEBUG
-private let debugLogQueue = DispatchQueue(label: "wang.zigao.zigzag.debug-log", qos: .utility)
+private let debugLogQueue = DispatchQueue(label: "com.github.ybastide.lacet.debug-log", qos: .utility)
 #endif

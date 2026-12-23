@@ -591,7 +591,7 @@ final class WindowManager {
     /// The tabs the last save kept back/forward files for.
     private var lastKept: Set<UUID>?
     /// One writer at a time, in order, so an older write can't delete a file a newer one just wrote.
-    private let stateWriter = DispatchQueue(label: "Zigzag.tab-states")
+    private let stateWriter = DispatchQueue(label: "Lacet.tab-states")
     private let sessionWriter = SessionFileWriter()
 
     /// Runs on the writer's queue: the session, then the back/forward lists when `keep` is given. The earlier copy's

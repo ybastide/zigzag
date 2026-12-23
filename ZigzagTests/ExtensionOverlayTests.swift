@@ -5,7 +5,7 @@ import Testing
 /// Overlay manifest and background for extensions with shims or patches. Each test builds its own temp package.
 @MainActor
 struct ExtensionOverlayTests {
-    private static let prelude = "// Zigzag's prelude\n"
+    private static let prelude = "// Lacet's prelude\n"
 
     private struct Fixture {
         let work: URL

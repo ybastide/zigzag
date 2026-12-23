@@ -15,8 +15,8 @@ enum CommandLineTool {
     }
 
     /// The dev build's command is zigzag-dev, so it never takes the place of Zigzag's own.
-    static var linkName: String { (Bundle.main.bundleIdentifier ?? "").hasSuffix(".dev") ? "zigzag-dev" : "zigzag" }
-    static var binary: URL { Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/zigzag") }
+    static var linkName: String { (Bundle.main.bundleIdentifier ?? "").hasSuffix(".dev") ? "lacet-dev" : "lacet" }
+    static var binary: URL { Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/lacet") }
     static var folder: URL { FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin", isDirectory: true) }
     /// As people write it, for the sheets.
     static var shownPath: String { "~/.local/bin/" + linkName }
@@ -28,7 +28,7 @@ enum CommandLineTool {
         guard manager.isExecutableFile(atPath: binary.path) else { return .commandMissing }
         let link = folder.appendingPathComponent(name)
         if let existing = try? manager.destinationOfSymbolicLink(atPath: link.path) {
-            guard existing == binary.path || existing.hasSuffix(".app/Contents/Helpers/zigzag") else { return .somethingElseThere }
+            guard existing == binary.path || existing.hasSuffix(".app/Contents/Helpers/lacet") else { return .somethingElseThere }
             if existing == binary.path { return .installed }
             do { try manager.removeItem(at: link) } catch { return .failed(error.localizedDescription) }
         } else if (try? link.checkResourceIsReachable()) == true {

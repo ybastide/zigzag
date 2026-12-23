@@ -200,7 +200,7 @@ struct SettingsPageTests {
 
         rows.debugChooseDNS(.cloudflare)
         #expect(ProxySettings.secureDNS(for: id).mode == .cloudflare)
-        #expect(rows.dnsRow.detailText == "Pages and Zigzag’s own requests look up addresses with Cloudflare, encrypted. If it can’t be reached, pages don’t load.")
+        #expect(rows.dnsRow.detailText == "Pages and Lacet’s own requests look up addresses with Cloudflare, encrypted. If it can’t be reached, pages don’t load.")
 
         // Custom: its address row, an address it can't use marked and not kept.
         rows.debugChooseDNS(.custom)
@@ -341,7 +341,7 @@ struct SettingsSearchTests {
         let settings = SettingsView(pane: .general)
         for words in ["mcp", "ai", "agent", "automation", "api"] {
             settings.debugFind(words)
-            #expect(settings.debugFound.contains("Let AI apps use Zigzag"), "“\(words)” should find Let AI apps use Zigzag")
+            #expect(settings.debugFound.contains("Let AI apps use Lacet"), "“\(words)” should find Let AI apps use Lacet")
         }
         settings.debugFind("apple events")
         #expect(settings.debugFound.contains("Allow JavaScript from Apple Events"))
@@ -461,7 +461,7 @@ struct SettingsReadingTests {
         // Read: the heading, and with nothing installed, the row that says where to get one.
         #expect(words(settings).contains { $0.hasPrefix(installed) }, "\(words(settings))")
         if settings.debugExtensionBoxes.isEmpty {
-            #expect(words(settings).contains(String(localized: "Find one in the Chrome Web Store or Firefox Add-ons and choose Add to Zigzag.", comment: "Explanation under “No extensions yet” in Settings › Extensions. Firefox Add-ons is addons.mozilla.org.")), "\(words(settings))")
+            #expect(words(settings).contains(String(localized: "Find one in the Chrome Web Store or Firefox Add-ons and choose Add to Lacet.", comment: "Explanation under “No extensions yet” in Settings › Extensions. Firefox Add-ons is addons.mozilla.org.")), "\(words(settings))")
         }
     }
 

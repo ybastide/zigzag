@@ -13,7 +13,7 @@ import Testing
 
     /// Words on screen that aren't Zigzag's to translate: brands, what the tests typed and opened, and what macOS and
     /// WebKit name themselves (the Downloads folder, Edit › Emoji & Symbols, WebKit's feature flags).
-    private static let notOurs: Set<String> = ["Zigzag", "Google", "GitHub", "Downloads", "Emoji & Symbols", "Example", "example.com",
+    private static let notOurs: Set<String> = ["Lacet", "Google", "GitHub", "Downloads", "Emoji & Symbols", "Example", "example.com",
                                                "split", "copy", "settings", "e"]
 
     /// Runs `body` with pseudo strings on, unless the whole process already has them or speaks a real language.

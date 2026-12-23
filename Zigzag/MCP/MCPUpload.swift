@@ -24,7 +24,7 @@ nonisolated enum MCPUploadFiles {
         let library = home.appendingPathComponent("Library", isDirectory: true)
         let appSupport = library.appendingPathComponent("Application Support", isDirectory: true)
         let browsers = ChromiumImporter.browsers.map(\.root) + FirefoxImporter.browsers.map(\.root)
-            + ["Microsoft Edge Beta", "Microsoft Edge Dev", "Microsoft Edge Canary", "Orion", "Zigzag", "Zigzag Dev"]
+            + ["Microsoft Edge Beta", "Microsoft Edge Dev", "Microsoft Edge Canary", "Orion", "Lacet", "Lacet Dev"]
         let credentials = [".ssh", ".gnupg", ".aws", ".azure", ".config", ".docker", ".kube", ".terraform.d", ".password-store",
                            ".vault-token", ".zsh_sessions"]
         let passwordManagers = ["1Password", "Bitwarden", "KeePassXC"]
@@ -97,7 +97,7 @@ nonisolated enum MCPUploadFiles {
                 return .failure(.init("\(given) isn't a full path. Give the whole path, like \(home.path)/Documents/report.pdf."))
             }
             let shown = (path as NSString).lastPathComponent
-            let refused = MCPArgumentError("\(shown) is a file, or in a folder, that Zigzag never uploads from this Mac: keychains, keys, passwords and other credentials, shell history, Mail and Messages, other apps' private data, Zigzag's own data and other browsers' profiles.")
+            let refused = MCPArgumentError("\(shown) is a file, or in a folder, that Lacet never uploads from this Mac: keychains, keys, passwords and other credentials, shell history, Mail and Messages, other apps' private data, Lacet's own data and other browsers' profiles.")
             // Before anything else, so nothing is told of what's there.
             if isGuarded(path, resolved: path, folders: folders) { return .failure(refused) }
             var info = stat()
@@ -109,7 +109,7 @@ nonisolated enum MCPUploadFiles {
             guard stat(real, &info) == 0 else { return .failure(.init("There's no file at \(path).")) }
             switch info.st_mode & S_IFMT {
             case S_IFREG: break
-            case S_IFDIR: return .failure(.init("\(shown) is a folder. Zigzag uploads files only: give the files in it."))
+            case S_IFDIR: return .failure(.init("\(shown) is a folder. Lacet uploads files only: give the files in it."))
             default: return .failure(.init("\(shown) isn't a regular file, so it can't be uploaded."))
             }
             guard FileManager.default.isReadableFile(atPath: real) else {
@@ -117,9 +117,9 @@ nonisolated enum MCPUploadFiles {
             }
             if isPrivateKey(real) { return .failure(refused) }
             let size = Int(info.st_size)
-            guard size <= maxBytes else { return .failure(.init("\(shown) is \(megabytes(size)) MB. Zigzag uploads at most \(maxMegabytes) MB at once.")) }
+            guard size <= maxBytes else { return .failure(.init("\(shown) is \(megabytes(size)) MB. Lacet uploads at most \(maxMegabytes) MB at once.")) }
             total += size
-            guard total <= maxBytes else { return .failure(.init("Those files come to more than \(maxMegabytes) MB together, the most Zigzag uploads at once. Upload fewer.")) }
+            guard total <= maxBytes else { return .failure(.init("Those files come to more than \(maxMegabytes) MB together, the most Lacet uploads at once. Upload fewer.")) }
             let ext = (real as NSString).pathExtension
             let type = UTType(filenameExtension: ext)?.preferredMIMEType ?? "application/octet-stream"
             files.append(File(url: URL(fileURLWithPath: real), name: shown, size: size, type: type))
@@ -167,7 +167,7 @@ nonisolated enum MCPUploadText {
         "The person didn't allow the upload to \(site). Don't try again unless they ask you to."
     }
     static func unanswered(site: String) -> String {
-        "The person didn't answer in \(Int(MCPUploadFiles.answerWait)) seconds, so nothing was uploaded to \(site). Zigzag asks on the tab itself, so they see it when the tab is in front of them: ask them to look, then try again."
+        "The person didn't answer in \(Int(MCPUploadFiles.answerWait)) seconds, so nothing was uploaded to \(site). Lacet asks on the tab itself, so they see it when the tab is in front of them: ask them to look, then try again."
     }
     static let siteChanged = "The tab went to another page while the person was asked, so nothing was uploaded. Take a new snapshot."
     /// The click landed on a file input.
@@ -176,7 +176,7 @@ nonisolated enum MCPUploadText {
             + (ref.map { "ref \($0)" } ?? "its ref") + " and the files' paths."
     }
     /// The click made the page ask for a file.
-    static let chooserRefused = "The click opened a file chooser. AI apps can't use the Mac's file panel, so Zigzag closed it: use upload_file with the ref of the button you clicked, or of the page's file input, and the files' paths."
+    static let chooserRefused = "The click opened a file chooser. AI apps can't use the Mac's file panel, so Lacet closed it: use upload_file with the ref of the button you clicked, or of the page's file input, and the files' paths."
 }
 
 /// Asking you before an app uploads, and what you allowed.

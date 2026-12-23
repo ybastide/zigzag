@@ -58,7 +58,7 @@ final class PageCapture {
         #if DEBUG
         let env = ProcessInfo.processInfo.environment
         if !(env["ZIGZAG_DATA_DIR"] ?? "").isEmpty || env["XCTestConfigurationFilePath"] != nil {
-            return NSPasteboard(name: NSPasteboard.Name("wang.zigao.zigzag.capture.test"))
+            return NSPasteboard(name: NSPasteboard.Name("com.github.ybastide.lacet.capture.test"))
         }
         #endif
         return .general

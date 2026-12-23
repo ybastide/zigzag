@@ -91,7 +91,7 @@ nonisolated struct SecureDNSResolver: Equatable, Hashable, Sendable {
 
     /// Lookups only through this resolver, never plain; the Mac's own encrypted DNS takes its place if set.
     func privacyContext() -> NWParameters.PrivacyContext {
-        let context = NWParameters.PrivacyContext(description: "Zigzag Secure DNS")
+        let context = NWParameters.PrivacyContext(description: "Lacet Secure DNS")
         context.requireEncryptedNameResolution(true, fallbackResolver: configuration)
         return context
     }

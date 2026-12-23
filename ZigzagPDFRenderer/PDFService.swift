@@ -39,7 +39,7 @@ nonisolated enum PDFPictures: Int, CaseIterable, Sendable {
 
 nonisolated enum PDFService {
     /// The helper's bundle identifier, which is also its service name.
-    static let name = "wang.zigao.zigzag.pdfrenderer"
+    static let name = "com.github.ybastide.lacet.pdfrenderer"
 
     /// The interface both ends use: each reply carries its own one class and nothing else at the top. What's inside
     /// it names its own classes as it's read (`init(coder:)`), so nothing else gets in anywhere.

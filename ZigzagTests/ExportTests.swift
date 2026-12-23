@@ -60,7 +60,7 @@ import Testing
         let filed = own("zigzag://history", "History")
         space.bookmarks = [page("top", "Top"), own("zigzag://settings", "Settings"), own(Bookmark.emptyTab.absoluteString, "New Tab"), filed,
                            own("http://example.com/plain", "Plain")]
-        space.folders = [BookmarkFolder(name: "Zigzag pages", bookmarkIDs: [filed.id])]
+        space.folders = [BookmarkFolder(name: "Lacet pages", bookmarkIDs: [filed.id])]
         var other = SpaceInfo(name: "Home", color: .rose)
         other.bookmarks = [page("home", "Home Page")]
         var backup = ZigzagBackup()
@@ -78,7 +78,7 @@ import Testing
         #expect(!html.contains("zigzag:") && !html.contains("about:"))
         #expect(!html.contains(BookmarksExport.favoritesName))
         // A folder keeps its place though nothing in it is written.
-        #expect(html.contains("Zigzag pages"))
+        #expect(html.contains("Lacet pages"))
     }
 
     @Test func eachProfileIsAFolderWithItsOwnFavoritesAndSpaces() {

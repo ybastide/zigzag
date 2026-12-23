@@ -81,7 +81,7 @@ struct CLITests {
         #expect(usageError("wait", "a", "--load")?.contains("takes one of") == true)
         #expect(usageError("wait")?.contains("takes one of") == true)
         #expect(usageError("reload", "now")?.contains("didn't expect now") == true)
-        #expect(usageError("click", "e1", "--mod", "shift")?.contains("--mod is for zigzag press") == true)
+        #expect(usageError("click", "e1", "--mod", "shift")?.contains("--mod is for lacet press") == true)
         #expect(usageError("snapshot", "--frobnicate")?.contains("Unknown option") == true)
         #expect(usageError("read", "--max")?.contains("needs a value") == true)
         #expect(usageError("scroll", "down")?.contains("takes points") == true)
@@ -110,10 +110,10 @@ struct CLITests {
             #expect(CLIText.help.contains(command.name), "help leaves out \(command.name)")
         }
         let skill = CLIText.skill(version: "1.2.3")
-        #expect(skill.hasPrefix("---\nname: zigzag\ndescription: "))
-        #expect(skill.contains("# zigzag 1.2.3"))
+        #expect(skill.hasPrefix("---\nname: lacet\ndescription: "))
+        #expect(skill.contains("# lacet 1.2.3"))
         for command in CLIParser.commands where command.tool != nil && !["switch", "close", "forward", "reload", "sign-in"].contains(command.name) {
-            #expect(skill.contains("zigzag \(command.name)"), "the skill leaves out \(command.name)")
+            #expect(skill.contains("lacet \(command.name)"), "the skill leaves out \(command.name)")
         }
     }
 
@@ -129,7 +129,7 @@ struct CLITests {
         let endpoint = MCPEndpoint(token: MCPServerTests.token, runner: MCPServerTests.StubRunner(), serverVersion: "1.0")
         // Without being the command, it's a request with no key.
         #expect(await endpoint.handle(request).status == 401)
-        let command = MCPClient(key: "cli:zigzag", name: "Command Line Tool")
+        let command = MCPClient(key: "cli:lacet", name: "Command Line Tool")
         let echo = CLIWire.request(tool: "echo", arguments: ["ref": "e12"], version: "1.0.0")
         var again = HTTPRequestReader()
         again.append(echo)
@@ -152,11 +152,11 @@ struct CLITests {
     }
 
     @Test func theAppIsFoundFromItsCommand() {
-        #expect(CLIWire.appBundle(ofExecutable: "/Applications/Zigzag.app/Contents/Helpers/zigzag")?.path == "/Applications/Zigzag.app")
-        #expect(CLIWire.appBundle(ofExecutable: "/Users/me/.local/bin/zigzag") == nil)
-        #expect(CLIWire.appBundle(ofExecutable: "/Applications/Zigzag.app/Contents/MacOS/zigzag") == nil)
-        #expect(CLIWire.supportFolderName(bundleID: "wang.zigao.zigzag") == "Zigzag")
-        #expect(CLIWire.supportFolderName(bundleID: "wang.zigao.zigzag.dev") == "Zigzag Dev")
+        #expect(CLIWire.appBundle(ofExecutable: "/Applications/Lacet.app/Contents/Helpers/lacet")?.path == "/Applications/Lacet.app")
+        #expect(CLIWire.appBundle(ofExecutable: "/Users/me/.local/bin/lacet") == nil)
+        #expect(CLIWire.appBundle(ofExecutable: "/Applications/Lacet.app/Contents/MacOS/lacet") == nil)
+        #expect(CLIWire.supportFolderName(bundleID: "wang.zigao.lacet") == "Lacet")
+        #expect(CLIWire.supportFolderName(bundleID: "wang.zigao.lacet.dev") == "Lacet Dev")
     }
 
     // MARK: What it prints

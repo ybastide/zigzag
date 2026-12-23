@@ -407,7 +407,7 @@ struct ExtensionScriptTests {
         """)
         #expect(context.evaluateScript("__seen === undefined").toBool())
         #expect(context.evaluateScript("__error.isError").toBool())
-        #expect(context.evaluateScript("__error.message").toString() == "Debugging pages isn't available in Zigzag")
+        #expect(context.evaluateScript("__error.message").toString() == "Debugging pages isn't available in Lacet")
         #expect(context.evaluateScript("chrome.runtime.lastError === undefined").toBool())
     }
 
@@ -553,7 +553,7 @@ struct ExtensionScriptTests {
         );
         """)
         #expect(context.evaluateScript("__error.name").toString() == "Error")
-        #expect(context.evaluateScript("__error.message").toString() == "chrome.history.getVisits isn't available in Zigzag")
+        #expect(context.evaluateScript("__error.message").toString() == "chrome.history.getVisits isn't available in Lacet")
         #expect(context.evaluateScript("__error.isError").toBool())
         // The promise form never sets lastError.
         #expect(context.evaluateScript("__during === undefined && chrome.runtime.lastError === undefined").toBool())
@@ -1762,7 +1762,7 @@ struct ExtensionScriptTests {
         #expect(v3.evaluateScript("typeof chrome.runtime.getContexts").toString() == "function")
         // Where only the surface ran, the member rejects rather than doing nothing.
         v3.evaluateScript("var __error = null; chrome.runtime.getContexts({}).catch((e) => { __error = e.message; });")
-        #expect(v3.evaluateScript("__error").toString() == "chrome.runtime.getContexts isn't available in Zigzag")
+        #expect(v3.evaluateScript("__error").toString() == "chrome.runtime.getContexts isn't available in Lacet")
     }
 
     /// MV3 has no background page: Chrome's error, not WebKit's null, via promise or callback; `runtime.lastError` only during the callback.

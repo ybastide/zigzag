@@ -43,7 +43,7 @@ struct LiveFoldersTests {
     }
 
     private static func fetcher() -> LiveFetcher {
-        let config = LiveFetcher.configuration(userAgent: "Zigzag tests")
+        let config = LiveFetcher.configuration(userAgent: "Lacet tests")
         config.protocolClasses = [Server.self]
         return LiveFetcher(configuration: config)
     }

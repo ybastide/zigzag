@@ -6,6 +6,7 @@ Estas son las notas de versión de Zigzag en español, traducidas de CHANGELOG.m
 
 ### Nuevo
 - Una página de una carpeta dinámica que no está cargada tiene ahora un botón para sacarla de la carpeta: haz clic una vez en la × de una página para liberarla y otra vez para eliminarla. Una página que has eliminado sigue fuera cuando la carpeta se actualiza de nuevo.
+- Esta bifurcación ahora se llama Lacet y tiene su propio icono, como pide a las bifurcaciones la política de marcas de Zigzag. Guarda sus ajustes y datos en una carpeta propia, aparte de los de Zigzag.
 
 ### Correcciones
 - Las apps de IA ya no pueden subir más archivos de los que guardan tus secretos, aunque lo permitieras: archivos `.env`, claves privadas, historial de la shell, carpetas de credenciales como `~/.aws` y `~/.config`, datos de gestores de contraseñas, Mail, Mensajes y datos privados de otras apps. Antes solo se retenían los llaveros, las claves SSH y GPG, los datos de Zigzag y los perfiles de otros navegadores. Cuando una app pide subir un solo archivo, la pregunta ahora muestra también dónde está, no solo su nombre.

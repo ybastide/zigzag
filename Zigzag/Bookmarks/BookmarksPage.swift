@@ -595,7 +595,7 @@ document.getElementById('newFolder').onclick = async () => {
   await ask({ action: 'newFolder', folder: state ? state.folder : folder });
 };
 importButton.onclick = () => ask({ action: 'import' });
-// The ⋯ menu, drawn as Zigzag's menus are.
+// The ⋯ menu, drawn as Lacet's menus are.
 const closeMenu = () => { moreMenu.classList.remove('open'); moreMenu.classList.add('closing'); moreButton.setAttribute('aria-expanded', 'false'); };
 moreButton.onclick = (e) => {
   e.stopPropagation();

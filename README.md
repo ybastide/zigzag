@@ -1,3 +1,11 @@
+> **Lacet** is a personal fork of [Zigzag](https://github.com/ZigaoWang/zigzag), the Mac browser by Zigao Wang.
+> It is not made or endorsed by Zigzag or Zigao Wang, and it has its own name and icon, as
+> [TRADEMARKS.md](TRADEMARKS.md) asks of forks. Below is Zigzag's README, which describes Zigzag.
+>
+> The name is applied by `scripts/rebrand.py`: a build phase renames the compiled translations, and
+> `scripts/rebrand.py --sources` renames the code's own words. After merging from upstream, take upstream's side
+> of any conflict on such a line and run it again; `--check` says whether anything is left.
+
 <p align="center">
   <a href="https://zigzagbrowser.com"><img src="docs/brand/readme-hero.jpg" width="960" alt="Zigzag: Feels great. Weighs nothing. The lightweight browser for Mac, free and open source. A Zigzag window in split view, Fonts In Use beside Grilli Type, with the sidebar of spaces and pinned tabs."></a>
 </p>

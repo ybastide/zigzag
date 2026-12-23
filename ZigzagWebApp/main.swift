@@ -15,7 +15,7 @@ import AppKit
 final class Launcher: NSObject, NSApplicationDelegate {
     private let info = Bundle.main.infoDictionary ?? [:]
     private var appID: String { info["ZigzagWebAppID"] as? String ?? "" }
-    private var hostID: String { info["ZigzagHostBundleIdentifier"] as? String ?? "wang.zigao.zigzag" }
+    private var hostID: String { info["ZigzagHostBundleIdentifier"] as? String ?? "com.github.ybastide.lacet" }
     private var hostTeam: String? { info["ZigzagHostTeamIdentifier"] as? String }
     /// Hosts checked this launch: a code signature is checked once, not on every click in the Dock.
     private var trustedHosts: Set<String> = []
@@ -110,7 +110,7 @@ final class Launcher: NSObject, NSApplicationDelegate {
 
     private func tellHostMissing() {
         let alert = NSAlert()
-        alert.messageText = info["ZigzagMissingHostMessage"] as? String ?? "This app opens in Zigzag, which isn’t on this Mac."
+        alert.messageText = info["ZigzagMissingHostMessage"] as? String ?? "This app opens in Lacet, which isn’t on this Mac."
         alert.alertStyle = .warning
         NSApp.activate()
         alert.runModal()

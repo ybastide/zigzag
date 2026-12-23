@@ -19,7 +19,7 @@ import WebKit
         let tab = restored()
         #expect(!tab.isLoaded)
         #expect(!tab.isAsleep)
-        #expect(tab.notLoadedNote == "Not loaded since Zigzag reopened. Loads when you click it.")
+        #expect(tab.notLoadedNote == "Not loaded since Lacet reopened. Loads when you click it.")
     }
 
     @Test func aRestoredTabNeverClaimsMemoryWasFreed() {

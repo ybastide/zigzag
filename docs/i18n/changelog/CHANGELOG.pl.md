@@ -6,6 +6,7 @@ To informacje o wersjach Zigzag po polsku, przetłumaczone z CHANGELOG.md. Aplik
 
 ### Nowe
 - Niewczytana strona folderu na żywo ma teraz przycisk, który usuwa ją z folderu: kliknij × strony raz, aby ją zwolnić, i jeszcze raz, aby ją usunąć. Usunięta strona nie wraca przy następnej aktualizacji folderu.
+- Ten fork nazywa się teraz Lacet i ma własną ikonę, czego polityka znaków towarowych Zigzag wymaga od forków. Ustawienia i dane są w osobnym folderze, oddzielnie od danych Zigzag.
 
 ### Naprawiono
 - Aplikacje AI nie mogą już wysyłać kolejnych plików zawierających Twoje sekrety, nawet gdybyś na to zezwolił: plików `.env`, kluczy prywatnych, historii powłoki, folderów z danymi logowania, takich jak `~/.aws` i `~/.config`, danych menedżerów haseł, aplikacji Mail i Wiadomości oraz prywatnych danych innych aplikacji. Wcześniej zatrzymywane były tylko pęki kluczy, klucze SSH i GPG, dane Zigzaga oraz profile innych przeglądarek. Gdy aplikacja prosi o wysłanie jednego pliku, pytanie pokazuje teraz także jego położenie, a nie tylko nazwę.

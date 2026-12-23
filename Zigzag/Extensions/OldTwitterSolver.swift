@@ -82,7 +82,7 @@ final class OldTwitterSolver: NSObject {
         } catch (e) {}
         // An invisible layer over the picture, so a click there plays or pauses it. It takes the video's own box,
         // never the strip around it, and the video's controls at the top and in the bar stay outside it. No button of
-        // Zigzag's is drawn: WebKit's own shows.
+        // Lacet's is drawn: WebKit's own shows.
         const layer = document.createElement("div");
         layer.setAttribute("data-zigzag-play", "");
         layer.style.cssText = "position:absolute;z-index:3;background:transparent;cursor:pointer;";
@@ -183,7 +183,7 @@ final class OldTwitterSolver: NSObject {
         }
         // Any other press ends a right press's mark before the browser acts on it.
         quote.removeAttribute("data-zigzag-menu");
-        // Zigzag's page script has already put it back for a ⌘ or middle press, and marked it.
+        // Lacet's page script has already put it back for a ⌘ or middle press, and marked it.
         if (quote.hasAttribute("data-zigzag-modified")) {
           quote.setAttribute("href", href);
           return;

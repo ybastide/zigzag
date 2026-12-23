@@ -105,7 +105,7 @@ enum MainMenu {
         let main = NSMenu()
         typealias C = BrowserWindowController
 
-        main.addItem(submenu("Zigzag", [
+        main.addItem(submenu("Lacet", [
             item(String(localized: "About Zigzag", comment: "Zigzag menu item."), #selector(AppDelegate.showAbout(_:)), ""),
             item(String(localized: "Check for Updates…", comment: "Zigzag menu item."), #selector(AppDelegate.checkForUpdates(_:)), ""),
             .separator(),

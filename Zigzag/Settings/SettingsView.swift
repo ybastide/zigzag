@@ -892,7 +892,7 @@ enum SettingsVersionRow {
             let updater = Updater.shared
             if updater.readiness.staged == nil, updater.offer.available != nil { updater.getUpdate() } else { updater.checkForUpdates() }
         }
-        let row = FormRow(title: "Zigzag", detail: "", control: update)
+        let row = FormRow(title: "Lacet", detail: "", control: update)
         row.keywords = String(localized: "check for updates", comment: "Words that find the version row with Find a setting in Settings. Not shown.")
         let refresh = { [weak row, weak update] in
             guard let row, let update else { return }
@@ -4342,7 +4342,7 @@ final class SettingsView: NSView, NSTextFieldDelegate {
         passwordChoices = PasswordManagerChoice.all(listed: PasswordManagers.listed(in: profile))
         passwordFiller.options = passwordChoices.map { choice in
             switch choice {
-            case .zigzag: DropdownButton.Option(title: "Zigzag")
+            case .zigzag: DropdownButton.Option(title: "Lacet")
             case .iCloud: DropdownButton.Option(title: Self.iCloudPasswordsName)
             case .manager(let id): DropdownButton.Option(title: PasswordManagers.name(of: id, in: profile))
             }
@@ -4539,7 +4539,7 @@ final class SettingsView: NSView, NSTextFieldDelegate {
                 entries.append(.fixed(String(localized: "Go to Tab 1 to 8 or the Last Tab", comment: "A shortcut in Settings › Shortcuts, under View."), ["⌘", "1–9"]))
                 entries.append(.fixed(String(localized: "Go to Space 1 to 9", comment: "A shortcut in Settings › Shortcuts, under View."), ["⌃", "1–9"]))
             }
-            if !entries.isEmpty { menus.append((top.title == "Zigzag" ? "Zigzag" : top.title, entries)) }
+            if !entries.isEmpty { menus.append((top.title == "Lacet" ? "Lacet" : top.title, entries)) }
         }
         // Kept out of the rows, which would otherwise hold Settings until their box is opened.
         let changed: () -> Void = { [weak self] in

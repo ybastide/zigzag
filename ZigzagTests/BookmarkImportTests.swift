@@ -326,7 +326,7 @@ struct BookmarkImportTests {
         let work = directory.add(name: "Work")
         let listed = ImportCoordinator.profileSources(in: directory)
         #expect(listed.map(\.kind) == [.profile(Profile.defaultID), .profile(work.id)])
-        #expect(listed.last?.name == "Zigzag (Work)")
+        #expect(listed.last?.name == "Lacet (Work)")
         // Import Bookmarks… lists the others, not the one they go into.
         #expect(BookmarkExchange.otherProfiles(than: Profile.defaultID, in: directory).map(\.kind) == [.profile(work.id)])
     }

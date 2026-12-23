@@ -413,7 +413,7 @@ struct UserScriptsTests {
         var __native = [], __tabMessages = [];
         var chrome = {
           runtime: { id: 'x', getManifest: () => ({ permissions: ['userScripts', 'scripting'] }), onMessage: event(), onConnect: event(),
-                     // A world whose listener kept the channel open and never answered: Zigzag never replies.
+                     // A world whose listener kept the channel open and never answered: Lacet never replies.
                      sendNativeMessage: (host, m) => { __native.push(m); return m.fn === 'tabMessage' && globalThis.__worlds === 'waiting' ? new Promise(() => {}) : Promise.resolve({ value: m.fn === 'tabMessage' ? globalThis.__worlds : null }); },
                      connectNative: () => ({ onMessage: event(), onDisconnect: event(), postMessage: () => {} }) },
           tabs: { sendMessage: (...a) => { __tabMessages.push(a); return globalThis.__scripts(); } },

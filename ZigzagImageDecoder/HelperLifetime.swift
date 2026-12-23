@@ -16,7 +16,7 @@ nonisolated final class HelperLifetime: @unchecked Sendable {
     /// Bumped by every connection opened or closed: a wait for the next connection stops once it changes.
     private var generation = 0
     private var endsWithLastConnection = false
-    private let queue = DispatchQueue(label: "wang.zigao.zigzag.helper.lifetime", qos: .utility)
+    private let queue = DispatchQueue(label: "com.github.ybastide.lacet.helper.lifetime", qos: .utility)
     private let end: @Sendable () -> Void
 
     init(end: @escaping @Sendable () -> Void = { exit(0) }) {

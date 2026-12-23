@@ -27,7 +27,7 @@ nonisolated enum Diagnostics {
     /// A stalling Mac notes events every few seconds; the file is rewritten at most this often.
     static let saveEvery: TimeInterval = 30
     private static let saver = CoalescedWrite(interval: saveEvery, queue: queue) { save() }
-    private static let log = Logger(subsystem: "wang.zigao.zigzag", category: "diagnostics")
+    private static let log = Logger(subsystem: "com.github.ybastide.lacet", category: "diagnostics")
     private static var file: URL { CrashReports.folder.appendingPathComponent("Events.json") }
     /// There while Zigzag runs, gone once it quits properly: still there at launch means the last run ended badly.
     private static var runningMark: URL { CrashReports.folder.appendingPathComponent("Running") }
@@ -71,7 +71,7 @@ nonisolated enum Diagnostics {
     }
 
     /// Kinds written at once: a force-quit soon after must not lose them or the events before them.
-    static let savedAtOnce: Set<String> = ["Zigzag froze", "Page stopped"]
+    static let savedAtOnce: Set<String> = ["Lacet froze", "Page stopped"]
 
     /// A serious kind is written as soon as the queue gets to it; the rest wait for the next coalesced write.
     static func save(_ kind: String, with saver: CoalescedWrite) {
@@ -99,7 +99,7 @@ nonisolated enum Diagnostics {
         state.withLock { s in
             s.events = Array(previous.suffix(keep - 2))
             if !previous.isEmpty || endedBadly {
-                s.events.append(Event(date: Date(), kind: endedBadly ? "Zigzag started after quitting unexpectedly" : "Zigzag started",
+                s.events.append(Event(date: Date(), kind: endedBadly ? "Lacet started after quitting unexpectedly" : "Lacet started",
                                       site: nil, detail: version))
             }
         }

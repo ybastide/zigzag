@@ -6,6 +6,7 @@ Queste sono le note di rilascio di Zigzag in italiano, tradotte da CHANGELOG.md.
 
 ### Novità
 - Una pagina di una cartella live che non è caricata ha ora un pulsante per toglierla dalla cartella: fai clic una volta sulla × di una pagina per liberarla e un’altra volta per rimuoverla. Una pagina che hai rimosso resta fuori al successivo aggiornamento della cartella.
+- Questo fork ora si chiama Lacet e ha una propria icona, come la politica sui marchi di Zigzag chiede ai fork. Impostazioni e dati stanno in una cartella propria, separati da quelli di Zigzag.
 
 ### Correzioni
 - Le app IA non possono più caricare altri file che contengono i tuoi segreti, anche se lo consentissi: file `.env`, chiavi private, cronologia della shell, cartelle di credenziali come `~/.aws` e `~/.config`, dati dei gestori di password, Mail, Messaggi e dati privati di altre app. Prima venivano trattenuti solo i portachiavi, le chiavi SSH e GPG, i dati di Zigzag e i profili degli altri browser. Quando un’app chiede di caricare un solo file, la domanda ora mostra anche dove si trova, non solo il nome.

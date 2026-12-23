@@ -558,7 +558,7 @@ final class MiniWindowController: NSWindowController, NSWindowDelegate {
         tab.firstLoad.httpFallback = httpFallback
         let controller = make(tab: tab, frame: frame,
                               overFullScreen: overFullScreen ?? (NSApp.keyWindow?.styleMask.contains(.fullScreen) == true))
-        Diagnostics.note("Zigzag Mini opened", site: url.host())
+        Diagnostics.note("Lacet Mini opened", site: url.host())
         present(controller, from: origin, focusBeforeAppear: false)
         if fromAnotherApp {
             // From a link in another app, as Little Arc: only this window comes forward, the browser windows stay
@@ -587,7 +587,7 @@ final class MiniWindowController: NSWindowController, NSWindowDelegate {
         tab.pageHolder?.removeFromSuperview()
         let controller = make(tab: tab, frame: frame,
                               overFullScreen: browser?.styleMask.contains(.fullScreen) == true)
-        Diagnostics.note("Zigzag Mini opened", site: tab.url?.host())
+        Diagnostics.note("Lacet Mini opened", site: tab.url?.host())
         present(controller)
         return controller
     }
@@ -658,7 +658,7 @@ final class MiniWindowController: NSWindowController, NSWindowDelegate {
         controller.fromPage = true
         controller.source = browser
         controller.sourceTab = opener
-        Diagnostics.note("Zigzag Mini opened", site: url?.host(), "from a page", isPrivate: tab.isPrivate)
+        Diagnostics.note("Lacet Mini opened", site: url?.host(), "from a page", isPrivate: tab.isPrivate)
         return present(controller, dockedIn: dockedIn)
     }
 
@@ -706,7 +706,7 @@ final class MiniWindowController: NSWindowController, NSWindowDelegate {
         controller.tab.isOutsideTabList = borrow.wasOutsideTabList
         // A running page behind its card is still in the browser window: what it asks for stays there.
         if deferPage, tab.isLoaded { tab.host = home }
-        Diagnostics.note("Zigzag Mini opened", site: url.host(), "from the edge sidebar")
+        Diagnostics.note("Lacet Mini opened", site: url.host(), "from the edge sidebar")
         present(controller, dockedIn: edge, quiet: true, reveal: reveal,
                 notifiesExtensions: false, appearsWhenNotDocked: false)
         guard controller.isDockedInPage else {
@@ -794,7 +794,7 @@ final class MiniWindowController: NSWindowController, NSWindowDelegate {
         controller.fromPage = true
         controller.source = browser
         controller.previewBookmark = bookmark
-        Diagnostics.note("Zigzag Mini opened", site: url.host(), "from the edge sidebar")
+        Diagnostics.note("Lacet Mini opened", site: url.host(), "from the edge sidebar")
         present(controller, dockedIn: edge, quiet: true, reveal: reveal,
                 notifiesExtensions: false, appearsWhenNotDocked: false)
         guard controller.isDockedInPage else {

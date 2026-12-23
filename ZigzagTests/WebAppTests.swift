@@ -8,7 +8,7 @@ import Testing
 /// go, and that removing one never touches anything Zigzag didn't make.
 @MainActor
 struct WebAppTests {
-    let host = "wang.zigao.zigzag"
+    let host = "com.github.ybastide.lacet"
     let profile = UUID(uuidString: "11111111-2222-3333-4444-555555555555")!
 
     private func scratch() -> URL {
@@ -22,7 +22,7 @@ struct WebAppTests {
     private func spec(id: String? = nil, name: String = "Example", hostTeam: String? = nil, launcher: URL) -> WebAppBundle.Spec {
         let url = URL(string: "https://example.com/")!
         return WebAppBundle.Spec(id: id ?? WebApps.makeID(url: url, profileID: profile), name: name, url: url, host: host,
-                                 hostPath: "/Applications/Zigzag.app", hostTeam: hostTeam, launcher: launcher, icns: WebAppIcon.icns(from: icon())!,
+                                 hostPath: "/Applications/Lacet.app", hostTeam: hostTeam, launcher: launcher, icns: WebAppIcon.icns(from: icon())!,
                                  missingHostMessage: "Gone")
     }
 
@@ -42,22 +42,22 @@ struct WebAppTests {
         #expect(id == WebApps.makeID(url: url, profileID: profile))
         #expect(id != WebApps.makeID(url: URL(string: "https://gitlab.com/")!, profileID: profile))
         #expect(id != WebApps.makeID(url: url, profileID: UUID()))
-        #expect(WebApps.bundleIdentifier(host: host, id: id) == "wang.zigao.zigzag.app.\(id)")
+        #expect(WebApps.bundleIdentifier(host: host, id: id) == "com.github.ybastide.lacet.app.\(id)")
     }
 
     @Test func linksRoundTrip() {
         let id = "0123456789abcdef"
         let open = WebAppLink.make(.open, id: id)
-        #expect(open.absoluteString == "zigzag-webapp://open/0123456789abcdef")
+        #expect(open.absoluteString == "lacet-webapp://open/0123456789abcdef")
         #expect(WebAppLink.parse(open)?.action == .open)
         #expect(WebAppLink.parse(open)?.id == id)
         #expect(WebAppLink.parse(WebAppLink.make(.close, id: id))?.action == .close)
     }
 
     @Test func otherLinksAreRefused() {
-        for text in ["https://open/0123456789abcdef", "zigzag-webapp://launch/0123456789abcdef", "zigzag-webapp://open/xyz",
-                     "zigzag-webapp://open/0123456789ABCDEF", "zigzag-webapp://open/0123456789abcdef0", "zigzag-webapp://open/",
-                     "zigzag-webapp://open/0123456789abcdef?url=https://evil.com", "zigzag-webapp://open/../0123456789abcdef"] {
+        for text in ["https://open/0123456789abcdef", "lacet-webapp://launch/0123456789abcdef", "lacet-webapp://open/xyz",
+                     "lacet-webapp://open/0123456789ABCDEF", "lacet-webapp://open/0123456789abcdef0", "lacet-webapp://open/",
+                     "lacet-webapp://open/0123456789abcdef?url=https://evil.com", "lacet-webapp://open/../0123456789abcdef"] {
             #expect(WebAppLink.parse(URL(string: text)!) == nil, "\(text)")
         }
     }
@@ -66,11 +66,11 @@ struct WebAppTests {
     /// Info.plist can't add a path segment, a query or a fragment.
     @Test func launcherLinksEscapeTheIDAsOnePathPart() {
         let id = "0123456789abcdef"
-        #expect(WebAppLauncher.link(.open, id: id)?.absoluteString == "zigzag-webapp://open/0123456789abcdef")
-        #expect(WebAppLauncher.link(.close, id: id)?.absoluteString == "zigzag-webapp://close/0123456789abcdef")
+        #expect(WebAppLauncher.link(.open, id: id)?.absoluteString == "lacet-webapp://open/0123456789abcdef")
+        #expect(WebAppLauncher.link(.close, id: id)?.absoluteString == "lacet-webapp://close/0123456789abcdef")
         #expect(WebAppLauncher.link(.open, id: "") == nil)
         let weird = WebAppLauncher.link(.open, id: "a/b?c#d")!
-        #expect(weird.absoluteString == "zigzag-webapp://open/a%2Fb%3Fc%23d")
+        #expect(weird.absoluteString == "lacet-webapp://open/a%2Fb%3Fc%23d")
         #expect(WebAppLink.parse(weird) == nil)
         #expect(WebAppLink.parse(WebAppLauncher.link(.open, id: "../0123456789abcdef")!) == nil)
     }
@@ -128,7 +128,7 @@ struct WebAppTests {
         defer { try? FileManager.default.removeItem(at: dir) }
         let spec = spec(launcher: fakeLauncher(in: dir))
         let plist = WebAppBundle.infoPlist(spec)
-        #expect(plist["CFBundleIdentifier"] as? String == "wang.zigao.zigzag.app.\(spec.id)")
+        #expect(plist["CFBundleIdentifier"] as? String == "com.github.ybastide.lacet.app.\(spec.id)")
         #expect(plist["CFBundleName"] as? String == "Example")
         #expect(plist["CFBundleDisplayName"] as? String == "Example")
         #expect(plist["CFBundleExecutable"] as? String == WebApps.launcherName)
@@ -137,7 +137,7 @@ struct WebAppTests {
         #expect(plist["LSUIElement"] as? Bool == false)
         #expect(plist["ZigzagWebAppID"] as? String == spec.id)
         #expect(plist["ZigzagHostBundleIdentifier"] as? String == host)
-        #expect(plist["ZigzagHostPath"] as? String == "/Applications/Zigzag.app")
+        #expect(plist["ZigzagHostPath"] as? String == "/Applications/Lacet.app")
         #expect(plist["ZigzagHostTeamIdentifier"] == nil)
         // The team that signed the Zigzag making the app is recorded when there is one.
         let signed = WebAppBundle.infoPlist(self.spec(hostTeam: "432GL3WKY2", launcher: fakeLauncher(in: dir)))
@@ -286,7 +286,7 @@ struct WebAppTests {
         #expect(WebApps.isMadeByZigzag(made, id: spec.id, host: host))
         // Another id, another Zigzag, not an id at all.
         #expect(!WebApps.isMadeByZigzag(made, id: "ffffffffffffffff", host: host))
-        #expect(!WebApps.isMadeByZigzag(made, id: spec.id, host: "wang.zigao.zigzag.dev"))
+        #expect(!WebApps.isMadeByZigzag(made, id: spec.id, host: "com.github.ybastide.lacet.dev"))
         #expect(!WebApps.isMadeByZigzag(made, id: "../..", host: host))
         // A link to it.
         let link = dir.appendingPathComponent("Link.app")
@@ -408,7 +408,7 @@ extension WebAppTests {
         let disk = madeUpDisk()
         let store = WebAppStore(file: file)
         store.mountedVolumes = { [] }
-        store.save(record(at: "\(disk)/Applications/Zigzag Apps/Example.app"))
+        store.save(record(at: "\(disk)/Applications/Lacet Apps/Example.app"))
         #expect(store.place(of: store.apps[0], host: host) == .diskNotConnected)
         store.pruneMissing()
         #expect(store.apps.count == 1)
@@ -437,10 +437,10 @@ extension WebAppTests {
         let disk = madeUpDisk()
         let link = dir.appendingPathComponent("Applications")
         try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: "\(disk)/Applications")
-        let path = link.appendingPathComponent("Zigzag Apps/Example.app").path
+        let path = link.appendingPathComponent("Lacet Apps/Example.app").path
         #expect(WebApps.volumeRoot(of: path) == disk)
         #expect(WebApps.volumeRoot(of: "\(disk)/Example.app") == disk)
-        #expect(WebApps.volumeRoot(of: "/Applications/Zigzag Apps/Example.app") == nil)
+        #expect(WebApps.volumeRoot(of: "/Applications/Lacet Apps/Example.app") == nil)
         #expect(WebApps.volumeRoot(of: "/Volumes") == nil)
         let store = WebAppStore(file: dir.appendingPathComponent("WebApps.json"))
         store.mountedVolumes = { [] }

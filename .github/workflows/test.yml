@@ -64,6 +64,9 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Check the fork's own name is everywhere the code says it
+        run: python3 scripts/rebrand.py --check
+
       # On a pull request this only warns: maintainers translate new strings before a release (CONTRIBUTING.md).
       - name: Check every string is translated
         continue-on-error: ${{ github.event_name == 'pull_request' }}

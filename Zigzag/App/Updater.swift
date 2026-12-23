@@ -165,7 +165,7 @@ final class Updater {
         cardFloats = false
         #if DEBUG
         if stagedForDebug {
-            say(String(localized: "Zigzag would restart into \(VersionName.display(readiness.staged?.version ?? "")) now.",
+            say(String(localized: "Lacet would restart into \(VersionName.display(readiness.staged?.version ?? "")) now.",
                        comment: "Debug builds only: toast after Restart on a pretend update. The placeholder is its version."), symbol: "arrow.clockwise")
             return
         }
@@ -535,7 +535,7 @@ private final class UpdaterDelegate: NSObject, SPUUpdaterDelegate {
 
     /// No check while the previous app is going back in: an update found then would install over it.
     func updater(_ updater: SPUUpdater, mayPerform updateCheck: SPUUpdateCheck) throws {
-        if Updater.shared.isGoingBack { throw NSError(domain: "Zigzag.GoingBack", code: 1) }
+        if Updater.shared.isGoingBack { throw NSError(domain: "Lacet.GoingBack", code: 1) }
     }
 
     /// Last chance to keep the outgoing app, if staging didn't already.
@@ -953,7 +953,7 @@ nonisolated enum PreviousApp {
 
     static func folder(in root: URL) -> URL { root.appendingPathComponent("Previous", isDirectory: true) }
 
-    static func bundle(in root: URL) -> URL { folder(in: root).appendingPathComponent("Zigzag", isDirectory: true) }
+    static func bundle(in root: URL) -> URL { folder(in: root).appendingPathComponent("Lacet", isDirectory: true) }
 
     /// A bundle's version and build, from its Info.plist.
     static func info(of bundle: URL) -> (version: String, build: String)? {

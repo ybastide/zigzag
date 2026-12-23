@@ -10,7 +10,7 @@
 	<string>development</string>
 	<key>com.apple.developer.icloud-container-identifiers</key>
 	<array>
-		<string>iCloud.wang.zigao.zigzag</string>
+		<string>iCloud.com.github.ybastide.lacet</string>
 	</array>
 	<!-- Developer ID builds use iCloud's production database. -->
 	<key>com.apple.developer.icloud-container-environment</key>

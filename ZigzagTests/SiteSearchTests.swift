@@ -212,10 +212,10 @@ import WebKit
             settings.layoutSubtreeIfNeeded()
             let rows = settings.debugSiteSearchRows
             #expect(rows.first == "Taobao")
-            #expect(rows.dropFirst().first == "\(SiteSearch.builtIn.count) sites from Zigzag")
+            #expect(rows.dropFirst().first == "\(SiteSearch.builtIn.count) sites from Lacet")
             // Removed elsewhere, the list follows.
             SiteSearches.remove(SiteSearches.custom[0].id)
-            #expect(settings.debugSiteSearchRows.first == "\(SiteSearch.builtIn.count) sites from Zigzag")
+            #expect(settings.debugSiteSearchRows.first == "\(SiteSearch.builtIn.count) sites from Lacet")
         }
     }
 
@@ -706,7 +706,7 @@ import WebKit
             let settings = SettingsView(pane: .search)
             settings.frame = NSRect(x: 0, y: 0, width: 1040, height: 776)
             settings.layoutSubtreeIfNeeded()
-            let zigzags = "\(SiteSearch.builtIn.count) sites from Zigzag"
+            let zigzags = "\(SiteSearch.builtIn.count) sites from Lacet"
             #expect(settings.debugSiteSearchRows == ["Mine", zigzags])
             #expect(SiteSearches.learn(domain: "taobao.com", name: "Taobao", template: "https://s.taobao.com/search?q=%s"))
             #expect(settings.debugSiteSearchRows == ["Mine", "Taobao", zigzags])
@@ -859,14 +859,14 @@ import WebKit
             let settings = SettingsView(pane: .search)
             settings.frame = NSRect(x: 0, y: 0, width: 1040, height: 776)
             settings.layoutSubtreeIfNeeded()
-            #expect(settings.debugSiteSearchRows.contains("\(SiteSearch.builtIn.count - 1) sites from Zigzag"))
-            #expect(settings.debugSiteSearchRows.last == "Restore Zigzag’s sites")
+            #expect(settings.debugSiteSearchRows.contains("\(SiteSearch.builtIn.count - 1) sites from Lacet"))
+            #expect(settings.debugSiteSearchRows.last == "Restore Lacet’s sites")
             #expect(settings.debugSiteSearchRestoreDetail == "1 deleted")
             #expect(SiteSearches.editBuiltIn("github", name: "GitHub Code", keyword: "gh", template: "https://github.com/search?q=%s&type=code"))
             #expect(settings.debugSiteSearchRestoreDetail == "1 deleted, 1 changed")
             SiteSearches.restoreBuiltIns()
             #expect(SiteSearch.match("yt")?.name == "YouTube" && SiteSearch.match("gh")?.name == "GitHub")
-            #expect(settings.debugSiteSearchRows.last == "\(SiteSearch.builtIn.count) sites from Zigzag")
+            #expect(settings.debugSiteSearchRows.last == "\(SiteSearch.builtIn.count) sites from Lacet")
             #expect(SiteSearches.editBuiltIn("github", name: "GitHub Code", keyword: "gh", template: "https://github.com/search?q=%s&type=code"))
             #expect(settings.debugSiteSearchRestoreDetail == "1 changed")
             SiteSearches.restoreBuiltIns()

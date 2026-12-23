@@ -258,7 +258,7 @@ enum WebAppInstaller {
                         replacing known: WebApp? = nil, done: @escaping (WebApp?) -> Void) {
         let profileID = known?.profileID ?? Library.shared.profileID(ofSpace: spaceID)
         let id = known?.id ?? WebApps.makeID(url: url, profileID: profileID)
-        let host = Bundle.main.bundleIdentifier ?? "wang.zigao.zigzag"
+        let host = Bundle.main.bundleIdentifier ?? "com.github.ybastide.lacet"
         let previous = known ?? WebAppStore.shared.app(id)
         let old = previous.flatMap { WebAppStore.shared.bundle(of: $0) }
         guard let icns = WebAppIcon.icns(from: icon) else { done(nil); return }

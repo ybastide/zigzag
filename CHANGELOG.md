@@ -7,6 +7,7 @@ Every release of Zigzag, newest first. The app shows the notes for the version y
 
 ### New
 - A page of a live folder that isn't loaded now has a button to take it out of the folder: click a page's × once to unload it, and again to remove it. A page you removed stays out when the folder next updates.
+- This fork is now called Lacet and has its own icon, as Zigzag's trademark policy asks of forks. Its settings and data are in a folder of their own, apart from Zigzag's.
 
 ### Fixed
 - AI apps can no longer upload more of the files that hold your secrets, even if you'd allow it: `.env` files, private keys, shell history, credential folders like `~/.aws` and `~/.config`, password managers' data, Mail, Messages and other apps' private data. Before, only keychains, SSH and GPG keys, Zigzag's data and other browsers' profiles were kept back. When an app asks to upload one file, the question now also shows where it is, not only its name.

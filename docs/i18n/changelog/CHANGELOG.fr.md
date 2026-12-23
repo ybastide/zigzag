@@ -6,6 +6,7 @@ Voici les notes de version de Zigzag en français, traduites de CHANGELOG.md. L�
 
 ### Nouveautés
 - Une page d’un dossier dynamique qui n’est pas chargée a maintenant un bouton pour la retirer du dossier : cliquez une fois sur le × d’une page pour la décharger, et une seconde fois pour la retirer. Une page que vous avez retirée reste absente à la prochaine mise à jour du dossier.
+- Ce fork s’appelle désormais Lacet et a sa propre icône, comme la politique de marque de Zigzag le demande aux forks. Ses réglages et ses données sont dans leur propre dossier, séparés de ceux de Zigzag.
 
 ### Corrections
 - Les apps d’IA ne peuvent plus envoyer davantage de fichiers contenant vos secrets, même si vous l’autorisiez : fichiers `.env`, clés privées, historique du shell, dossiers d’identifiants comme `~/.aws` et `~/.config`, données des gestionnaires de mots de passe, Mail, Messages et données privées d’autres apps. Auparavant, seuls les trousseaux, les clés SSH et GPG, les données de Zigzag et les profils des autres navigateurs étaient retenus. Quand une app demande à envoyer un seul fichier, la question indique maintenant aussi où il se trouve, et pas seulement son nom.

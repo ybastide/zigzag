@@ -452,7 +452,7 @@ enum PageStyle {
     .button.prominent:active { background: color-mix(in srgb, var(--accent) 78%, black); }
     .button:disabled { opacity: var(--disabled); }
 
-    /* A menu, drawn as Zigzag's menus are (MenuPanel): a solid panel with a hairline edge and the one panel shadow,
+    /* A menu, drawn as Lacet's menus are (MenuPanel): a solid panel with a hairline edge and the one panel shadow,
        body-size items, a soft gray row under the pointer. It arrives with a quick fade from a touch smaller. */
     .menu { position: absolute; right: 0; top: calc(100% + var(--space-1)); z-index: 5; min-width: 200px; padding: var(--space-1); border-radius: var(--radius-float);
             background: var(--panel); box-shadow: 0 0 0 1px var(--panel-edge), 0 var(--panel-drop) var(--panel-blur) var(--panel-shadow); display: none;

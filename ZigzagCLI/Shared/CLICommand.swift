@@ -89,7 +89,7 @@ nonisolated enum CLIParser {
             } else if let key = switches[name], inline == nil {
                 if key == "json" { json = true } else { flags.insert(key) }
             } else {
-                throw CLIUsageError("Unknown option \(word). Run zigzag help.")
+                throw CLIUsageError("Unknown option \(word). Run lacet help.")
             }
         }
 
@@ -103,11 +103,11 @@ nonisolated enum CLIParser {
             return value
         }
         func takeWord(_ what: String) throws -> String {
-            guard !rest.isEmpty else { throw CLIUsageError("zigzag \(command) needs \(what). Run zigzag help.") }
+            guard !rest.isEmpty else { throw CLIUsageError("lacet \(command) needs \(what). Run lacet help.") }
             return rest.removeFirst()
         }
         func tabID(_ text: String) throws -> Int {
-            guard let id = Int(text), id >= 1 else { throw CLIUsageError("A tab's id is a number from zigzag tabs, not \(text).") }
+            guard let id = Int(text), id >= 1 else { throw CLIUsageError("A tab's id is a number from lacet tabs, not \(text).") }
             return id
         }
 
@@ -122,7 +122,7 @@ nonisolated enum CLIParser {
         case "help": return CLIInvocation(action: .help)
         case "version": return CLIInvocation(action: .version)
         case "skill":
-            guard rest.isEmpty else { throw CLIUsageError("zigzag skill takes nothing more.") }
+            guard rest.isEmpty else { throw CLIUsageError("lacet skill takes nothing more.") }
             return CLIInvocation(action: .skill)
         case "tabs":
             tool = "list_tabs"
@@ -182,7 +182,7 @@ nonisolated enum CLIParser {
         case "scroll":
             tool = "scroll"
             let amount = try takeWord("how far: points, positive down, negative up")
-            guard let dy = Double(amount) else { throw CLIUsageError("zigzag scroll takes points, like 600 or -600, not \(amount).") }
+            guard let dy = Double(amount) else { throw CLIUsageError("lacet scroll takes points, like 600 or -600, not \(amount).") }
             args["dy"] = dy == dy.rounded() && abs(dy) < 1e9 ? .int(Int(dy)) : .double(dy)
             if !rest.isEmpty { args.merge(target(rest.removeFirst()), uniquingKeysWith: { $1 }) }
         case "wait":
@@ -193,7 +193,7 @@ nonisolated enum CLIParser {
             for kind in kinds { if let value = options[kind.option] { args[kind.argument] = .string(value) } }
             if flags.contains("load") { args["load"] = true }
             let given = kinds.filter { options[$0.option] != nil }.count + (flags.contains("load") ? 1 : 0)
-            guard given == 1 else { throw CLIUsageError("zigzag wait takes one of: some text, --gone, --selector, --selector-gone or --load.") }
+            guard given == 1 else { throw CLIUsageError("lacet wait takes one of: some text, --gone, --selector, --selector-gone or --load.") }
             if let timeout = try integer("timeout", "--timeout") { args["timeout_ms"] = .int(timeout) }
             allowed.formUnion(["text", "gone", "selector", "selector-gone", "timeout"])
             allowedFlags = ["load"]
@@ -204,7 +204,7 @@ nonisolated enum CLIParser {
             if !modifiers.isEmpty { args["modifiers"] = .array(modifiers.map { .string($0) }) }
         case "upload":
             tool = "upload_file"
-            guard !rest.isEmpty else { throw CLIUsageError("zigzag upload needs the files to upload. Run zigzag help.") }
+            guard !rest.isEmpty else { throw CLIUsageError("lacet upload needs the files to upload. Run lacet help.") }
             // Full paths, as the server takes them; ~/ it reads itself.
             args["paths"] = .array(rest.map { path in
                 path.hasPrefix("/") || path.hasPrefix("~/") ? .string(path)
@@ -219,16 +219,16 @@ nonisolated enum CLIParser {
             if let reason = options["reason"] { args["reason"] = .string(reason) }
             allowed = ["reason"]
         default:
-            throw CLIUsageError("Unknown command \(command). Run zigzag help.")
+            throw CLIUsageError("Unknown command \(command). Run lacet help.")
         }
 
-        if command != "press", !modifiers.isEmpty { throw CLIUsageError("--mod is for zigzag press.") }
-        if let extra = rest.first { throw CLIUsageError("zigzag \(command) didn't expect \(extra). Run zigzag help.") }
+        if command != "press", !modifiers.isEmpty { throw CLIUsageError("--mod is for lacet press.") }
+        if let extra = rest.first { throw CLIUsageError("lacet \(command) didn't expect \(extra). Run lacet help.") }
         if let stray = options.keys.sorted().first(where: { !allowed.contains($0) }) {
-            throw CLIUsageError("zigzag \(command) doesn't take --\(stray).")
+            throw CLIUsageError("lacet \(command) doesn't take --\(stray).")
         }
         if let stray = flags.sorted().first(where: { !allowedFlags.contains($0) }) {
-            throw CLIUsageError("zigzag \(command) doesn't take --\(stray).")
+            throw CLIUsageError("lacet \(command) doesn't take --\(stray).")
         }
         return CLIInvocation(action: .tool(tool, args), json: json, output: options["output"])
     }

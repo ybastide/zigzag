@@ -123,12 +123,12 @@ struct SmallSurfaceShots {
     /// The store bar's line is never cut short (#774): every line it can show, in every language, at the narrowest
     /// window, a middle one and a wide one, wraps or widens the bar until all of it shows.
     @Test func webStoreOfferLineFits() throws {
-        let lines = ["Works in Zigzag", "Downloading…", "Review what it can do, then Add", "Adding to Zigzag…",
+        let lines = ["Works in Lacet", "Downloading…", "Review what it can do, then Add", "Adding to Lacet…",
                      "Added. Find it in Site Controls, by the address.", "This extension isn’t in the Chrome Web Store any more.",
                      "Couldn’t download this extension. Check your connection and try again.",
                      "This extension’s package couldn’t be verified, so it wasn’t installed.",
-                     "This extension’s package is damaged, so it wasn’t installed.", "This extension doesn’t work in Zigzag yet.",
-                     "The profile this was going to has been deleted. Nothing was added.", "A browser theme. Zigzag doesn’t use them."]
+                     "This extension’s package is damaged, so it wasn’t installed.", "This extension doesn’t work in Lacet yet.",
+                     "The profile this was going to has been deleted. Nothing was added.", "A browser theme. Lacet doesn’t use them."]
         let languages = Bundle.main.localizations.filter { $0 != "Base" }
         #expect(languages.count >= 13, "\(languages)")
         for width: CGFloat in [Tokens.Metric.windowMinSize.width, 760, 1000] {
@@ -145,7 +145,7 @@ struct SmallSurfaceShots {
                 let bundle = try #require(Bundle.main.path(forResource: language, ofType: "lproj").flatMap(Bundle.init(path:)))
                 let t = { (key: String) in bundle.localizedString(forKey: key, value: nil, table: nil) }
                 for key in lines {
-                    for button in [nil, t("Try Again"), t("Add to Zigzag")] {
+                    for button in [nil, t("Try Again"), t("Add to Lacet")] {
                         let text = t(key)
                         WebStoreOffer.debugSay(text, button: button)
                         offer.layoutSubtreeIfNeeded()

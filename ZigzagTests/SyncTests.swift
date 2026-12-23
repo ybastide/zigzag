@@ -2212,7 +2212,7 @@ extension SyncLibrary {
             #expect(!SyncRetry.isPermanent(CKError(code)))
         }
         #expect(SyncSettingsRows.describe(.offline, hasCopy: true).text
-                == String(localized: "Can’t reach iCloud. Zigzag tries again.", comment: "Status under Sync with iCloud in Settings › General: no connection, or iCloud is busy."))
+                == String(localized: "Can’t reach iCloud. Lacet tries again.", comment: "Status under Sync with iCloud in Settings › General: no connection, or iCloud is busy."))
     }
 
     @Test func anErrorWaitingWontFixWaitsForTheAccountOrNetwork() {

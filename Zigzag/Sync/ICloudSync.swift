@@ -9,11 +9,11 @@ import os
 final class ICloudSync {
     static let shared = ICloudSync()
 
-    static let containerID = "iCloud.wang.zigao.zigzag"
+    static let containerID = "iCloud.com.github.ybastide.lacet"
     static let zoneID = CKRecordZone.ID(zoneName: "Library", ownerName: CKCurrentUserDefaultName)
     /// On or off; never synced itself.
     static let enabledKey = "SyncWithICloud"
-    private static let log = Logger(subsystem: "wang.zigao.zigzag", category: "sync")
+    private static let log = Logger(subsystem: "com.github.ybastide.lacet", category: "sync")
 
     enum Status: Equatable {
         case off
@@ -1464,7 +1464,7 @@ final class CloudEngine: SyncEngine, CKSyncEngineDelegate {
     private var sendStarted: Date?
     /// While `zoneDeletion` asks, the zone's deletion the database's changes bring, kept for it to decide.
     private let deletionWatch = SyncZoneDeletionWatch()
-    private static let log = Logger(subsystem: "wang.zigao.zigzag", category: "sync")
+    private static let log = Logger(subsystem: "com.github.ybastide.lacet", category: "sync")
 
     init(container: CKContainer, session: SyncSession, owner: ICloudSync) {
         self.container = container

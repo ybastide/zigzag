@@ -152,7 +152,7 @@ struct WebAppWindowTests {
     }
 
     @Test func menuBarFollowsTheWindowInFront() {
-        let browser = WebAppMenuBar.Bar(menu: NSMenu(title: "Zigzag"))
+        let browser = WebAppMenuBar.Bar(menu: NSMenu(title: "Lacet"))
         var installed: [String] = []
         let bar = WebAppMenuBar(browser: browser, makeWebApp: { name in WebAppMenuBar.Bar(menu: NSMenu(title: name)) },
                                 install: { installed.append($0.menu.title) })
@@ -162,7 +162,7 @@ struct WebAppWindowTests {
         bar.show(.webApp(name: "GitHub"))
         bar.show(.browser)
         bar.show(.browser)
-        #expect(installed == ["Wikipedia", "GitHub", "Zigzag"])
+        #expect(installed == ["Wikipedia", "GitHub", "Lacet"])
         #expect(bar.shown == .browser)
     }
 

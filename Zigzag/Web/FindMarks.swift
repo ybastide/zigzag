@@ -520,7 +520,7 @@ enum FindMarks {
 
       const snapshot = () => ({ marks: marks(), current: F.current === null ? -1 : F.current, count: F.count, dark: isDark(document) });
 
-      // Said to Zigzag only when it's not what Zigzag last heard: a page that changes without moving a match says nothing.
+      // Said to Lacet only when it's not what Lacet last heard: a page that changes without moving a match says nothing.
       const post = () => {
         const handler = window.webkit && webkit.messageHandlers && webkit.messageHandlers.zigzagFindMarks;
         if (!handler || !F.query) return;
@@ -667,7 +667,7 @@ enum FindMarks {
         paint();
         if (F.query) watch();
         const now = snapshot();
-        // What Zigzag hears now, so a look that finds the same says nothing.
+        // What Lacet hears now, so a look that finds the same says nothing.
         F.said = JSON.stringify(now);
         return now;
       };

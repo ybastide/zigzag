@@ -45,7 +45,7 @@ enum SettingsPage {
 /// Signposts around what opening Settings reads and builds; debug builds also log each one's time to debug.log.
 @MainActor
 enum SettingsTiming {
-    private static let signposter = OSSignposter(subsystem: "wang.zigao.zigzag", category: "settings")
+    private static let signposter = OSSignposter(subsystem: "com.github.ybastide.lacet", category: "settings")
     /// When ⌘, asked for Settings, until its first frame is drawn.
     static var askedAt: CFTimeInterval?
 

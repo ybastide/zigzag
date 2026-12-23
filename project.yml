@@ -1,6 +1,6 @@
 name: Zigzag
 options:
-  bundleIdPrefix: wang.zigao
+  bundleIdPrefix: com.github.ybastide
   deploymentTarget:
     macOS: "15.4"
   createIntermediateGroups: true
@@ -35,8 +35,8 @@ settings:
     Debug:
       # The dev build is its own app, "Zigzag Dev", with its own settings, data and website logins, so it never
       # touches the Zigzag you use day to day.
-      PRODUCT_BUNDLE_IDENTIFIER: wang.zigao.zigzag.dev
-      APP_DISPLAY_NAME: Zigzag Dev
+      PRODUCT_BUNDLE_IDENTIFIER: com.github.ybastide.lacet.dev
+      APP_DISPLAY_NAME: Lacet Dev
       # A real identity, so the signature stays the same across builds and apps that check who they're
       # talking to (1Password's browser integration) keep trusting it.
       CODE_SIGN_IDENTITY: "Apple Development"
@@ -45,13 +45,12 @@ settings:
       SWIFT_OPTIMIZATION_LEVEL: "-O"
       ENABLE_HARDENED_RUNTIME: NO
     Release:
-      PRODUCT_BUNDLE_IDENTIFIER: wang.zigao.zigzag
-      APP_DISPLAY_NAME: Zigzag
+      PRODUCT_BUNDLE_IDENTIFIER: com.github.ybastide.lacet
+      APP_DISPLAY_NAME: Lacet
       # Archived with development signing; scripts/release.sh exports it signed with Developer ID, and Xcode makes
       # the Developer ID profile the Keychain access group needs.
       CODE_SIGN_IDENTITY: "Apple Development"
       CODE_SIGN_STYLE: Automatic
-      SPARKLE_PUBLIC_KEY: fcLCAtuyhCGTC62F2cDfj/vAMXgFvrpQSyF3540+hq0=
       # Keep Zigzag's own function names in the shipped app (only local symbols are stripped), so a freeze note in
       # Help › Report a Problem says what was running instead of "Zigzag+0x…" (#89). Costs a little size, no speed.
       STRIP_STYLE: non-global
@@ -120,6 +119,11 @@ targets:
           if [ -n "${ZIGZAG_BETA_NOTES:-}" ]; then cat "$ZIGZAG_BETA_NOTES"; else echo "{}"; fi > "$SCRIPT_OUTPUT_FILE_0"
         inputFiles: [$(ZIGZAG_BETA_NOTES)]
         outputFiles: [$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/BetaNotes.json]
+      - name: Own Name
+        shell: /bin/sh
+        script: |
+          /usr/bin/python3 -I "$SRCROOT/scripts/rebrand.py" --strings "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH"
+        basedOnDependencyAnalysis: false
     info:
       path: Zigzag/Info.plist
       properties:
@@ -154,10 +158,10 @@ targets:
         # What macOS shows when it asks for each permission. Translations go in Resources/InfoPlist.xcstrings, keyed
         # by these names; keep its English the same as here.
         NSCameraUsageDescription: Websites you visit can ask to use your camera.
-        NSContactsUsageDescription: Zigzag fills your name, email, phone and address into forms from your own card in Contacts.
+        NSContactsUsageDescription: Lacet fills your name, email, phone and address into forms from your own card in Contacts.
         NSMicrophoneUsageDescription: Websites you visit can ask to use your microphone.
         NSAudioCaptureUsageDescription: Extensions you use, like Shazam, can hear what a tab plays, only while they listen.
-        NSDownloadsFolderUsageDescription: Zigzag saves the files you download here.
+        NSDownloadsFolderUsageDescription: Lacet saves the files you download here.
         NSLocalNetworkUsageDescription: Websites you visit can ask to connect to devices on your local network.
         NSLocationUsageDescription: Websites you visit can ask for your location.
         NSLocationWhenInUseUsageDescription: Websites you visit can ask for your location.
@@ -171,8 +175,8 @@ targets:
             CFBundleURLSchemes: [http, https]
             CFBundleTypeRole: Viewer
           # What a site installed as an app (#165) sends when it's opened or quit: only that app's small app asks.
-          - CFBundleURLName: Zigzag web app
-            CFBundleURLSchemes: [zigzag-webapp]
+          - CFBundleURLName: Lacet web app
+            CFBundleURLSchemes: [lacet-webapp]
             CFBundleTypeRole: Viewer
         CFBundleDocumentTypes:
           - CFBundleTypeName: HTML document
@@ -206,10 +210,10 @@ targets:
             LSHandlerRank: Alternate
             LSItemContentTypes: [public.plain-text, public.source-code, public.log, public.json, public.comma-separated-values-text, public.tab-separated-values-text]
           # Opened from Finder: the Import window asks before restoring it.
-          - CFBundleTypeName: Zigzag Backup
+          - CFBundleTypeName: Lacet Backup
             CFBundleTypeRole: Viewer
             LSHandlerRank: Owner
-            LSItemContentTypes: [wang.zigao.zigzag.backup]
+            LSItemContentTypes: [com.github.ybastide.lacet.backup]
           # Opened from Finder: the sheet Install from File shows in Settings › Extensions.
           - CFBundleTypeName: Chrome extension
             CFBundleTypeRole: Viewer
@@ -217,8 +221,8 @@ targets:
             LSItemContentTypes: [com.google.chrome.extension]
         # File › Export Your Data…'s backup, which File › Import restores.
         UTExportedTypeDeclarations:
-          - UTTypeIdentifier: wang.zigao.zigzag.backup
-            UTTypeDescription: Zigzag Backup
+          - UTTypeIdentifier: com.github.ybastide.lacet.backup
+            UTTypeDescription: Lacet Backup
             UTTypeConformsTo: [public.json]
             UTTypeTagSpecification:
               public.filename-extension: [zigzagbackup]
@@ -231,10 +235,12 @@ targets:
     settings:
       base:
         CODE_SIGN_ENTITLEMENTS: Zigzag/Zigzag.entitlements
+        PRODUCT_NAME: Lacet
+        PRODUCT_MODULE_NAME: Zigzag
         # Catching an Objective-C exception needs Objective-C (App/ObjCExceptions.m).
         SWIFT_OBJC_BRIDGING_HEADER: Zigzag/Zigzag-Bridging-Header.h
       configs:
-        # Releases add passkeys: Apple granted the browser passkey entitlement to wang.zigao.zigzag only, so the dev
+        # Releases add passkeys: Apple granted the browser passkey entitlement to com.github.ybastide.lacet only, so the dev
         # build (its own bundle id) can't carry it. The two files are the same apart from that key.
         Release:
           CODE_SIGN_ENTITLEMENTS: Zigzag/ZigzagRelease.entitlements
@@ -247,7 +253,7 @@ targets:
       - path: Zigzag/WebApps/WebAppLauncher.swift
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: wang.zigao.zigzag.webapp
+        PRODUCT_BUNDLE_IDENTIFIER: com.github.ybastide.lacet.webapp
         SKIP_INSTALL: YES
   # The zigzag command (ZigzagCLI/main.swift): Zigzag's MCP tools from a shell, over a socket only it may use.
   ZigzagCLI:
@@ -258,18 +264,18 @@ targets:
       - path: Zigzag/MCP/MCPJSON.swift
     settings:
       base:
-        PRODUCT_NAME: zigzag
+        PRODUCT_NAME: lacet
         # Not "zigzag": on most disks that's the app's own module, Zigzag.
         PRODUCT_MODULE_NAME: ZigzagCLI
         # The identifier the socket checks the command's signature for (MCPCommandCheck): the app's own, plus .cli.
-        PRODUCT_BUNDLE_IDENTIFIER: wang.zigao.zigzag.cli
+        PRODUCT_BUNDLE_IDENTIFIER: com.github.ybastide.lacet.cli
         OTHER_CODE_SIGN_FLAGS: "--identifier $(PRODUCT_BUNDLE_IDENTIFIER)"
         ENABLE_HARDENED_RUNTIME: YES
         SWIFT_DEFAULT_ACTOR_ISOLATION: nonisolated
         SKIP_INSTALL: YES
       configs:
         Debug:
-          PRODUCT_BUNDLE_IDENTIFIER: wang.zigao.zigzag.dev.cli
+          PRODUCT_BUNDLE_IDENTIFIER: com.github.ybastide.lacet.dev.cli
         Release:
           OTHER_CODE_SIGN_FLAGS: "--timestamp --identifier $(PRODUCT_BUNDLE_IDENTIFIER)"
   # Zigzag's picture helper (ZigzagImageDecoder/main.swift): the App Sandbox with no network and no files.
@@ -282,7 +288,7 @@ targets:
     info:
       path: ZigzagImageDecoder/Info.plist
       properties:
-        CFBundleDisplayName: Zigzag Image Decoder
+        CFBundleDisplayName: Lacet Image Decoder
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSMinimumSystemVersion: $(MACOSX_DEPLOYMENT_TARGET)
@@ -290,7 +296,7 @@ targets:
           ServiceType: Application
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: wang.zigao.zigzag.imagedecoder
+        PRODUCT_BUNDLE_IDENTIFIER: com.github.ybastide.lacet.imagedecoder
         CODE_SIGN_ENTITLEMENTS: ZigzagImageDecoder/ZigzagImageDecoder.entitlements
         SWIFT_DEFAULT_ACTOR_ISOLATION: nonisolated
         SKIP_INSTALL: YES
@@ -306,7 +312,7 @@ targets:
     info:
       path: ZigzagPDFRenderer/Info.plist
       properties:
-        CFBundleDisplayName: Zigzag PDF Renderer
+        CFBundleDisplayName: Lacet PDF Renderer
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSMinimumSystemVersion: $(MACOSX_DEPLOYMENT_TARGET)
@@ -316,7 +322,7 @@ targets:
           _MultipleInstances: true
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: wang.zigao.zigzag.pdfrenderer
+        PRODUCT_BUNDLE_IDENTIFIER: com.github.ybastide.lacet.pdfrenderer
         CODE_SIGN_ENTITLEMENTS: ZigzagPDFRenderer/ZigzagPDFRenderer.entitlements
         SWIFT_DEFAULT_ACTOR_ISOLATION: nonisolated
         SKIP_INSTALL: YES
@@ -331,9 +337,9 @@ targets:
       - target: Zigzag
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: wang.zigao.zigzag.tests
+        PRODUCT_BUNDLE_IDENTIFIER: com.github.ybastide.lacet.tests
         GENERATE_INFOPLIST_FILE: YES
-        TEST_HOST: $(BUILT_PRODUCTS_DIR)/Zigzag.app/Contents/MacOS/Zigzag
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/Lacet.app/Contents/MacOS/Lacet
         BUNDLE_LOADER: $(TEST_HOST)
 schemes:
   Zigzag:

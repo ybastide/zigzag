@@ -170,7 +170,7 @@ struct InlineCompletionTests {
         let now = Date()
         store.recordVisit(url: URL(string: "https://www.wikipedia.org/")!, title: "Wikipedia", at: now, count: 2)
         store.recordVisit(url: URL(string: "https://wikipedia.org/wiki/Swift")!, title: "Swift", at: now, count: 1)
-        store.recordVisit(url: URL(string: "https://github.com/zigzag/app")!, title: "Zigzag", at: now, count: 9)
+        store.recordVisit(url: URL(string: "https://github.com/zigzag/app")!, title: "Lacet", at: now, count: 9)
         store.recordVisit(url: URL(string: "https://github.com/")!, title: "GitHub", at: now, count: 3)
         store.recordVisit(url: URL(string: "https://gist.github.com/")!, title: "Gist", at: now.addingTimeInterval(-86400 * 70), count: 9)
 

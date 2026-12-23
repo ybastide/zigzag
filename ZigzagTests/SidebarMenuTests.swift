@@ -361,7 +361,7 @@ struct SidebarRowMenuTests {
             let menu = SidebarMenus.itemMenu(for: .tab((tabs[1]).id), controller: controller)
             #expect(titles(menu) == ["Reload Page", "Duplicate Tab", "Mute Tab", "Copy Link", "-",
                                      "Pin Tab", "Bookmark Page…", "Add to Favorites", "New Group with Tab", "Move to Space", "-",
-                                     "Open in Split View", "Move Tab to New Window", "Open in Zigzag Mini", "-",
+                                     "Open in Split View", "Move Tab to New Window", "Open in Lacet Mini", "-",
                                      "Rename", "Change Icon…", "-",
                                      "Close Tab", "Close Tabs Below", "Close Other Tabs"])
             // Translate is the page's own now, and nothing shows dimmed.
@@ -719,7 +719,7 @@ struct SidebarRowMenuTests {
         try inWindow(["A", "B"], isPrivate: true) { controller, tabs, _ in
             let menu = SidebarMenus.itemMenu(for: .tab((tabs[1]).id), controller: controller)
             #expect(!titles(menu).contains("Pin Tab") && !titles(menu).contains("Add to Favorites"))
-            #expect(!titles(menu).contains("Move Tab to New Window") && !titles(menu).contains("Open in Zigzag Mini"))
+            #expect(!titles(menu).contains("Move Tab to New Window") && !titles(menu).contains("Open in Lacet Mini"))
             #expect(titles(menu).contains("Move to Space"))
         }
     }
@@ -817,7 +817,7 @@ struct SidebarRowMenuTests {
         let live = LiveFolders.shared
         let (clock, fetcher) = (live.now, live.fetcher)
         defer { live.now = clock; live.fetcher = fetcher; LiveFoldersTests.Server.reset() }
-        let config = LiveFetcher.configuration(userAgent: "Zigzag tests")
+        let config = LiveFetcher.configuration(userAgent: "Lacet tests")
         config.protocolClasses = [LiveFoldersTests.Server.self]
         live.fetcher = LiveFetcher(configuration: config)
         let before = Library.shared.snapshot
@@ -856,7 +856,7 @@ struct SidebarRowMenuTests {
         let live = LiveFolders.shared
         let (clock, fetcher) = (live.now, live.fetcher)
         defer { live.now = clock; live.fetcher = fetcher; LiveFoldersTests.Server.reset() }
-        let config = LiveFetcher.configuration(userAgent: "Zigzag tests")
+        let config = LiveFetcher.configuration(userAgent: "Lacet tests")
         config.protocolClasses = [LiveFoldersTests.Server.self]
         live.fetcher = LiveFetcher(configuration: config)
         let gate = DispatchSemaphore(value: 0)

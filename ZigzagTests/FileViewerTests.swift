@@ -888,7 +888,7 @@ struct FileViewerTests {
         let copied = try await ask(page, "document.querySelector('.tree').innerText") as? String ?? ""
         #expect(copied.contains("\"n\": 1.0"))
         #expect(try await ask(page, "JSON.stringify(JSON.parse(document.querySelector('.tree').innerText))") as? String
-                == "{\"name\":\"Zigzag\",\"tags\":[\"browser\",\"mac\"],\"site\":\"https://zigzagbrowser.com\",\"n\":1}")
+                == "{\"name\":\"Lacet\",\"tags\":[\"browser\",\"mac\"],\"site\":\"https://zigzagbrowser.com\",\"n\":1}")
         // Folding: a closed array shows its brackets with the rest left out.
         _ = try await ask(page, "document.querySelectorAll('.tree details')[1].open = false")
         #expect(try await ask(page, "getComputedStyle(document.querySelectorAll('.tree summary')[1], '::after').content") as? String == "\"…],\"")

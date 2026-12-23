@@ -236,7 +236,7 @@ struct SiteUserAgentsTests {
         let builtIn = try #require(SiteUserAgents.builtIn(for: signIn, safari: "18.6", on: today))
         #expect(builtIn.agent.hasSuffix("Version/27.1 Safari/605.1.15") && builtIn.agent.hasPrefix("Mozilla/5.0 (Macintosh;"))
         #expect(builtIn.shown == "Safari 27.1")
-        #expect(builtIn.note == "Slack turns away older Safari, so Zigzag tells it Safari 27.1.")
+        #expect(builtIn.note == "Slack turns away older Safari, so Lacet tells it Safari 27.1.")
         // Its workspaces too, but no other site and never a Safari Slack takes: the newest major or the one before.
         #expect(SiteUserAgents.builtIn(for: URL(string: "https://acme.slack.com/"), safari: "18.6", on: today) == builtIn)
         #expect(SiteUserAgents.builtIn(for: URL(string: "https://notslack.com/"), safari: "18.6", on: today) == nil)

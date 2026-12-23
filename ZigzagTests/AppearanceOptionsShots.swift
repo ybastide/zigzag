@@ -92,7 +92,7 @@ struct AppearanceOptionsShots {
                     defer { NSApp.appearance = look }
                     let manager = TabManager(spaceID: space)
                     defer { manager.invalidate() }
-                    let tabs = ["Zigzag", "Hacker News", "Wikipedia"].map { manager.newTab(url: URL(string: "about:blank"), spaceID: space, title: $0) }
+                    let tabs = ["Lacet", "Hacker News", "Wikipedia"].map { manager.newTab(url: URL(string: "about:blank"), spaceID: space, title: $0) }
                     manager.select(tabs[0])
                     let controller = BrowserWindowController(tabManager: manager, frame: NSRect(x: -6000, y: 200, width: 1100, height: 520))
                     defer { controller.window?.close() }
@@ -176,7 +176,7 @@ struct AppearanceOptionsShots {
                     defer { NSApp.appearance = look }
                     let manager = TabManager(spaceID: space)
                     defer { manager.invalidate() }
-                    manager.newTab(url: URL(string: "about:blank"), spaceID: space, title: "Zigzag")
+                    manager.newTab(url: URL(string: "about:blank"), spaceID: space, title: "Lacet")
                     let controller = BrowserWindowController(tabManager: manager, frame: NSRect(x: -6000, y: 200, width: 1100, height: 640))
                     defer { controller.window?.close() }
                     controller.window?.appearance = NSApp.appearance

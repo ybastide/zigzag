@@ -1313,7 +1313,7 @@ final class BridgePower: BridgeNamespace {
             release(extensionID)
             let type = args.string(0) == "display" ? kIOPMAssertionTypePreventUserIdleDisplaySleep : kIOPMAssertionTypePreventUserIdleSystemSleep
             var id: IOPMAssertionID = 0
-            let reason = "An extension in Zigzag (\(try liveHost().displayName(for: extensionID)))" as CFString
+            let reason = "An extension in Lacet (\(try liveHost().displayName(for: extensionID)))" as CFString
             if IOPMAssertionCreateWithName(type as CFString, IOPMAssertionLevel(kIOPMAssertionLevelOn), reason, &id) == kIOReturnSuccess {
                 assertions[extensionID] = id
             }
@@ -1909,7 +1909,7 @@ final class ExtensionFetchRequests {
             });
           } catch (error) {
             // A redirect to another origin, which this page can't follow with the site's cookies, or no answer:
-            // a read is safe to ask again, so WebKit's own fetch takes it, as it did before Zigzag stepped in.
+            // a read is safe to ask again, so WebKit's own fetch takes it, as it did before Lacet stepped in.
             if (controller.signal.aborted || options.redirect === 'error') throw error;
             return { fallback: true };
           }
@@ -2619,7 +2619,7 @@ final class BridgeTabCapture: NSObject, BridgeNamespace, WKScriptMessageHandler 
             return id
         case "capture":
             let options = args.object(0)
-            guard options["audio"] as? Bool == true else { throw BridgeError("Zigzag can capture a tab's sound, not its picture") }
+            guard options["audio"] as? Bool == true else { throw BridgeError("Lacet can capture a tab's sound, not its picture") }
             let tab: Tab, controller: BrowserWindowController
             if let streamID = options.string("streamId") {
                 // A tab getMediaStreamId named: good once, for a few seconds, for the extension it was given to.

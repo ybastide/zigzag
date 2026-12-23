@@ -156,13 +156,13 @@ struct PageErrorCountTests {
     /// request only as a status and a host.
     @Test func aPagesWordsAreQuotedAndBounded() {
         #expect(PageErrors.noteText("boom") == "\"boom\"")
-        #expect(PageErrors.noteText("a\"  Zigzag froze  \"b") == "\"a' Zigzag froze 'b\"")
+        #expect(PageErrors.noteText("a\"  Lacet froze  \"b") == "\"a' Lacet froze 'b\"")
         #expect(PageErrors.noteText("\u{0}\u{7}\n") == "\"\"")
         #expect(PageErrors.noteText(String(repeating: "x", count: 5000)).count == PageErrors.maxText)
         #expect(PageErrors.requestNote("503 from api.example.com") == "503 from api.example.com")
         #expect(PageErrors.requestNote("403 from localhost:3000") == "403 from localhost:3000")
         #expect(PageErrors.requestNote("200 from example.com") == nil)
-        #expect(PageErrors.requestNote("503 from example.com  Zigzag froze") == nil)
+        #expect(PageErrors.requestNote("503 from example.com  Lacet froze") == nil)
         #expect(PageErrors.requestNote("503 from exa mple.com") == nil)
         #expect(PageErrors.requestNote("Your disk is failing, call 555-0100") == nil)
     }

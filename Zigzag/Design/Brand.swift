@@ -380,8 +380,8 @@ enum Brand {
     // MARK: The ribbon
 
     /// The icon's ribbon: six points on a 368 × 344 run, stroked at 100 with round caps and joins.
-    static let points: [CGPoint] = [CGPoint(x: 0, y: 0), CGPoint(x: 1, y: 0), CGPoint(x: 34.0 / 368, y: 0.5),
-                                    CGPoint(x: 334.0 / 368, y: 0.5), CGPoint(x: 0, y: 1), CGPoint(x: 1, y: 1)]
+    static let points: [CGPoint] = [CGPoint(x: 1, y: 0), CGPoint(x: 0, y: 0), CGPoint(x: 0, y: 0.5),
+                                    CGPoint(x: 1, y: 0.5), CGPoint(x: 1, y: 1), CGPoint(x: 0, y: 1)]
     static let aspect: CGFloat = 344.0 / 368
     static let weight: CGFloat = 100.0 / 368
 
@@ -803,16 +803,15 @@ final class WordmarkView: NSView {
         func arc(_ cx: CGFloat, _ cy: CGFloat, _ r: CGFloat, _ a0: CGFloat, _ a1: CGFloat, _ n: Int = 36) -> [CGPoint] {
             (0...n).map { i in let t = a0 + (a1 - a0) * CGFloat(i) / CGFloat(n); return CGPoint(x: cx + cos(t) * r, y: cy + sin(t) * r) }
         }
-        let z = Brand.centerline(in: CGRect(x: 0, y: 0, width: 50, height: 60))
-        // The I stands a little off the Z: the Z's flat bars reach its edge, so an even gap reads tight there.
-        let i = [CGPoint(x: 4, y: 0), CGPoint(x: 4, y: 60)]
-        // Open on the right, closing with a bar into the middle.
-        // Its bowl starts at its own left edge, not past it, so it never crowds the I.
-        let g = arc(30, 30, 30, .pi * 0.28, .pi * 2 - 0.02, 40) + [CGPoint(x: 60, y: 30), CGPoint(x: 39, y: 30)]
+        let l = [CGPoint(x: 0, y: 60), CGPoint(x: 0, y: 0), CGPoint(x: 38, y: 0)]
+        let c = arc(30, 30, 30, .pi * 0.28, .pi * 1.72, 40)
+        let e = [CGPoint(x: 40, y: 60), CGPoint(x: 0, y: 60), CGPoint(x: 0, y: 0), CGPoint(x: 40, y: 0)]
+        let eBar = [CGPoint(x: 0, y: 30), CGPoint(x: 30, y: 30)]
+        let tTop = [CGPoint(x: 0, y: 60), CGPoint(x: 48, y: 60)]
+        let tStem = [CGPoint(x: 24, y: 60), CGPoint(x: 24, y: 0)]
         let a = [CGPoint(x: 0, y: 0), CGPoint(x: 26, y: 60), CGPoint(x: 52, y: 0)]
         let bar = [CGPoint(x: 12, y: 20), CGPoint(x: 40, y: 20)]
-        // The I gets a little room after it: against the G's round side the even gap looks tight.
-        return [(50, [z]), (9, [i]), (60, [g]), (50, [z]), (52, [a, bar]), (60, [g])]
+        return [(38, [l]), (52, [a, bar]), (52, [c]), (40, [e, eBar]), (48, [tTop, tStem])]
     }()
     private static let gap: CGFloat = 17
     private static let strokeWeight: CGFloat = 13
@@ -825,7 +824,7 @@ final class WordmarkView: NSView {
 
     /// The same drawing as SVG, for Zigzag's HTML pages: one path per stroke, in `currentColor`, on a viewBox the
     /// cap line plus stroke high. Generated from the letters above, so the page and the app can never differ.
-    static func svg(class name: String, label: String? = "Zigzag") -> String {
+    static func svg(class name: String, label: String? = "Lacet") -> String {
         let height = 60 + strokeWeight, inset = strokeWeight / 2
         var x = inset, paths: [String] = []
         func n(_ v: CGFloat) -> String { String(format: "%.2f", v) }
@@ -888,7 +887,7 @@ final class WordmarkView: NSView {
         refreshColors()
         setAccessibilityElement(true)
         setAccessibilityRole(.image)
-        setAccessibilityLabel("Zigzag")
+        setAccessibilityLabel("Lacet")
     }
 
     required init?(coder: NSCoder) { fatalError() }

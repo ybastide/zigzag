@@ -98,7 +98,7 @@ struct SettingsLayoutTests {
     @Test func rowsKeepRoomOnlyForTheLinesTheyDraw() {
         let detail = "A small window for a quick look at a page. Esc closes it, and ⌘O moves it into your browser window to keep it."
         for width in stride(from: CGFloat(420), through: 1000, by: 1) {
-            let row = FormRow(title: "New Zigzag Mini", detail: detail, control: Toggle(isOn: false))
+            let row = FormRow(title: "New Lacet Mini", detail: detail, control: Toggle(isOn: false))
             row.frame = NSRect(x: 0, y: 0, width: width, height: row.height(for: width))
             row.layoutSubtreeIfNeeded()
             let field = row.debugDetail
@@ -158,7 +158,7 @@ struct SettingsLayoutTests {
     @Test func menusInAGroupShareAWidth() {
         let short = DropdownButton(), long = DropdownButton()
         short.options = [.init(title: "Small"), .init(title: "Medium")]
-        long.options = [.init(title: "Off"), .init(title: "When Zigzag is dark")]
+        long.options = [.init(title: "Off"), .init(title: "When Lacet is dark")]
         let alone = short.intrinsicContentSize.width
         let group = FormGroup()
         group.add(FormRow(title: "Sidebar size", control: short))

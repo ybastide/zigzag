@@ -109,7 +109,7 @@ import Testing
         let bundle = try #require(Bundle(path: path))
         let t = { (key: String) in bundle.localizedString(forKey: key, value: nil, table: nil) }
         DownloadRowView.debugFailedStatus = { String(format: t("Didn’t finish. %@."), $0 ?? "") }
-        let reasons = [t("Not enough space on your Mac"), t("Zigzag isn’t allowed to save in that folder"),
+        let reasons = [t("Not enough space on your Mac"), t("Lacet isn’t allowed to save in that folder"),
                        String(format: t("“%@” is on a disk that isn’t connected"), "Downloads")]
         let failed = reasons.enumerated().map { index, reason in
             let item = DownloadItem(filename: "file \(index).zip", sourceURL: nil, isPrivate: false)

@@ -409,11 +409,11 @@ struct DeveloperMoreTests {
     }
 
     @Test func theOtherBrowsersLeaveOutEveryZigzag() {
-        let apps = ["/Applications/Safari.app", "/Applications/Zigzag.app", "/Applications/Google Chrome.app", "/Applications/Zigzag Dev.app",
+        let apps = ["/Applications/Safari.app", "/Applications/Lacet.app", "/Applications/Google Chrome.app", "/Applications/Lacet Dev.app",
                     "/Users/me/Applications/Notes Site.app", "/Applications/Firefox.app", "/Volumes/Backup/Safari.app"].map { URL(fileURLWithPath: $0) }
-        let ids = ["Safari": "com.apple.Safari", "Zigzag": "wang.zigao.zigzag", "Google Chrome": "com.google.Chrome", "Zigzag Dev": "wang.zigao.zigzag.dev",
-                   "Notes Site": "wang.zigao.zigzag.webapp.notes", "Firefox": "org.mozilla.firefox"]
-        let browsers = OtherBrowsers.browsers(among: apps, own: "wang.zigao.zigzag.dev") { ids[$0.deletingPathExtension().lastPathComponent] }
+        let ids = ["Safari": "com.apple.Safari", "Lacet": "com.github.ybastide.lacet", "Google Chrome": "com.google.Chrome", "Lacet Dev": "com.github.ybastide.lacet.dev",
+                   "Notes Site": "com.github.ybastide.lacet.webapp.notes", "Firefox": "org.mozilla.firefox"]
+        let browsers = OtherBrowsers.browsers(among: apps, own: "com.github.ybastide.lacet.dev") { ids[$0.deletingPathExtension().lastPathComponent] }
         // By name, each once, and none of Zigzag's own.
         #expect(browsers.map(\.name) == ["Firefox", "Google Chrome", "Safari"])
         #expect(browsers.last?.url.path == "/Applications/Safari.app")

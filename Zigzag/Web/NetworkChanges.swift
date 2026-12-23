@@ -73,7 +73,7 @@ nonisolated final class NetworkWatch: @unchecked Sendable {
             guard let info else { return }
             Unmanaged<NetworkWatch>.fromOpaque(info).takeUnretainedValue().noteSettings()
         }
-        guard let store = SCDynamicStoreCreate(nil, "Zigzag" as CFString, callback, &context) else { return }
+        guard let store = SCDynamicStoreCreate(nil, "Lacet" as CFString, callback, &context) else { return }
         SCDynamicStoreSetNotificationKeys(store, keys as CFArray, nil)
         SCDynamicStoreSetDispatchQueue(store, queue)
         self.store = store

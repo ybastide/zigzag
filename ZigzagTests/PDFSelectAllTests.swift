@@ -84,7 +84,7 @@ struct PDFSelectAllTests {
         webView.navigationDelegate = loading
         await withCheckedContinuation { done in
             loading.done = done
-            webView.load(Self.pdf("Zigzag selects all"), mimeType: "application/pdf", characterEncodingName: "", baseURL: URL(string: "https://example.com/paper.pdf")!)
+            webView.load(Self.pdf("Lacet selects all"), mimeType: "application/pdf", characterEncodingName: "", baseURL: URL(string: "https://example.com/paper.pdf")!)
         }
         // The viewer's plugin comes up a moment after the load.
         let end = Date().addingTimeInterval(5)

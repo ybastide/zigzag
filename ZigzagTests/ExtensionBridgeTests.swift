@@ -1377,7 +1377,7 @@ extension ExtensionBridgeTests {
     /// Extension log lines stay single-line and short.
     @Test func extensionLogLinesStayShort() {
         #expect(ExtensionLog.entry("socket to example.com closed") == "socket to example.com closed")
-        #expect(ExtensionLog.entry("name\n2026-01-01 Zigzag: fake line\r\u{2028}x") == "name 2026-01-01 Zigzag: fake line  x")
+        #expect(ExtensionLog.entry("name\n2026-01-01 Lacet: fake line\r\u{2028}x") == "name 2026-01-01 Lacet: fake line  x")
         let long = ExtensionLog.entry(String(repeating: "é", count: 10_000))
         #expect(long.unicodeScalars.count == ExtensionLog.lineLimit + 1 && long.hasSuffix("…"))
     }

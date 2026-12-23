@@ -35,12 +35,12 @@ nonisolated enum SignInRequest {
         switch refusal {
         case .notASite: "\(MCPBrowser.plain(asked)) isn't a website's address. Ask for one site, like github.com."
         case .publicSuffix: "\(MCPBrowser.plain(asked)) isn't one site: it's a suffix many sites share. Ask for the one site the task needs, like github.com."
-        case .ownPage: "Zigzag's own pages can't be signed in to."
+        case .ownPage: "Lacet's own pages can't be signed in to."
         }
     }
 
     static func notSignedIn(_ site: String) -> String {
-        "The person isn't signed in to \(site) in Zigzag. Ask them to sign in in the AI Apps window instead (they can show it with Show AI Apps Window)."
+        "The person isn't signed in to \(site) in Lacet. Ask them to sign in in the AI Apps window instead (they can show it with Show AI Apps Window)."
     }
 
     /// A cookie's domain (".github.com", "gist.github.com") is the site's, or one of its subdomains'.

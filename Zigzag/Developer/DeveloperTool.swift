@@ -73,7 +73,7 @@ enum DeveloperTool: String, CaseIterable {
         case .appearanceLight: String(localized: "Light", comment: "Choice in the Page Appearance menu of the developer tools above the page: the page is asked for its light look.")
         case .appearanceDark: String(localized: "Dark", comment: "Choice in the Page Appearance menu of the developer tools above the page: the page is asked for its dark look.")
         case .sizeFill: String(localized: "Fill the Window", comment: "Choice in the Page Size menu of the developer tools above the page: the page takes all its room in the window, as any page.")
-        case .userAgentZigzag: "Zigzag"
+        case .userAgentZigzag: "Lacet"
         case .userAgentPhone: String(localized: "Safari on iPhone", comment: "Choice under User Agent in the developer tools' menus: the page is told it's in Safari on an iPhone.")
         case .userAgentTablet: String(localized: "Safari on iPad", comment: "Choice under User Agent in the developer tools' menus: the page is told it's in Safari on an iPad.")
         case .userAgentChrome: "Chrome"

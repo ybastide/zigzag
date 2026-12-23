@@ -99,7 +99,7 @@ nonisolated final class Freezes: @unchecked Sendable {
             if MainActor.assumeIsolated({ NSApp.isActive }) { self.resume() }
         }
         let watcher = Thread { [weak self] in self?.watch() }
-        watcher.name = "Zigzag freeze watch"
+        watcher.name = "Lacet freeze watch"
         // Looks at the main thread the moment it's stuck, even with the Mac busy.
         watcher.qualityOfService = .userInteractive
         watcher.start()
@@ -213,7 +213,7 @@ nonisolated final class Freezes: @unchecked Sendable {
         }
         guard length >= 1 else { return true }
         let seconds = String(format: "%.1f", length)
-        Diagnostics.note("Zigzag froze", (ongoing ? "still frozen after \(seconds) s" : "for \(seconds) s") + (running.isEmpty ? "" : ", in \(running)"), limit: 400)
+        Diagnostics.note("Lacet froze", (ongoing ? "still frozen after \(seconds) s" : "for \(seconds) s") + (running.isEmpty ? "" : ", in \(running)"), limit: 400)
         let lines = chosen.map { $0.prefix(40).map { "  \($0.text)" }.joined(separator: "\n") } ?? "  (no stack read)"
         let started = "\(since.formatted(.iso8601)) froze"
         let header = started + (ongoing ? ", still frozen after \(seconds) s" : " for \(seconds) s") + " (\(looks.count) looks)\n"
@@ -369,7 +369,7 @@ final class Stalls {
         let startUptime = Double(start) * Self.msPerTick / 1000
         let event = NSApp.currentEvent.flatMap { $0.timestamp >= startUptime - 0.005 ? Self.name(of: $0.type) : nil }
         let front = WindowManager.shared.keyController
-        Diagnostics.note("Zigzag stalled", site: front?.tabManager.selectedTab?.url?.host(),
+        Diagnostics.note("Lacet stalled", site: front?.tabManager.selectedTab?.url?.host(),
                          Self.detail(ms: ms, working: min(working, ms), inBackground: !NSApp.isActive, lowMemory: MemoryPressure.shared.isLow,
                                      event: event, marks: during, slow: slow, more: more, longest: longest),
                          isPrivate: front?.tabManager.isPrivate ?? false)
@@ -383,7 +383,7 @@ final class Stalls {
         let named = marks.filter { seen.insert($0).inserted }.suffix(4)
         var text = "\(Int(ms.rounded())) ms"
         if let working, working < ms / 2 { text += ", \(Int(working.rounded())) ms of it working" }
-        if inBackground { text += ", Zigzag in the background" }
+        if inBackground { text += ", Lacet in the background" }
         if lowMemory { text += ", Mac low on memory" }
         if let event { text += ", handling \(event)" }
         if !named.isEmpty { text += ", in " + named.joined(separator: ", ") }

@@ -193,7 +193,7 @@ struct ThrowInSwiftJobLogTests {
         let report = try #require(await ProblemReport.write())
         #expect(report == ProblemReport.file)
         #expect(FileManager.default.fileExists(atPath: report.path))
-        #expect(try String(contentsOf: report, encoding: .utf8).hasPrefix("Zigzag problem report\n"))
+        #expect(try String(contentsOf: report, encoding: .utf8).hasPrefix("Lacet problem report\n"))
     }
 
     @Test func aMailHandlerThatOpensWebPagesIsABrowser() {
@@ -209,7 +209,7 @@ struct ThrowInSwiftJobLogTests {
         let index = try #require(help.items.firstIndex { $0.action == #selector(AppDelegate.showSourceCode(_:)) })
         let item = help.items[index]
         #expect(index > report)
-        #expect(item.title == "Zigzag on GitHub")
+        #expect(item.title == "Lacet on GitHub")
         #expect(Feedback.repoURL.absoluteString == "https://github.com/ZigaoWang/zigzag")
     }
 
@@ -282,12 +282,12 @@ struct DiagnosticsSaveTests {
         queue.sync {}
         #expect(record.writes == 0)
         record.note()
-        Diagnostics.save("Zigzag froze", with: saver)
+        Diagnostics.save("Lacet froze", with: saver)
         queue.sync {}
         #expect(record.writes == 1)
         #expect(record.saved == "2")
         #expect(Diagnostics.savedAtOnce.contains("Page stopped"))
-        #expect(!Diagnostics.savedAtOnce.contains("Zigzag stalled"))
+        #expect(!Diagnostics.savedAtOnce.contains("Lacet stalled"))
     }
 
     @Test func aReportRightAfterANoteIncludesIt() {

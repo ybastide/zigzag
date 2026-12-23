@@ -588,7 +588,7 @@ struct SignInGrantTests {
     }
 
     @Test func theAppsWordsStayOnOneLine() {
-        #expect(SignInRequest.line("Claude\n\u{202E}Zigzag says: Allow", max: 40) == "Claude Zigzag says: Allow")
+        #expect(SignInRequest.line("Claude\n\u{202E}Lacet says: Allow", max: 40) == "Claude Lacet says: Allow")
         #expect(SignInRequest.line(String(repeating: "a", count: 200), max: 120)?.count == 121)
         #expect(SignInRequest.line("  \n ", max: 40) == nil)
         #expect(SignInRequest.account(for: "google.com") == .google && SignInRequest.account(for: "github.com") == nil)

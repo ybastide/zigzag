@@ -113,7 +113,7 @@ struct SiteJavaScriptTests {
     @Test func zigzagsOwnPagesAlwaysRunTheirs() async throws {
         try await withDefaults {
             SiteJavaScript.isAllowed = false
-            for page in ["zigzag://history", "zigzag://settings", "webkit-extension://abc/popup.html", "about:blank", "zigzag-webapp://x"] {
+            for page in ["zigzag://history", "zigzag://settings", "webkit-extension://abc/popup.html", "about:blank", "lacet-webapp://x"] {
                 #expect(SiteJavaScript.allows(URL(string: page), in: nil), "\(page)")
             }
             // An error page for a disabled site.

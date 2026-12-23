@@ -192,7 +192,7 @@ enum MiniLinkWake {
     static func linkOpenedInMini() {
         // What the wake was taken for, for Help › Report a Problem when windows come up anyway.
         if let last = lastReason, Date().timeIntervalSince(last.at) < 5 {
-            Diagnostics.note("Zigzag Mini link", last.reason.map { "windows not held: \($0)" } ?? (waiting.isEmpty ? "windows shown before the link" : "windows held"))
+            Diagnostics.note("Lacet Mini link", last.reason.map { "windows not held: \($0)" } ?? (waiting.isEmpty ? "windows shown before the link" : "windows held"))
         }
         guard !waiting.isEmpty else { return }
         release(restoring: true)
@@ -242,7 +242,7 @@ enum MiniLinkWake {
         if inMissionControl { return "a click in Mission Control" }
         if sinceModifier < sinceClick { return "a modifier last (⌘Tab)" }
         if sinceKey < sinceClick { return "a key last" }
-        if owner?.isZigzag == true { return "a click on Zigzag" }
+        if owner?.isZigzag == true { return "a click on Lacet" }
         if let name = owner?.name, ["Dock", "NotificationCenter", "Control Center"].contains(name) { return "a click on \(name)" }
         return nil
     }

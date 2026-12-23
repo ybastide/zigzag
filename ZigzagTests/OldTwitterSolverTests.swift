@@ -135,7 +135,7 @@ function recoverSolver(reason) {
         function MutationObserver(run) { __mutationObservers++; __watch = run; this.observe = () => {}; }
         function ResizeObserver(run) { __resizeObservers++; this.observe = () => {}; }
         function getComputedStyle() { return { position: "relative" }; }
-        // The page's events, as Zigzag's own page scripts find each other through them (PageCalls).
+        // The page's events, as Lacet's own page scripts find each other through them (PageCalls).
         var __events = new Map();
         function EventTarget() {}
         EventTarget.prototype.addEventListener = function (name, run) { __events.set(name, (__events.get(name) || []).concat([run])); };

@@ -10,7 +10,7 @@ import Security
 /// that isn't validly signed, or whose bundle id or recorded team doesn't match, which is hardening rather than a
 /// boundary.
 nonisolated enum WebAppLauncher {
-    static let scheme = "zigzag-webapp"
+    static let scheme = "lacet-webapp"
 
     enum Action: String {
         case open, close

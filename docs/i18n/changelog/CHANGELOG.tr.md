@@ -6,6 +6,7 @@ Bunlar Zigzag’in CHANGELOG.md’den çevrilen Türkçe sürüm notlarıdır. U
 
 ### Yeni Özellikler
 - Bir canlı klasörün yüklenmemiş sayfasında artık onu klasörden çıkaran bir düğme var: bir sayfanın × düğmesini bir kez tıklayarak sayfayı bellekten çıkarın, bir kez daha tıklayarak kaldırın. Kaldırdığınız sayfa, klasör bir sonraki güncellendiğinde geri gelmez.
+- Bu çatal artık Lacet adını taşıyor ve kendi simgesine sahip; Zigzag’in marka politikası çatallardan bunu istiyor. Ayarlar ve veriler, Zigzag’inkilerden ayrı, kendi klasöründe tutulur.
 
 ### Düzeltmeler
 - Yapay zekâ uygulamaları, izin verecek olsanız bile, sırlarınızı içeren dosyaların daha fazlasını artık yükleyemez: `.env` dosyaları, özel anahtarlar, kabuk geçmişi, `~/.aws` ve `~/.config` gibi kimlik bilgisi klasörleri, parola yöneticilerinin verileri, Mail, Mesajlar ve diğer uygulamaların özel verileri. Önceden yalnızca anahtar zincirleri, SSH ve GPG anahtarları, Zigzag’in verileri ve diğer tarayıcıların profilleri tutuluyordu. Bir uygulama tek bir dosya yüklemek istediğinde, soru artık yalnızca adını değil, nerede olduğunu da gösteriyor.

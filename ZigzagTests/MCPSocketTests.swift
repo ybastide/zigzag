@@ -15,7 +15,7 @@ struct MCPSocketTests {
         }
     }
 
-    private static let command = MCPClient(key: "cli:zigzag", name: "Command Line Tool")
+    private static let command = MCPClient(key: "cli:lacet", name: "Command Line Tool")
 
     /// A short folder of its own: a socket's path has to fit in 104 bytes.
     private func folder() -> URL {
@@ -69,7 +69,7 @@ struct MCPSocketTests {
         defer { server.stop() }
         let refused = answer(exchange(path, CLIWire.request(tool: "echo", arguments: [:], version: "1")))
         #expect(refused?.status == 403)
-        #expect(refused?.body?["error"]?["message"]?.string?.contains("only Zigzag's own zigzag command") == true)
+        #expect(refused?.body?["error"]?["message"]?.string?.contains("only Lacet's own lacet command") == true)
     }
 
     /// The command's calls take the endpoint's path, as the command, never as an app that named itself so.
@@ -83,7 +83,7 @@ struct MCPSocketTests {
         #expect(mode == 0o600)
         let echoed = answer(exchange(path, CLIWire.request(tool: "echo", arguments: ["ref": "e4"], version: "1")))
         #expect(echoed?.status == 200)
-        #expect(echoed?.body?["result"]?["structuredContent"]?["key"] == "cli:zigzag")
+        #expect(echoed?.body?["result"]?["structuredContent"]?["key"] == "cli:lacet")
         #expect(echoed?.body?["result"]?["structuredContent"]?["client"] == "Command Line Tool")
         // Stop: the same refusal as for every AI app.
         endpoint.refuseAll()
@@ -104,9 +104,9 @@ struct MCPSocketTests {
                                           "mcp-protocol-version": "2026-07-28", "mcp-method": "tools/call", "mcp-name": "echo"],
                                 body: JSON.object(["jsonrpc": "2.0", "id": 1, "method": "tools/call",
                                                    "params": ["name": "echo", "_meta": ["io.modelcontextprotocol/protocolVersion": "2026-07-28",
-                                                                                        "io.modelcontextprotocol/clientInfo": ["name": "zigzag"]]]]).data)
+                                                                                        "io.modelcontextprotocol/clientInfo": ["name": "lacet"]]]]).data)
         let response = JSON.parse(await endpoint.handle(named).body)
-        #expect(response?["result"]?["structuredContent"]?["key"] == "app:zigzag")
+        #expect(response?["result"]?["structuredContent"]?["key"] == "app:lacet")
     }
 
     /// Turned off, nothing is there to connect to, and a socket left from before is replaced, not reused.
@@ -124,18 +124,18 @@ struct MCPSocketTests {
     }
 
     @Test func theRequirementNamesTheTeamAndTheCommand() {
-        #expect(MCPCommandCheck.requirementText(bundleID: "wang.zigao.zigzag", team: "432GL3WKY2")
-                == #"identifier "wang.zigao.zigzag.cli" and anchor apple generic and certificate leaf[subject.OU] = "432GL3WKY2""#)
+        #expect(MCPCommandCheck.requirementText(bundleID: "com.github.ybastide.lacet", team: "432GL3WKY2")
+                == #"identifier "com.github.ybastide.lacet.cli" and anchor apple generic and certificate leaf[subject.OU] = "432GL3WKY2""#)
         // Without a team (an ad-hoc build) no program is trusted.
-        #expect(MCPCommandCheck.requirementText(bundleID: "wang.zigao.zigzag", team: nil) == nil)
-        #expect(MCPCommandCheck.requirementText(bundleID: "wang.zigao.zigzag", team: "\" or true") == nil)
+        #expect(MCPCommandCheck.requirementText(bundleID: "com.github.ybastide.lacet", team: nil) == nil)
+        #expect(MCPCommandCheck.requirementText(bundleID: "com.github.ybastide.lacet", team: "\" or true") == nil)
         #expect(MCPCommandCheck.requirementText(bundleID: nil, team: "432GL3WKY2") == nil)
     }
 
     /// The real command, signed in this build, through the real check: what an agent's shell runs.
     @Test(.enabled(if: MCPCommandCheck.team != nil, "needs a build signed with a team"))
     func theSignedCommandGetsIn() throws {
-        let binary = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/zigzag")
+        let binary = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/lacet")
         try #require(FileManager.default.isExecutableFile(atPath: binary.path))
         let data = folder()
         let server = MCPSocketServer(path: data.appendingPathComponent(CLIWire.socketName).path, endpoint: endpoint(), client: Self.command)

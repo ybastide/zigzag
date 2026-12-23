@@ -6,7 +6,7 @@ nonisolated enum Paths {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         // The dev build keeps its data apart from the Zigzag you use.
         let isDev = Bundle.main.bundleIdentifier?.hasSuffix(".dev") ?? false
-        var dir = base.appendingPathComponent(isDev ? "Zigzag Dev" : "Zigzag", isDirectory: true)
+        var dir = base.appendingPathComponent(isDev ? "Lacet Dev" : "Lacet", isDirectory: true)
         #if DEBUG
         // The test host keeps its data apart too, one folder per test process.
         if let tests = DevDefaults.testsData { dir = tests }

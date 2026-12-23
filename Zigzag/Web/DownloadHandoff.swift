@@ -83,7 +83,7 @@ enum DownloadHandoff {
     /// otherwise turn "Visit this site anyway" into an app launch.
     static func isHandoffable(_ url: URL) -> Bool {
         guard let scheme = url.scheme?.lowercased() else { return false }
-        if scheme == HistoryPage.scheme || scheme == CertificateExceptions.scheme || scheme == "zigzag-webapp" { return false }
+        if scheme == HistoryPage.scheme || scheme == CertificateExceptions.scheme || scheme == "lacet-webapp" { return false }
         if ["about", "data", "blob", "javascript", "file"].contains(scheme) { return false }
         if scheme.hasSuffix("-extension") { return false }
         return true

@@ -43,8 +43,8 @@ enum Headless {
 
     /// `--headless` with either switch off: says so on stderr and exits with an error.
     private static func refuseWhileOff() -> Never {
-        FileHandle.standardError.write(Data("Zigzag: turn on Let AI apps use Zigzag in Settings › Automation, and choose Their Own Window, in the Background under AI apps can use, first.\n".utf8))
-        NSLog("Zigzag: opened with --headless, but AI apps in the background are off in Settings › Automation")
+        FileHandle.standardError.write(Data("Lacet: turn on Let AI apps use Lacet in Settings › Automation, and choose Their Own Window, in the Background under AI apps can use, first.\n".utf8))
+        NSLog("Lacet: opened with --headless, but AI apps in the background are off in Settings › Automation")
         exit(1)
     }
 
@@ -59,7 +59,7 @@ enum Headless {
         DistributedNotificationCenter.default().postNotificationName(openedName, object: nil, userInfo: nil, deliverImmediately: true)
     }
 
-    private static func name(_ what: String) -> Notification.Name { .init((Bundle.main.bundleIdentifier ?? "app.zigzag.Zigzag") + "." + what) }
+    private static func name(_ what: String) -> Notification.Name { .init((Bundle.main.bundleIdentifier ?? "app.zigzag.Lacet") + "." + what) }
     private static var requestName: Notification.Name { name("headless") }
     private static var openedName: Notification.Name { name("opened") }
 

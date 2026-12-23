@@ -234,7 +234,7 @@ struct SafePicturesTests {
     // MARK: When the helper fails
 
     @Test func noHelperMeansNoPictureSoon() async {
-        let missing = SafePictures(serviceName: "wang.zigao.zigzag.no-such-helper", timeout: 2)
+        let missing = SafePictures(serviceName: "com.github.ybastide.lacet.no-such-helper", timeout: 2)
         let start = Date()
         #expect(await missing.decode(Self.png(width: 16), maxSide: 64) == nil)
         #expect(Date().timeIntervalSince(start) < 3)
@@ -251,7 +251,7 @@ struct SafePicturesTests {
     }
 
     @Test func aSiteWhoseIconCantBeReadHasNone() async {
-        let missing = SafePictures(serviceName: "wang.zigao.zigzag.no-such-helper", timeout: 2)
+        let missing = SafePictures(serviceName: "com.github.ybastide.lacet.no-such-helper", timeout: 2)
         // No icon: the sidebar shows the globe.
         #expect(await FaviconStore.decode(Self.png(width: 32), side: 16, using: missing) == nil)
         #expect(await DarkPages.rasterize("data:image/svg+xml;base64," + Self.svg.base64EncodedString(), using: missing) == nil)
@@ -426,7 +426,7 @@ struct SafePicturesTests {
         #expect(await pictures.decode(icon, maxSide: 32) != nil)
         #expect(helper.count(icon) == 2)
 
-        let missing = SafePictures(serviceName: "wang.zigao.zigzag.no-such-helper", timeout: 2)
+        let missing = SafePictures(serviceName: "com.github.ybastide.lacet.no-such-helper", timeout: 2)
         if case .unavailable = await missing.read(Self.png(width: 16), maxSide: 16) {} else { Issue.record("not unavailable") }
         // An icon the helper didn't answer for is unavailable, not "no icon", so it's asked for again later.
         let read = await FaviconStore.read(Self.png(width: 16), side: 16, using: missing)
