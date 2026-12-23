@@ -5,11 +5,15 @@ Dit zijn de release notes van Zigzag in het Nederlands, vertaald uit CHANGELOG.m
 ## [Unreleased]
 
 ### Nieuw
+- Een pagina van een livemap die niet is geladen, heeft nu een knop om haar uit de map te halen: klik één keer op de × van een pagina om haar uit het geheugen te halen, en nog een keer om haar te verwijderen. Een pagina die je hebt verwijderd, blijft weg wanneer de map de volgende keer wordt bijgewerkt.
 - Instellingen › Uiterlijk heeft onder ‘Navigatiekolom vanaf de schermrand’ nu ‘Alleen op het bureaublad van het venster’, uit tot je het aanzet: dan verschijnt de navigatiekolom alleen op het macOS-bureaublad en beeldscherm waar het browservenster staat. Met meerdere Zigzag-vensters toont de rand nu het meest recente venster op het bureaublad en beeldscherm waar je bent, als daar een is. Met dank aan [datarip](https://github.com/datarip). ([#1026](https://github.com/ZigaoWang/zigzag/issues/1026))
 
 ### Opgelost
+- AI-apps kunnen meer van de bestanden met je geheimen niet meer uploaden, zelfs niet als je het zou toestaan: `.env`-bestanden, privésleutels, shellgeschiedenis, mappen met inloggegevens zoals `~/.aws` en `~/.config`, gegevens van wachtwoordmanagers, Mail, Berichten en privégegevens van andere apps. Voorheen werden alleen sleutelhangers, SSH- en GPG-sleutels, de gegevens van Zigzag en de profielen van andere browsers tegengehouden. Wanneer een app vraagt om één bestand te uploaden, toont de vraag nu ook waar het staat, niet alleen de naam.
 - Op Instagram lopen pauzeren en afspelen van een reel die je vanuit de feed opent niet meer achter op je klikken. Als je een video pauzeerde, kon Zigzag de framesnelheid van de pagina wijzigen en verborg het de pagina daarvoor even, precies als je opnieuw klikte. Een pagina waarop een video of geluid heeft gespeeld, houdt nu haar framesnelheid tot je het tabblad verlaat of de pagina opnieuw laadt, waar de pagina de video ook plaatst. ([#1019](https://github.com/ZigaoWang/zigzag/issues/1019))
 - ‘Open sectie in Zigzag Mini’ toont nu alleen het gekozen deel, ingedeeld zoals het op de pagina stond. Zoomen of het formaat van de Mini wijzigen schaalt het zonder de vorm te veranderen, scrollen blijft erbinnen, en ook delen van een zijbalk kun je kiezen. Met dank aan [Lakeland97](https://github.com/Lakeland97). ([#998](https://github.com/ZigaoWang/zigzag/issues/998))
+- De achtergrond van een extensie kan zonder toestemming geen WebSocket meer openen naar een willekeurig programma op deze Mac. Voorheen maakte `ws://localhost` altijd verbinding; nu heeft de extensie, net als voor haar verzoeken, toegang tot dat adres nodig, of zowel Instellingen › Privacy › ‘Laat websites apps op deze Mac bereiken’ als haar eigen schakelaar ‘Apps op deze Mac’ in Instellingen › Extensies. Haar sockets volgen ook geen omleiding naar een ander adres meer, net als in Chrome.
+- Als advertenties blokkeren uit staat, downloadt Zigzag de advertentiefilterlijsten niet meer. Voorheen werden ze hoe dan ook opgehaald en bijgewerkt; nu worden ze gedownload wanneer je advertenties blokkeren aanzet, en niet meer bijgewerkt wanneer je het uitzet.
 
 ## [1.1.0] - 2026-12-18
 

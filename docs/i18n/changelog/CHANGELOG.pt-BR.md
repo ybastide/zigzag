@@ -5,11 +5,15 @@ Estas são as notas de versão do Zigzag em português do Brasil, traduzidas do 
 ## [Unreleased]
 
 ### Novo
+- Uma página de uma pasta dinâmica que não está carregada agora tem um botão para tirá-la da pasta: clique uma vez no × de uma página para descarregá-la e outra vez para removê-la. Uma página que você removeu continua fora na próxima atualização da pasta.
 - Ajustes › Aparência tem “Somente na mesa da janela” em “Barra lateral na borda da tela”, desativado até você ativar: assim a barra lateral aparece somente na mesa do macOS e na tela em que está a janela do navegador. Com várias janelas do Zigzag, a borda agora mostra a janela mais recente da mesa e da tela em que você está, se houver uma. Agradecimentos a [datarip](https://github.com/datarip). ([#1026](https://github.com/ZigaoWang/zigzag/issues/1026))
 
 ### Corrigido
+- Apps de IA não podem mais enviar outros arquivos que guardam seus segredos, mesmo que você permitisse: arquivos `.env`, chaves privadas, histórico do shell, pastas de credenciais como `~/.aws` e `~/.config`, dados de gerenciadores de senhas, Mail, Mensagens e dados privados de outros apps. Antes, só as chaves, as chaves SSH e GPG, os dados do Zigzag e os perfis de outros navegadores eram retidos. Quando um app pede para enviar um único arquivo, a pergunta agora também mostra onde ele está, não só o nome.
 - No Instagram, pausar e retomar um reel aberto pelo feed não fica mais atrasado em relação aos seus cliques. Pausar um vídeo permitia que o Zigzag mudasse a taxa de quadros da página, e para isso ele a ocultava por um instante, bem quando você clicava de novo. Uma página em que um vídeo ou som foi reproduzido agora mantém sua taxa de quadros até você sair da aba ou a página ser recarregada, seja onde for que a página coloque o vídeo. ([#1019](https://github.com/ZigaoWang/zigzag/issues/1019))
 - “Abrir seção no Zigzag Mini” agora mostra só a parte escolhida, organizada como estava na página. Dar zoom ou redimensionar o Mini a escala sem mudar sua forma, a rolagem fica dentro dela e partes de uma barra lateral também podem ser escolhidas. Agradecimentos a [Lakeland97](https://github.com/Lakeland97). ([#998](https://github.com/ZigaoWang/zigzag/issues/998))
+- O segundo plano de uma extensão não pode mais abrir um WebSocket para qualquer programa neste Mac sem permissão. Antes, `ws://localhost` sempre conectava; agora, como para suas requisições, a extensão precisa de acesso a esse endereço, ou de Ajustes › Privacidade › “Permitir que sites acessem apps neste Mac” junto com seu próprio interruptor “Apps neste Mac” em Ajustes › Extensões. Seus sockets também não seguem mais um redirecionamento para outro endereço, como no Chrome.
+- Com o bloqueio de anúncios desativado, o Zigzag não baixa mais as listas de filtros de anúncios. Antes ele as buscava e atualizava de qualquer forma; agora elas são baixadas quando você ativa o bloqueio de anúncios e param de ser atualizadas quando você o desativa.
 
 ## [1.1.0] - 2026-12-18
 

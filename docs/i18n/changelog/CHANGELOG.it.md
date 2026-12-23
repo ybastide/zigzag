@@ -5,11 +5,15 @@ Queste sono le note di rilascio di Zigzag in italiano, tradotte da CHANGELOG.md.
 ## [Unreleased]
 
 ### Novità
+- Una pagina di una cartella live che non è caricata ha ora un pulsante per toglierla dalla cartella: fai clic una volta sulla × di una pagina per liberarla e un’altra volta per rimuoverla. Una pagina che hai rimosso resta fuori al successivo aggiornamento della cartella.
 - Impostazioni › Aspetto ha «Solo sulla scrivania della sua finestra» sotto «Barra laterale dal bordo dello schermo», disattivata finché non la attivi: la barra laterale compare allora solo sulla scrivania di macOS e sullo schermo in cui si trova la sua finestra del browser. Con più finestre di Zigzag, il bordo ora mostra la finestra più recente della scrivania e dello schermo in cui ti trovi, se ce n’è una. Grazie a [datarip](https://github.com/datarip). ([#1026](https://github.com/ZigaoWang/zigzag/issues/1026))
 
 ### Correzioni
+- Le app IA non possono più caricare altri file che contengono i tuoi segreti, anche se lo consentissi: file `.env`, chiavi private, cronologia della shell, cartelle di credenziali come `~/.aws` e `~/.config`, dati dei gestori di password, Mail, Messaggi e dati privati di altre app. Prima venivano trattenuti solo i portachiavi, le chiavi SSH e GPG, i dati di Zigzag e i profili degli altri browser. Quando un’app chiede di caricare un solo file, la domanda ora mostra anche dove si trova, non solo il nome.
 - Su Instagram, mettere in pausa e riprendere un reel aperto dal feed non risponde più in ritardo ai clic. Mettere in pausa un video permetteva a Zigzag di cambiare la frequenza dei fotogrammi della pagina, che per farlo veniva nascosta per un attimo proprio mentre facevi di nuovo clic. Una pagina in cui è stato riprodotto un video o un suono ora mantiene la sua frequenza finché non lasci la scheda o la pagina si ricarica, ovunque la pagina metta il video. ([#1019](https://github.com/ZigaoWang/zigzag/issues/1019))
 - «Apri sezione in Zigzag Mini» ora mostra solo la parte scelta, disposta com’era nella pagina. Lo zoom o il ridimensionamento del Mini la scala senza cambiarne la forma, lo scorrimento resta al suo interno e si possono scegliere anche parti di una barra laterale. Grazie a [Lakeland97](https://github.com/Lakeland97). ([#998](https://github.com/ZigaoWang/zigzag/issues/998))
+- Lo sfondo di un’estensione non può più aprire un WebSocket verso qualsiasi programma su questo Mac senza esserne autorizzato. Prima `ws://localhost` si connetteva sempre; ora, come per le sue richieste, l’estensione ha bisogno dell’accesso a quell’indirizzo, oppure sia di Impostazioni › Privacy › “Consenti ai siti web di raggiungere le app su questo Mac” sia del proprio interruttore “App su questo Mac” in Impostazioni › Estensioni. Inoltre i suoi socket non seguono più un reindirizzamento a un altro indirizzo, come in Chrome.
+- Con il blocco pubblicità disattivato, Zigzag non scarica più gli elenchi dei filtri pubblicitari. Prima li scaricava e li aggiornava in ogni caso; ora vengono scaricati quando attivi il blocco pubblicità e smettono di aggiornarsi quando lo disattivi.
 
 ## [1.1.0] - 2026-12-18
 
