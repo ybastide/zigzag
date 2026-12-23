@@ -169,7 +169,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         root.editingAnchor = { [weak self] in self?.commandBar.editingAnchor }
         root.keepsRevealed = { [weak self] in
             SitePanel.isOpen(in: self?.window) || DownloadsPanel.isOpen(in: self?.window) || MiniListPanel.isOpen(in: self?.window)
-                || GuidedTour.holdsSidebar(in: self?.window)
+                || GuidedTour.holdsSidebar(in: self?.window) || SpaceEditorPanel.isOpen(in: self?.window)
                 || self?.popupHoldsSidebar == true || self?.folderPeek.isOpen == true
         }
         // The Whole Screen's bar stays down while a panel hangs from it or the keyboard is in it.
@@ -370,6 +370,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         NotificationCenter.default.addObserver(self, selector: #selector(paneStripsChanged), name: PaneStrips.changed, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(placeAddress), name: BrowserRootView.addressPlaceChanged, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(placeSidebarSide), name: BrowserRootView.sidebarSideChanged, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(followClosedForm), name: BrowserRootView.closedFormChosen, object: nil)
         placeAddress()
         // Autohide's pointer reveal: the person's pointer near the top brings the bar back, trusted input only.
         autohidePointerMonitor = EventMonitors.add(matching: .mouseMoved) { [weak self] event in
@@ -457,6 +458,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         sidebar.favorites.onReorder = { [weak self] favorite, index in
             self?.move(.pinned(favorite.id), to: .favorites, at: TabManager.ItemLanding(index: index))
         }
+        wireEmptySearch()
         wirePinnedTiles()
         root.bookmarksBar.attach(to: self)
         reloadFavorites()
@@ -692,7 +694,39 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         return Library.shared.favoriteTiles(in: tabManager.profile.id)
     }
 
+    /// The empty page's field opens the command bar; its favorites are the sidebar's (#1035).
+    private func wireEmptySearch() {
+        root.emptyFavorites = { space in
+            Library.shared.favoriteTiles(in: Library.shared.profileID(ofSpace: space.id)).map { [$0.0] + $0.partners }
+        }
+        root.emptySearch.onSearch = { [weak self] in self?.commandBar.show(mode: .newTab) }
+        root.emptySearch.onOpen = { [weak self] favorite in self?.openKept(favorite) }
+        root.emptySearch.onMenu = { [weak self] favorite in
+            guard let self else { return nil }
+            return SidebarMenus.itemMenu(for: .pinned(favorite.id), controller: self)
+        }
+        NotificationCenter.default.addObserver(self, selector: #selector(emptySearchChanged), name: EmptyPageOptions.changed, object: nil)
+    }
+
+    @objc private func emptySearchChanged() { root.emptySearchChanged() }
+
+    /// A letter typed with the empty page's field showing goes to the command bar, opened there. The key itself then
+    /// goes on to the bar's field, so an input method starts with it too.
+    private func typesIntoEmptySearch(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown, root.emptySearch.isShown, !hasFloatingPanel, MenuPanel.current == nil,
+              event.modifierFlags.isDisjoint(with: [.command, .control, .function]) else { return false }
+        switch window?.firstResponder {
+        case is NSText, is WKWebView: return false
+        default: break
+        }
+        // A dead key (an accent to come) has no characters of its own yet.
+        let typed = event.characters.flatMap { $0.isEmpty ? nil : $0 } ?? event.charactersIgnoringModifiers ?? ""
+        guard let first = typed.unicodeScalars.first else { return false }
+        return !CharacterSet.controlCharacters.union(.whitespacesAndNewlines).contains(first) && !(0xF700...0xF8FF).contains(first.value)
+    }
+
     private func reloadFavorites() {
+        root.refreshEmptySearch(animated: false)
         // The tiles are the profile's of the space you're in.
         let favorites = SidebarView.showsSavedPages(isPrivate: tabManager.isPrivate) ? Library.shared.favorites(in: tabManager.profile.id) : []
         // A library file with a favorite twice (a merged or restored copy) must not trap here: the first one counts.
@@ -825,7 +859,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
                 root.topBar.hold(buttons: sidebar.addressButtons, address: sidebar.address, pin: sidebar.address.saveButton)
                 let tab = tabManager.selectedTab
                 root.topBar.showPage(url: tab?.url, notSecure: tab?.isNotSecure ?? false)
-                root.topBar.showPin(sidebar.address.canSave)
+                root.topBar.showPin(sidebar.address.canSave, pinned: sidebar.address.isSaved)
             } else {
                 root.topBar.pin = nil
                 sidebar.address.starInPill = false
@@ -837,6 +871,12 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
 
     /// Settings › Appearance › Sidebar position, or View › Move Sidebar to Right: the sidebar slides over to the
     /// other edge and the pages glide the other way. What was open beside the sidebar is put away first.
+    /// When the sidebar is closed changed in Settings or by sync: closed, this window closes that way now (#1028).
+    @objc func followClosedForm() {
+        root.followClosedForm()
+        onStateChange?()
+    }
+
     @objc func placeSidebarSide() {
         let onRight = BrowserRootView.sidebarOnRight
         guard root.sidebarOnRight != onRight else { return }
@@ -1081,7 +1121,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     func refreshAddress(for tab: Tab?) {
         sidebar.update(tab: tab)
         root.topBar.showPage(url: tab?.url, notSecure: tab?.isNotSecure ?? false)
-        root.topBar.showPin(sidebar.address.canSave)
+        root.topBar.showPin(sidebar.address.canSave, pinned: sidebar.address.isSaved)
     }
 
     private func showSelectedTab() {
@@ -3535,6 +3575,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         let container = root.sidebarContainer.frame
         let lightHeight = metrics.trafficLightHeight
         sidebar.trafficLightSide = lightHeight
+        sidebar.trafficLightsStack = metrics.trafficLightsWidth
         // Docked, from where the docked sidebar starts: the window's left edge, or on the right its width in from the
         // right edge.
         let dockedMinX = onRight ? root.bounds.width - root.dockedWidth : 0
@@ -3555,7 +3596,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         // The lights' room in the bar stays while the sidebar floats over it, so nothing in the bar moves as it does.
         // In full screen it's there only while they're down with the menu bar (#542).
         root.topBar.chrome = WindowChromeMetrics(lightsX: barLightsX,
-                                                 trafficLightsWidth: Self.barTrafficLightRoom(barShown: root.chromeBarShown, docked: docked,
+                                                 trafficLightsWidth: Self.barTrafficLightRoom(barShown: root.chromeBarShown, docked: docked || columnKeepsControls,
                                                                                               barKeepsLights: barKeepsLights,
                                                                                               onScreen: window.trafficLightsOnScreen,
                                                                                               width: metrics.trafficLightsWidth),
@@ -3563,7 +3604,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         // With the sidebar hidden its toggle goes with it, so the bar above the page has one of its own. While the
         // sidebar slides back in, the bar's stays where the sidebar's lands, and the sidebar's shows once it's there.
         let held = root.chromeBarShown && holdsToggle
-        root.topBar.showsSidebarButton = root.chromeBarShown && !docked && !root.isImmersive
+        root.topBar.showsSidebarButton = root.chromeBarShown && !docked && !columnKeepsControls && !root.isImmersive
         root.topBar.sidebarOnRight = onRight
         sidebar.isOnRight = onRight
         // The sidebar's own, where the docked sidebar puts it.
@@ -3757,10 +3798,14 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     /// The lights sat in the bar at the last layout.
     private var lightsInBar = false
 
+    /// Under a bar for a page's tools alone (Developer Mode's) the folded column keeps its lights and controls, as the
+    /// whole sidebar does; the bar has its own only with the address.
+    private var columnKeepsControls: Bool { root.isFolded && !root.barHoldsAddress }
+
     /// Whether the lights go in the bar now.
     private var lightsGoInBar: Bool {
         // The folded column widened keeps them where the column has them (#1010).
-        let docked = root.showsWholeSidebar, floating = root.isSidebarFloatingVisible && !root.isFolded
+        let docked = root.showsWholeSidebar || columnKeepsControls, floating = root.isSidebarFloatingVisible && !root.isFolded
         let barKeepsLights = root.sidebarOnRight && root.barHoldsAddress
         return root.barOnScreen && (barKeepsLights || (!docked && (!floating || BrowserRootView.shortFloatingSidebar)))
     }
@@ -4065,6 +4110,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     private func intercept(_ event: NSEvent) -> Bool {
         if (event.type == .keyDown || event.type == .flagsChanged), switcher.handle(event) { return true }
         if spaceSwitcher.handle(event) { return true }
+        if typesIntoEmptySearch(event) { commandBar.show(mode: .newTab) }
         // A press on the page where the widened column is still on its way back: the column is there at once (#1010).
         if event.type == .leftMouseDown || event.type == .rightMouseDown || event.type == .otherMouseDown {
             root.pressed(at: root.convert(event.locationInWindow, from: nil))
@@ -4597,6 +4643,7 @@ extension BrowserWindowController: SidebarDelegate {
             }
             guard let primaryRow = pinned.first(where: { $0 == primary }) else { return }
             _ = Library.shared.movePicked(pinned, around: primaryRow, to: drop, in: spaceID)
+            Library.shared.landedAmongRows(markedPinRows(pinned))
         }
     }
 
@@ -4807,6 +4854,7 @@ extension BrowserWindowController: SidebarDelegate {
                     case .bookmark(let id):
                         if Library.shared.spaceID(ofBookmark: id) != space {
                             Library.shared.moveBookmark(id, to: Int.max, in: space)
+                            Library.shared.landedAmongRows([id])
                         }
                     case .folder:
                         self.bring(item, to: space)
@@ -5231,32 +5279,22 @@ extension BrowserWindowController: SidebarDelegate {
     }
 
     func listDragOverFavorites(at windowPoint: NSPoint?, carrying: TabManager.RowPage?) -> Bool {
-        let overTiles = dragOverPinnedTiles(at: windowPoint, carrying: carrying)
-        let over = dragOverFavoritesGrid(at: overTiles ? nil : windowPoint, carrying: carrying)
-        return overTiles || over
+        // The favorites first: the first one's place opening or going moves the tiles under it.
+        let over = dragOverFavoritesGrid(at: windowPoint, carrying: carrying)
+        let overTiles = dragOverPinnedTiles(at: over ? nil : windowPoint, carrying: carrying)
+        return over || overTiles
     }
 
     /// Carried over the favorites' tiles, or the band where the first would go.
     func dragOverFavoritesGrid(at windowPoint: NSPoint?, carrying: TabManager.RowPage?) -> Bool {
         let favorites = sidebar.favorites
         // Favorites are shared by every window: a private one doesn't change them.
-        guard let windowPoint, !tabManager.isPrivate else {
-            favorites.isDropTarget = false
-            return false
-        }
-        // An empty grid still takes drops in the band under the address, or under the top row with the address above
-        // the page.
-        var zone = favorites.convert(favorites.visibleRect.intersection(favorites.ownArea), to: nil)
-        // No favorites yet above the pinned tiles (#539): the same band.
-        let none = favorites.tileIDs.isEmpty && !favorites.isDropTarget && !sidebar.pinnedTiles.isHidden
-        if favorites.isHidden || none {
-            let above: NSView = sidebar.holdsAddress ? sidebar.address : favorites
-            let edge = above.convert(above.bounds, to: nil)
-            zone = NSRect(x: edge.minX, y: edge.minY - Tokens.Space.x10, width: edge.width, height: Tokens.Space.x10)
-        }
-        let over = !tabManager.isPrivate && zone.insetBy(dx: 0, dy: -Tokens.Space.x2).contains(windowPoint)
+        let over = !tabManager.isPrivate && windowPoint.map(favorites.takes) == true
+        let moves = favorites.tileIDs.isEmpty && favorites.isDropTarget != over
         favorites.isDropTarget = over
-        if over { favorites.hoverDrop(at: windowPoint, carrying: carrying) }
+        // Settled at once, so what's under the pointer is read where it now is.
+        if moves { sidebar.layoutSubtreeIfNeeded() }
+        if over, let windowPoint { favorites.hoverDrop(at: windowPoint, carrying: carrying) }
         return over
     }
 
@@ -5594,7 +5632,7 @@ extension BrowserWindowController: SidebarDelegate {
         var entries: [MenuPanel.Entry] = sidebar.listedSpaces().enumerated().map { i, space in
             // Its icon, or its name's first letter, as on the key.
             .item(MenuPanel.Item(title: space.name, image: space.icon.map { IconChoice.mark($0, side: Tokens.Sidebar.favicon) } ?? IconChoice.initial(of: space.name, side: Tokens.Sidebar.favicon),
-                                 isChecked: space.id == current, shortcut: i < 9 ? "⌃\(i + 1)" : "") { [weak self] in
+                                 shortcut: i < 9 ? "⌃\(i + 1)" : "", isCurrent: space.id == current) { [weak self] in
                 self?.sidebarSwitchSpace(space.id)
             })
         }
@@ -5752,6 +5790,8 @@ extension BrowserWindowController {
         }
         mirror.favorites.onHoverPage = tileHover
         mirror.pinnedTiles.onHoverPage = tileHover
+        wireTileClosing(mirror.favorites)
+        wireTileClosing(mirror.pinnedTiles)
         mirror.list.onFold = { [weak self] in self?.reloadPinnedTiles() }
         mirror.onNowPlayingShow = { [weak self] tab in
             self?.bringForwardForEdge()
@@ -5834,6 +5874,7 @@ extension BrowserWindowController: CommandBarHost {
     }
     var commandBarTabs: TabManager? { tabManager }
     var commandBarIsMovable: Bool { true }
+    var commandBarStandsOnField: Bool { root.hasEmptySearch }
     var commandBarProfile: Profile { tabManager.profile }
     var commandBarTab: Tab? { tabManager.selectedTab }
     var commandBarSpace: SpaceInfo? { tabManager.currentSpace }
@@ -5842,6 +5883,7 @@ extension BrowserWindowController: CommandBarHost {
     /// One floating thing at a time. Over the tab overview, the overview steps aside: whatever you open or search for
     /// shows in the window, not behind the overview.
     func commandBarWillShow() {
+        root.emptySearchGivesWay = true
         if desk.isVisible { desk.hide(openingTab: nil) }
         // Out over the folded column, the sidebar goes back: the bar is on the window, not on it (#1010). Opened on
         // the widened column's own address, it stays.
@@ -5867,6 +5909,7 @@ extension BrowserWindowController: CommandBarHost {
 
     /// The Whole Screen's bar came down for the command bar; it goes with it.
     func commandBarDidHide() {
+        root.emptySearchGivesWay = false
         if root.isImmersive { root.hideTopBar() }
     }
 }
@@ -5923,13 +5966,18 @@ extension BrowserWindowController {
         }
     }
 
-    /// A grid of tiles asks the one rule whether a middle takes the page carried, and hands the drop to it. A
-    /// page's × or a middle-click on its part unloads that page alone, as on a row.
-    fileprivate func wireMiddleDrops(_ grid: FavoritesView) {
+    /// A page's × or a middle-click on its part unloads that page alone, as on a row: the window's tiles and the
+    /// screen-edge sidebar's (#1031).
+    fileprivate func wireTileClosing(_ grid: FavoritesView) {
         grid.onClosePage = { [weak self] page in
             guard let self, let live = self.tabManager.bookmarkTab(for: page.id) else { return }
             self.closeWithUndo(live, alone: true)
         }
+    }
+
+    /// A grid of tiles asks the one rule whether a middle takes the page carried, and hands the drop to it.
+    fileprivate func wireMiddleDrops(_ grid: FavoritesView) {
+        wireTileClosing(grid)
         grid.canJoin = { [weak self] page, target, onRight in
             guard let self else { return false }
             return self.tabManager.middleDrop(page, onto: .pinned(target), at: .half(onRight: onRight), leaving: page == self.pulledPage) != nil
@@ -5976,17 +6024,9 @@ extension BrowserWindowController {
     /// Carried over the pinned tiles: a bar shows where it lands, a tile's middle offers a split.
     func dragOverPinnedTiles(at windowPoint: NSPoint?, carrying: TabManager.RowPage?) -> Bool {
         let grid = sidebar.pinnedTiles
-        guard let windowPoint, !tabManager.isPrivate, !grid.isHidden, grid.window != nil else {
-            grid.isDropTarget = false
-            return false
-        }
-        // A little past its last row, as the favorites' grid; its top is the line's. The pinned grid lives inside
-        // the favorites' scroll view, where `visibleRect` reaches over the favorites above it, so clip to its own area.
-        let shown = grid.convert(grid.visibleRect.intersection(grid.ownArea), to: nil)
-        let zone = NSRect(x: shown.minX, y: shown.minY - Tokens.Space.x2, width: shown.width, height: shown.height + Tokens.Space.x2)
-        let over = !shown.isEmpty && zone.contains(windowPoint)
+        let over = !tabManager.isPrivate && !grid.isHidden && windowPoint.map(grid.takes) == true
         grid.isDropTarget = over
-        if over { grid.hoverDrop(at: windowPoint, carrying: carrying) }
+        if over, let windowPoint { grid.hoverDrop(at: windowPoint, carrying: carrying) }
         return over
     }
 
@@ -6006,9 +6046,10 @@ extension BrowserWindowController {
         // A tile carried whole is its own grid's to place. In the other grid it would be kept there: a favorite
         // pinned among the tiles (#539), a tile a favorite.
         let own: FavoritesView? = pulled ? nil : favorite ? sidebar.favorites : sidebar.pinnedTiles
-        let overTiles = own !== sidebar.pinnedTiles && dragOverPinnedTiles(at: local, carrying: page)
-        let overFavorites = own !== sidebar.favorites && dragOverFavoritesGrid(at: overTiles ? nil : local, carrying: page)
-        let over = other == nil && !overTiles && !overFavorites && isOverList(point)
+        let overFavorites = own !== sidebar.favorites && dragOverFavoritesGrid(at: local, carrying: page)
+        let overTiles = own !== sidebar.pinnedTiles && dragOverPinnedTiles(at: overFavorites ? nil : local, carrying: page)
+        let overOwn = local.map { own?.takes($0) == true } ?? false
+        let over = other == nil && !overTiles && !overFavorites && !overOwn && isOverList(point)
         sidebar.list.externalHover(at: over ? point : nil, allowsPinned: !tabManager.isPrivate, joining: page, leaving: pulled)
         favoriteSpring(at: local)
         sidebar.list.carryToEdge(at: other == nil ? point : nil)

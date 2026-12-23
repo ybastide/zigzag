@@ -560,6 +560,7 @@ final class BrowserWindow: NSWindow {
     /// Our controls sit in the title bar area, where AppKit sends presses to the title bar first, so presses on them
     /// are delivered directly.
     private weak var pressTarget: NSView?
+    private weak var rightPressTarget: NSView?
     /// When a press last went to one of them that way, so a tap there isn't clicked twice.
     private var lastTitlebarPress: TimeInterval = 0
     /// When the window last got a left mouse-down, so a finger's tap can tell whether AppKit's click came.
@@ -615,11 +616,14 @@ final class BrowserWindow: NSWindow {
     private func routeTitlebarEvent(_ event: NSEvent) -> Bool {
         switch event.type {
         case .leftMouseDown, .rightMouseDown:
+            // A new press: the last one's release never came if its target is still here (a menu's or a drag's loop
+            // took it), and this one's isn't that target's (#1028).
+            if event.type == .leftMouseDown { pressTarget = nil } else { rightPressTarget = nil }
             guard let target = control(at: event.locationInWindow) else { return false }
             // A double-click on the sidebar's edge under the title bar zooms the window, as the title bar does.
             if target is ResizeHandle, event.type == .leftMouseDown, event.clickCount >= 2 { return false }
-            pressTarget = target
             lastTitlebarPress = ProcessInfo.processInfo.systemUptime
+            if event.type == .leftMouseDown { pressTarget = target } else { rightPressTarget = target }
             if event.type == .leftMouseDown {
                 makeKeyAndOrderFront(nil)
                 target.mouseDown(with: event)
@@ -640,12 +644,12 @@ final class BrowserWindow: NSWindow {
             target.mouseUp(with: event)
             return true
         case .rightMouseDragged:
-            guard let target = pressTarget else { return false }
+            guard let target = rightPressTarget else { return false }
             target.rightMouseDragged(with: event)
             return true
         case .rightMouseUp:
-            guard let target = pressTarget else { return false }
-            pressTarget = nil
+            guard let target = rightPressTarget else { return false }
+            rightPressTarget = nil
             target.rightMouseUp(with: event)
             return true
         default:
@@ -662,8 +666,10 @@ final class BrowserWindow: NSWindow {
     private func control(at point: NSPoint) -> NSView? {
         guard let container = standardWindowButton(.closeButton)?.superview?.superview, let content = contentView else { return nil }
         let hit = content.hitTest(content.superview?.convert(point, from: nil) ?? point)
-        // AppKit takes a press on the widened column's top rows as a window move before any view sees it, as in the bar: routed here (#1010).
-        guard container.frame.contains(point) || hit is FoldedControlRow else { return nil }
+        // The title bar is as wide as the folded column; the controls beside the lights in it widened, and in a bar for a
+        // page's tools, lie in the same band, where AppKit takes a press as a window move before any view sees it: routed
+        // here too (#1010).
+        guard container.frame.contains(point) || Self.isBesideTheLights(hit) else { return nil }
         // The system buttons keep their own behavior.
         for button in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
             if let b = standardWindowButton(button), !b.isHidden, b.convert(b.bounds, to: nil).contains(point) { return nil }
@@ -675,6 +681,15 @@ final class BrowserWindow: NSWindow {
             view = current.superview
         }
         return nil
+    }
+
+    private static func isBesideTheLights(_ hit: NSView?) -> Bool {
+        var view = hit
+        while let current = view, !(current is SidebarView) {
+            if current is TopBarView { return true }
+            view = current.superview
+        }
+        return hit.map { (view as? SidebarView)?.isBesideTheLights($0) == true } ?? false
     }
 
     private var buttons: [NSButton] {

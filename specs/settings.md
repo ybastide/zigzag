@@ -115,6 +115,14 @@
   Test: TrafficLightTests.theShorterCardBringsTheLightsOutWithIt
 - Shorter floating sidebar → the choice is kept.
   Test: AppearanceSwitchesTests.theShorterFloatingSidebarIsKept
+- Tabs label, New Tab row (specs/tabs.md), Address shows, Address bar width and Star in the address (specs/address-bar.md) → each starts as Zigzag has always been, changes every window at once, turns up in Find a setting, and travels with Settings in iCloud sync and backups.
+  Test: AddressOptionsTests.theChoicesTravelAndStartAsTheyWere
+  Test: TabListOptionsTests.theChoicesTravelAndStartOn
+- Search on the empty page (specs/tabs.md) → off until turned on, turns up in Find a setting, and travels with Settings in iCloud sync and backups.
+  Test: EmptyPageSearchTests.theChoiceTravelsAndStartsOff
+- When the sidebar is closed → Hide it or Fold it to icons: what ⌃S, View › Hide Sidebar and the sidebar's toggle close
+  it to (specs/sidebar-icons.md). Hide it until changed; the choice is kept.
+  Test: SidebarIconsTests.theClosedFormIsHideUntilChangedAndKept
 - Dark pages Off or When the Mac Is Dark → a page's light or dark (`prefers-color-scheme`) follows the Mac as it changes, in every tab, whatever the window's space.
   Test: DarkPagesTests.aPagesLightOrDarkFollowsTheMacLive
 - Reduce motion while the Mac's own Reduce motion is on → shown on, can't be turned off, with a line saying the Mac's setting is on; Zigzag's own choice is kept for when the Mac's is off.
@@ -130,6 +138,12 @@
   Test: AppIconTintTests.theIconsNavyBecomesTheSpacesAccent
 - The icon changes only when the hue in front does: switching tabs in a space sets nothing, and an icon made for a hue is kept and reused.
   Test: AppIconTintTests.aChangeOfSpaceSetsTheIconOnce
+- At launch, before any window has the keyboard → the icon is the space's of the window in front.
+  Test: AppIconTintTests.atLaunchTheIconIsTheFrontWindows
+- A download's progress bar on the Dock icon, then done → the bar is drawn over the space's icon, and that icon stays once the bar goes, whatever the space changed to meanwhile.
+  Test: AppIconTintTests.theIconComesBackAfterADownload
+- The Dock loses the icon some other way → it's set again the next time a window comes to the front or the space changes.
+  Test: AppIconTintTests.anIconTheDockLostIsSetAgain
 - Dock icon follows the space turned off, or Zigzag quitting → the normal icon comes back. Only the running app's icon changes; the icon of Zigzag on disk is never written.
   Test: AppIconTintTests.turningItOffPutsTheNormalIconBack
   Test: AppIconTintTests.quittingPutsTheNormalIconBack

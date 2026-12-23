@@ -34,6 +34,8 @@ final class BlankPageView: NSView {
         var glass: Bool
         /// The appearance it was drawn in: WebKit left the mark undrawn when the page changed appearance in place.
         var dark = false
+        /// The wordmark is over the search field (`EmptyPagePlan`), not in the page's middle.
+        var search = false
     }
 
     /// The blank page keeps nothing, so it shares no profile's website data.
@@ -75,11 +77,15 @@ final class BlankPageView: NSView {
         sync()
     }
 
+    /// Search on the empty page went on or off: the wordmark moves.
+    func searchChanged() { if let served, served.search != EmptyPageOptions.showsSearch { sync() } }
+
     // MARK: The page
 
     private func sync() {
         guard isActive, var asked else { return }
         asked.dark = effectiveAppearance.isDark
+        asked.search = EmptyPageOptions.showsSearch
         guard let page else {
             load(asked)
             return
@@ -94,7 +100,7 @@ final class BlankPageView: NSView {
         // it has already been drawn for the space arrived at.
         setCovered(false)
         page.load(URLRequest(url: ViewportPage.blankURL(for: asked.space, isPrivate: asked.isPrivate,
-                                                        picture: asked.picture, ground: asked.ground, glass: asked.glass)))
+                                                        picture: asked.picture, ground: asked.ground, glass: asked.glass, search: asked.search)))
     }
 
     private func load(_ look: Look) {
@@ -116,7 +122,7 @@ final class BlankPageView: NSView {
         addSubview(page)
         self.page = page
         page.load(URLRequest(url: ViewportPage.blankURL(for: look.space, isPrivate: look.isPrivate,
-                                                        picture: look.picture, ground: look.ground, glass: look.glass)))
+                                                        picture: look.picture, ground: look.ground, glass: look.glass, search: look.search)))
     }
 
     /// Drawn or not, and not while a swipe paints the wash. The swap is instant, not faded: the page draws the same mark

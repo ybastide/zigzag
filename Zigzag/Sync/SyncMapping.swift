@@ -54,9 +54,10 @@ enum SyncPreferences {
         "CaptureMode", "CardFinish",
         // Appearance and sidebar
         "borderlessPage", "addressBarPlace", "addressAbovePage", "sidebarOnRight", "sidebarDoubleClickNewTab", "LargeSpaceNames",
-        "FavoritesPerRow", "PinnedTabsAsTiles", "ShortFloatingSidebar", "ShowLinkAddressOnHover", "DefaultZoom", "ReduceMotion", "DarkPages",
+        "FavoritesPerRow", "PinnedTabsAsTiles", "ShortFloatingSidebar", "SidebarClosedForm", "ShowLinkAddressOnHover", "DefaultZoom", "ReduceMotion", "DarkPages",
         "DarkPagesPureBlack", "PDFDarkPictures", "EdgeSidebar", "EdgeSidebarOnlyOnItsSpace", "ShowBookmarksBar",
-        "DockIconFollowsSpace",
+        "DockIconFollowsSpace", TabListOptions.labelKey, TabListOptions.newTabKey,
+        AddressOptions.fullKey, AddressOptions.wideKey, AddressOptions.starKey, EmptyPageOptions.searchKey,
         // Tabs and windows
         "ControlTabOrder", "VimKeys", "NestsOpenedLinks", "WindowsShareTabs", "ArchiveTabsAfter", "SleepsBusyTabs", "NewTabPlace", "NewTabPlaceOtherwise",
         "PictureInPictureFollowsTabs", "PictureInPictureWhenLeaving", "FullScreenFills", "SwipeBetweenPages", "OffersToPinWanderedPage",

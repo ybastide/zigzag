@@ -118,6 +118,15 @@ enum Brand {
         var inkGrounds: [NSColor] = []
         /// The frame's colors as `inkGrounds`, but for white, grays and black too. Empty for see-through.
         var frameGrounds: [NSColor] = []
+        /// What a wash on the frame can lie on: `frameGrounds`, and for a see-through frame its color over the glass of a
+        /// black desktop and of a white one (`Tokens.Frame.glassEnds`). Worked out when asked: every row asks for a theme,
+        /// few for this.
+        var washGrounds: [NSColor] {
+            guard let glassSpace else { return frameGrounds }
+            return [glassSpace.frameColor, glassSpace.frameColor2].compactMap { $0 }.flatMap { color in Tokens.Frame.glassEnds.map { Self.laid(color, onGlass: $0) } }
+        }
+        /// The space, when its frame is see-through.
+        var glassSpace: SpaceInfo? = nil
         /// The space's sidebar background tint, including a see-through space's base color.
         var frameTint: NSColor? = nil
 
@@ -169,8 +178,11 @@ enum Brand {
         /// text color instead. Computed per color, so a mid-scale custom shade keeps its ink in whichever mode it can.
         private func inked(day: (Double, Double), night: (Double, Double), highDay: (Double, Double), highNight: (Double, Double),
                            plain: NSColor) -> NSColor {
-            guard let h = surfaceHue, !inkGrounds.isEmpty else { return plain }
-            let grounds = inkGrounds
+            // White, grays and black have no ink of their own: the plain text, checked the same way.
+            let hue = inkGrounds.isEmpty ? nil : surfaceHue
+            let grounds = inkGrounds.isEmpty ? frameGrounds : inkGrounds
+            guard !grounds.isEmpty else { return plain }
+            let h = hue ?? 0
             let dayInk = SpaceColor.tone(hue: h, lightness: day.0, chroma: day.1)
             let nightInk = SpaceColor.tone(hue: h, lightness: night.0, chroma: night.1)
             let highDayInk = SpaceColor.tone(hue: h, lightness: highDay.0, chroma: highDay.1)
@@ -178,13 +190,22 @@ enum Brand {
             return NSColor(name: nil) { appearance in
                 let high = Tokens.Contrast.isHigh(appearance)
                 let ink = appearance.isDark ? (high ? highNightInk : nightInk) : (high ? highDayInk : dayInk)
-                var passes = true
-                var fallback = plain
+                var passes = hue != nil
                 appearance.performAsCurrentDrawingAppearance {
-                    fallback = plain.usingColorSpace(.sRGB) ?? plain
                     for mixed in Self.washed(grounds) where Brand.contrast(ink, mixed) < 4.5 { passes = false }
                 }
-                return passes ? ink : fallback
+                if passes { return ink }
+                // The plain text of the window's mode, which is the frame's own (`SpaceInfo.readableAppearance`). Where even
+                // that falls short (the quiet text on a mid-tone color), just enough more of it to read.
+                var fallback = plain
+                appearance.performAsCurrentDrawingAppearance { fallback = plain.usingColorSpace(.sRGB) ?? plain }
+                appearance.performAsCurrentDrawingAppearance {
+                    let under = Self.washed(grounds)
+                    while fallback.alphaComponent < 0.92, under.contains(where: { Brand.contrast(Self.laid(fallback, over: $0), $0) < 4.5 }) {
+                        fallback = fallback.withAlphaComponent(min(fallback.alphaComponent + 0.02, 0.92))
+                    }
+                }
+                return fallback
             }
         }
 
@@ -234,12 +255,29 @@ enum Brand {
             return NSColor(srgbRed: e[0], green: e[1], blue: e[2], alpha: 1)
         }
 
-        /// A page's quiet column or header (Settings, History, Passwords): a light tint of the space, between the
-        /// frame and the white page.
+        /// A page's quiet column or header (Settings, History, Passwords), and the card of a page not shown yet: a light
+        /// tint of the space, between the frame and the white page.
         var wash: NSColor {
             guard let h = surfaceHue else { return Tokens.Color.formBackground }
-            return Tokens.Color.dynamic(light: SpaceColor.tone(hue: h, lightness: Tokens.Frame.washLightness, chroma: Tokens.Frame.washChroma),
-                                        dark: SpaceColor.tone(hue: h, lightness: Tokens.Frame.washDarkLightness, chroma: Tokens.Frame.washDarkChroma))
+            if let made = Self.washes[h] { return made }
+            // Dragging a color through the editor asks for many.
+            if Self.washes.count > 100 { Self.washes = [:] }
+            let made = Tokens.Color.dynamic(light: SpaceColor.tone(hue: h, lightness: Tokens.Frame.washLightness, chroma: Tokens.Frame.washChroma),
+                                            dark: SpaceColor.tone(hue: h, lightness: Tokens.Frame.washDarkLightness, chroma: Tokens.Frame.washDarkChroma))
+            Self.washes[h] = made
+            return made
+        }
+        /// One color per hue, so a swipe asking every frame finds nothing changed: two dynamic colors never compare equal.
+        private static var washes: [Double: NSColor] = [:]
+
+        /// The theme for words on the card of a page with nothing to show yet, or Zigzag's error page: its ground is
+        /// `wash`, solid whatever the frame is, so the inks are judged on that.
+        var onWash: Theme {
+            var theme = self
+            theme.frameGrounds = [wash]
+            theme.inkGrounds = surfaceHue == nil ? [] : [wash]
+            theme.glassSpace = nil
+            return theme
         }
 
         /// The space's own deep ink, for its name: a dark of its hue by day and a pale one at night, well past AA on
@@ -250,22 +288,30 @@ enum Brand {
                                         dark: SpaceColor.tone(hue: h, lightness: 0.95, chroma: 0.018))
         }
 
+        /// A see-through frame's `color` over what its glass shows, light and dark alike.
+        private static func laid(_ color: NSColor, onGlass glass: NSColor) -> NSColor {
+            NSColor(name: nil) { laid(color.resolved(in: $0), over: glass.resolved(in: $0)) }
+        }
+
         static let navy = Theme(hue: nil)
 
         static func of(_ space: SpaceInfo?) -> Theme {
             let grounds = space.map { $0.isSeeThrough ? [] : [$0.background] + ($0.background2.map { [$0] } ?? []) } ?? []
             let frameTint = space?.background
+            let glassSpace = space.flatMap { $0.isSeeThrough ? $0 : nil }
             // Drawn mostly toward the wheel's middle, a space reads as gray: its hue would be a color it doesn't show.
             guard let space, !space.isNeutral, space.tintAmount >= 0.3 else {
                 var theme = Theme.navy
                 theme.frameGrounds = grounds
+                theme.glassSpace = glassSpace
                 theme.frameTint = frameTint
                 return theme
             }
             var theme = Theme.navy
-            theme.frameGrounds = grounds
             if let hue = space.hue { theme = Theme(hue: hue) } else if !(space.color.isNeutral || space.color == .sky) { theme = Theme(hue: space.color.hue) }
             theme.frameTint = frameTint
+            theme.frameGrounds = grounds
+            theme.glassSpace = glassSpace
             theme.surfaceHue = space.baseHue
             theme.inkGrounds = grounds
             return theme
@@ -288,8 +334,15 @@ enum Brand {
                 ancestor = shown.superview
             }
             if let owner = window.windowController as? SpaceTinted { return of(owner.tintSpace) }
-            guard let controller = WindowManager.shared.controller(for: window) else { return brand }
-            return of(controller.tabManager.currentSpace)
+            guard let controller = WindowManager.shared.controller(for: window) ?? window.windowController as? BrowserWindowController else { return brand }
+            var theme = of(controller.tabManager.currentSpace)
+            // A private window's frame is the dark gray one whatever its space's color (`SpaceFrameView.frameColors`).
+            if controller.tabManager.isPrivate {
+                theme.frameGrounds = [SpaceColor.graphite.background]
+                theme.glassSpace = nil
+                if !theme.inkGrounds.isEmpty { theme.inkGrounds = theme.frameGrounds }
+            }
+            return theme
         }
 
         /// The space in front: the key browser window's, or the first one's.

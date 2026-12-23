@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import os
 import Testing
 import WebKit
 @testable import Zigzag
@@ -15,7 +16,7 @@ import WebKit
     /// A window over a manager of its own with tabs `titles` in the first space, the first selected. Tabs at
     /// `addressed` have a web address, the rest none, so no page renames them. The library, tab placing and the
     /// window are put back afterwards.
-    private func inWindow(_ titles: [String], addressed: Set<Int> = [], _ body: (BrowserWindowController, [Tab]) async throws -> Void) async rethrows {
+    private func inWindow(_ titles: [String], addressed: Set<Int> = [], at base: URL? = nil, _ body: (BrowserWindowController, [Tab]) async throws -> Void) async rethrows {
         let before = Library.shared.snapshot
         let place = TabManager.newTabPlace, nests = TabManager.nestsOpenedLinks
         TabManager.newTabPlace = .next
@@ -24,7 +25,7 @@ import WebKit
         let manager = TabManager(spaceID: space)
         defer { manager.invalidate() }
         let tabs = titles.enumerated().map { i, title in
-            Tab(url: addressed.contains(i) ? URL(string: "http://127.0.0.1:9/everyday/\(i)") : nil, title: title, spaceID: space)
+            Tab(url: addressed.contains(i) ? base?.appendingPathComponent(title) ?? URL(string: "http://127.0.0.1:9/everyday/\(i)") : nil, title: title, spaceID: space)
         }
         manager.adopt(tabs, in: space)
         if let first = tabs.first { manager.select(first) }
@@ -186,8 +187,14 @@ import WebKit
         #expect(shown.lit == [controller.tabManager.panes(of: tab).map(\.displayTitle).joined(separator: "|")], "\(comment) \(shown)", sourceLocation: sourceLocation)
     }
 
-    private func pin(_ title: String) throws -> Bookmark {
-        try #require(Library.shared.addBookmark(url: URL(string: "http://127.0.0.1:9/everyday/pin/\(title)")!, title: title, to: space))
+    private func pin(_ title: String, at base: URL? = nil) throws -> Bookmark {
+        try #require(Library.shared.addBookmark(url: base?.appendingPathComponent(title) ?? URL(string: "http://127.0.0.1:9/everyday/pin/\(title)")!, title: title, to: space))
+    }
+
+    /// Pages each titled by their address, so a tab opened under that name keeps it: one that can't load takes its
+    /// site's name from the error page, whenever that comes.
+    private func namedPages() throws -> LocalPageServer {
+        try LocalPageServer { _, path in .html("<title>\(path.dropFirst())</title><p>\(path.dropFirst())") }
     }
 
     private func favorite(_ title: String) -> Bookmark {
@@ -1181,15 +1188,18 @@ import WebKit
     /// A pinned Drive, loaded and on show, last of the pinned pages under PDF, with tabs Doc and Other: the owner's
     /// sidebar where a Drive row was left over the Tabs line.
     private func withPinnedDrive(_ body: (BrowserWindowController, _ drive: Tab, _ doc: Tab, _ other: Tab) async throws -> Void) async throws {
-        try await inWindow(["Doc", "Other"], addressed: [0, 1]) { controller, tabs in
+        let server = try namedPages()
+        let base = try await server.start()
+        defer { server.stop() }
+        try await inWindow(["Doc", "Other"], addressed: [0, 1], at: base) { controller, tabs in
             await settleForDrag(controller)
             controller.window?.orderBack(nil)
             controller.window?.layoutIfNeeded()
             _ = try pin("PDF")
-            let mark = try pin("Drive")
+            let mark = try pin("Drive", at: base)
             controller.listOpenBookmark(mark)
             let drive = try #require(controller.tabManager.bookmarkTab(for: mark.id))
-            await expectRows(controller, ["~PDF", "*Drive", tabs[0].displayTitle, tabs[1].displayTitle])
+            await expectRows(controller, ["~PDF", "*Drive", "Doc", "Other"])
             try await body(controller, drive, tabs[0], tabs[1])
         }
     }
@@ -1286,7 +1296,10 @@ import WebKit
     /// picked up by either half or its middle, pins as a pinned split. Its old tab row leaves the list and draws nowhere.
     @Test(arguments: ["tab", "tabOntoPinnedHalf", "leftHalf", "rightHalf", "splitRow", "secondSplitRow", "splitRowBelowPins"])
     func aTabDraggedIntoPinnedLeavesNoRowBehind(way: String) async throws {
-        try await inWindow(["Drive", "Doc", "Other"], addressed: [0, 1, 2]) { controller, tabs in
+        let server = try namedPages()
+        let base = try await server.start()
+        defer { server.stop() }
+        try await inWindow(["Drive", "Doc", "Other"], addressed: [0, 1, 2], at: base) { controller, tabs in
             await settleForDrag(controller)
             controller.window?.orderBack(nil)
             controller.window?.layoutIfNeeded()
@@ -1439,6 +1452,8 @@ import WebKit
             let first = try #require(urls["first"]), second = try #require(urls["second"])
             try await pageWindow(first) { controller, tab in
                 #expect(await settled(tab, at: first))
+                // Left once it's seen, as a person does.
+                #expect(await until { tab.pageShows }, "the first page is seen")
                 tab.load(second, by: .you)
                 #expect(await settled(tab, at: second))
                 #expect(tab.webView?.canGoBack == true)
@@ -1582,6 +1597,8 @@ import WebKit
             #expect(await settled(tab, at: second))
             let before = try #require(page.backForwardList.backItem)
             #expect(await until { page.snapshots.entry(for: before)?.image != nil })
+            // The name to show is WebKit's for the page gone to, which it says a moment after the page has loaded.
+            #expect(await until { before.title == "First" })
             let card = controller.root.card
             let swipe = page.swipeNavigator
             let now = ProcessInfo.processInfo.systemUptime
@@ -1610,6 +1627,94 @@ import WebKit
             #expect(arrived)
             #expect(await until(2) { card.debugSwipeStage == nil })
             #expect(tab.title == "First")
+        }
+    }
+
+    /// Lets go of a swipe back on `page`, past the point it goes at.
+    private func swipeBack(_ page: BrowserWebView) {
+        let swipe = page.swipeNavigator, now = ProcessInfo.processInfo.systemUptime
+        swipe.touchBegan(direction: -1)
+        swipe.touchMoved(dx: 60, at: now)
+        swipe.touchMoved(dx: 200, at: now + 0.03)
+        swipe.touchEnded(at: now + 0.04, cancelled: false)
+    }
+
+    /// The name a swipe goes to shows from letting go on, though the page left names itself late or again meanwhile.
+    @Test(arguments: ["late", "again"]) func aSwipedTabKeepsTheNameOfThePageItGoesTo(way: String) async throws {
+        try #require(SwipeNavigator.anyOn, "swiping between pages is off on this Mac")
+        let firsts = OSAllocatedUnfairLock(initialState: 0)
+        let server = try LocalPageServer { _, path in
+            if path.hasPrefix("/first") {
+                var reply = LocalPageServer.Reply.html("<title>First</title><p>first")
+                reply.headers["Cache-Control"] = "no-store"
+                if firsts.withLock({ $0 += 1; return $0 }) == 2 { reply.delay = 3 }
+                return reply
+            }
+            return path.hasPrefix("/second") ? .html(way == "late" ? "<p>second" : "<title>Second</title><p>second") : LocalPageServer.Reply(status: "404 Not Found")
+        }
+        let base = try await server.start()
+        defer { server.stop() }
+        let first = base.appendingPathComponent("first"), second = base.appendingPathComponent("second")
+        try await pageWindow(first) { _, tab in
+            #expect(await settled(tab, at: first))
+            #expect(await until { tab.title == "First" })
+            let page = try #require(tab.webView as? BrowserWebView)
+            let prefs = page.configuration.preferences, noCache = NSSelectorFromString("_setUsesPageCache:")
+            if prefs.responds(to: noCache) {
+                typealias Set = @convention(c) (AnyObject, Selector, Bool) -> Void
+                unsafeBitCast(prefs.method(for: noCache), to: Set.self)(prefs, noCache, false)
+            }
+            tab.load(second, by: .you)
+            #expect(await settled(tab, at: second))
+            if way == "again" { #expect(await until { tab.title == "Second" }) }
+            #expect(await until { page.backForwardList.backItem?.title == "First" })
+            swipeBack(page)
+            #expect(await until { tab.title == "First" })
+            _ = try await page.evaluateJavaScript("document.title = 'Second, 1 new'; ''")
+            #expect(await until { page.title == "Second, 1 new" })
+            #expect(page.isLoading, "still on its way")
+            #expect(tab.title == "First", "the page left named itself again")
+            #expect(await settled(tab, at: first))
+            #expect(await until { page.title == "First" })
+            #expect(tab.title == "First")
+        }
+    }
+
+    /// A swipe to a route of the same page ends on the name the page has, not the one the route had when it was left:
+    /// a site can keep one name across its routes, or say the one it already had.
+    @Test func aSwipeWithinAPageEndsOnTheNameThePageHas() async throws {
+        try #require(SwipeNavigator.anyOn, "swiping between pages is off on this Mac")
+        let server = try LocalPageServer { _, _ in .html("<title>Inbox</title><p id='p'>one") }
+        let base = try await server.start()
+        defer { server.stop() }
+        let one = base.appendingPathComponent("one"), two = base.appendingPathComponent("two")
+        try await pageWindow(one) { _, tab in
+            #expect(await settled(tab, at: one))
+            #expect(await until { tab.title == "Inbox" })
+            let page = try #require(tab.webView as? BrowserWebView)
+            _ = try await page.evaluateJavaScript("""
+            addEventListener('popstate', () => { p.textContent = 'one again'; }); history.pushState(null, '', '/two'); document.title = 'Inbox, 1 new'; ''
+            """)
+            #expect(await until { tab.title == "Inbox, 1 new" && page.backForwardList.backItem?.title == "Inbox" })
+            swipeBack(page)
+            #expect(await until { page.url == one && !page.swipeNavigator.isCarryingOn })
+            #expect(await until { tab.title == page.title }, "the tab says \(tab.title), the page \(page.title ?? "nothing")")
+            #expect(tab.title == "Inbox, 1 new")
+        }
+    }
+
+    /// A page with no title is named by its file or its site, never by the page before it.
+    @Test func aPageWithNoTitleDoesntKeepTheNameOfThePageBefore() async throws {
+        let server = try LocalPageServer { _, path in .html(path.hasPrefix("/named") ? "<title>Named</title><p>named" : "<p>no name") }
+        let base = try await server.start()
+        defer { server.stop() }
+        let named = base.appendingPathComponent("named"), plain = base.appendingPathComponent("plain")
+        try await pageWindow(named) { _, tab in
+            #expect(await settled(tab, at: named))
+            #expect(await until { tab.title == "Named" })
+            tab.load(plain, by: .you)
+            #expect(await settled(tab, at: plain))
+            #expect(await until { tab.displayTitle == "127.0.0.1" }, "named \(tab.displayTitle)")
         }
     }
 

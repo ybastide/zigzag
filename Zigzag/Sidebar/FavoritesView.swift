@@ -16,6 +16,28 @@ final class FavoritesView: NSView {
         guard let below, !below.isHidden else { return bounds }
         return NSRect(x: 0, y: 0, width: bounds.width, height: preferredHeight)
     }
+    /// Whether a point in the window is the list's, from the space's name down: a grid never takes it.
+    var isInList: ((NSPoint) -> Bool)?
+    /// How far above its tiles the favorites' grid takes what's carried.
+    var reachAbove: CGFloat = Tokens.Space.x2
+    /// Whether something carried at this point in the window is this grid's to place: over its tiles on show or a
+    /// little past them. With no favorite yet, where the first would go, the same before its place opens as after, so
+    /// opening it never takes the pointer off it.
+    func takes(_ windowPoint: NSPoint) -> Bool {
+        guard window != nil, isInList?(windowPoint) != true else { return false }
+        let point = convert(windowPoint, from: nil), past = Tokens.Space.x2
+        let isUnderFavorites = superview is FavoritesView
+        guard tiles.isEmpty, !isUnderFavorites else {
+            // The pinned tiles leave the gap above them to the favorites.
+            let shown = visibleRect.intersection(ownArea)
+            return !shown.isEmpty && NSRect(x: shown.minX, y: shown.minY - (isUnderFavorites ? 0 : past), width: shown.width,
+                                            height: shown.height + (isUnderFavorites ? past : past * 2)).contains(point)
+        }
+        // Scrolled down, the first favorite's place is out of sight.
+        if let scroll = enclosingScrollView, scroll.contentView.bounds.minY > -scroll.contentInsets.top + 1 { return false }
+        let isShut = !isDropTarget && below?.isHidden == false
+        return point.x >= 0 && point.x < bounds.width && point.y >= -reachAbove && point.y < (isShut ? 0 : rowHeight + past)
+    }
     /// The leading page of each tile, in order.
     var tileIDs: [UUID] { tiles.compactMap { $0.bookmark?.id } }
     #if DEBUG
@@ -266,7 +288,7 @@ final class FavoritesView: NSView {
     /// Widened on the right: the icon at the row's trailing end, where the column has it.
     var iconsTrailing = false { didSet { if iconsTrailing != oldValue { needsLayout = true } } }
     private var rowHeight: CGFloat { foldedSide ?? Self.tileHeight }
-    private var rowGap: CGFloat { foldedSide == nil ? Tokens.Sidebar.favoriteGap : Tokens.Sidebar.rowGap }
+    private var rowGap: CGFloat { foldedSide == nil ? Tokens.Sidebar.favoriteGap : Tokens.Sidebar.foldedGap }
     private func columnCount(for width: CGFloat, count: Int) -> Int { foldedSide == nil ? Self.columns(for: width, count: count) : 1 }
 
     /// How many favorites to a row, a setting: 0 for as many as fit (`Sidebar.favoriteMinWidth`), or 2, 3 or 4.
@@ -354,7 +376,7 @@ final class FavoritesView: NSView {
         // Folded: a square for each page of each tile, one above the other.
         if let side = foldedSide {
             let squares = tiles.reduce(0) { $0 + $1.pageCount } + (tileCount - tiles.count)
-            return CGFloat(squares) * side + CGFloat(tileCount - 1) * rowGap
+            return CGFloat(squares) * side + CGFloat(squares - tileCount) * Tokens.Sidebar.foldedGap + CGFloat(tileCount - 1) * rowGap
         }
         let columns = columnCount(for: width, count: tileCount)
         let rows = (tileCount + columns - 1) / columns
@@ -438,6 +460,7 @@ final class FavoritesView: NSView {
             let ids = [id] + tile.partners.map(\.id)
             let wasSelected = tile.isSelected
             tile.isSelected = selectedID.map(ids.contains) ?? false
+            tile.refreshWash()
             // Opened from a key or the menu while scrolled out of the grid's room: it comes into view.
             if tile.isSelected, !wasSelected { tile.scrollToVisible(tile.bounds) }
             tile.track(tabs[id], partners: tile.partners.map { tabs[$0.id] })
@@ -455,13 +478,13 @@ final class FavoritesView: NSView {
     /// Mid-swipe: each tile `share` of the way from its look in `from` to its look in `to`, lit there as the favorite
     /// that space is on would be (`selecting`; `.none`: the one lit here).
     /// `icons` false leaves the icons' look as it is: a landing's samples, which only read the tiles' layers.
-    func blendLook(from: NSAppearance, to: NSAppearance, share: CGFloat, selecting: UUID??, icons: Bool = true) {
+    func blendLook(from: NSAppearance, to: NSAppearance, space: UUID, share: CGFloat, selecting: UUID??, icons: Bool = true) {
         let there: UUID? = selecting ?? selectedID
         for tile in tiles {
             guard let first = tile.bookmark?.id else { continue }
             let lit = there.map(([first] + tile.partners.map(\.id)).contains) ?? false
             tile.blendsIcons = icons
-            tile.lookBlend = (from, to, share, lit)
+            tile.lookBlend = (from, to, space, share, lit)
         }
     }
 
@@ -535,15 +558,15 @@ final class FavoritesView: NSView {
             }
             last = window.convertPoint(toScreen: event.locationInWindow)
             copy.follow(last)
-            let local = self.convert(window.convertPoint(fromScreen: last), from: nil)
-            inside = self.visibleRect.intersection(self.ownArea).insetBy(dx: 0, dy: -Tokens.Space.x2).contains(local)
-            if inside { self.aim(at: local, carried: carried, moving: tile) } else { self.clearAim() }
             let point = window.convertPoint(fromScreen: last)
+            // The rest of the sidebar first: the first favorite's place opening or going moves this grid.
+            copy.showsAlternate = self.onDragMove?(favorite, last) ?? false
+            inside = self.takes(point)
+            if inside { self.aim(at: self.convert(point, from: nil), carried: carried, moving: tile) } else { self.clearAim() }
             self.scrollNearEdge(at: inside ? point : nil) { [weak self] in
                 guard let self, let window = self.window else { return }
                 self.aim(at: self.convert(window.convertPoint(fromScreen: last), from: nil), carried: carried, moving: tile)
             }
-            copy.showsAlternate = self.onDragMove?(favorite, last) ?? false
             // Over the tree's line, the card keeps its fixed lead, so the line's indent shows and the card stays on screen.
             if let (_, list) = SidebarListView.list(at: last), list.lineScreenRect != nil {
                 copy.hangClearOfLine()
@@ -606,7 +629,7 @@ final class FavoritesView: NSView {
             let titled = foldedSide != nil && showsTitles
             tile.titledSide = titled ? foldedSide : nil
             tile.titledTrailing = titled && iconsTrailing
-            let height = foldedSide.map { $0 * CGFloat(tile.pageCount) } ?? rowHeight
+            let height = foldedSide.map { $0 * CGFloat(tile.pageCount) + Tokens.Sidebar.foldedGap * CGFloat(tile.pageCount - 1) } ?? rowHeight
             let frame = NSRect(x: (width + gap) * CGFloat(column), y: foldedSide == nil ? (rowHeight + rowGap) * CGFloat(row) : top,
                                width: titled ? bounds.width : width, height: height).integral
             top += height + rowGap
@@ -706,8 +729,8 @@ final class FavoriteTile: InteractiveView {
     private func part(at point: NSPoint) -> Int {
         guard !partners.isEmpty else { return 0 }
         if stacks {
-            let down = isFlipped ? point.y : bounds.height - point.y
-            return min(partners.count, max(0, Int(down / max(1, bounds.height / CGFloat(pageCount)))))
+            let down = isFlipped ? point.y : bounds.height - point.y, gap = Tokens.Sidebar.foldedGap
+            return min(partners.count, max(0, Int((down + gap / 2) / max(1, (bounds.height + gap) / CGFloat(pageCount)))))
         }
         let column = point.x > bounds.midX ? 1 : 0
         if let regions, regions.count == pageCount {
@@ -728,8 +751,9 @@ final class FavoriteTile: InteractiveView {
 
     /// A stacked tile's square for a page.
     private func square(ofPart part: Int) -> NSRect {
-        let side = bounds.height / CGFloat(pageCount)
-        return NSRect(x: 0, y: isFlipped ? side * CGFloat(part) : bounds.height - side * CGFloat(part + 1), width: bounds.width, height: side)
+        let gap = Tokens.Sidebar.foldedGap, side = (bounds.height - gap * CGFloat(pageCount - 1)) / CGFloat(pageCount)
+        let down = (side + gap) * CGFloat(part)
+        return NSRect(x: 0, y: isFlipped ? down : bounds.height - down - side, width: bounds.width, height: side)
     }
 
     /// The page the × is for: the part under the pointer, or the one tapped.
@@ -952,7 +976,6 @@ final class FavoriteTile: InteractiveView {
     private var inDeveloperMode: Bool { tab?.isDevelopment == true && !isPlaceholder }
 
     private func refreshDeveloperMode() {
-        if inDeveloperMode { _ = themeToken }
         refreshLoading()
         stateDidChange(animated: false)
     }
@@ -992,9 +1015,11 @@ final class FavoriteTile: InteractiveView {
     private struct WeakTab { weak var tab: Tab? }
     private var partnerTabs: [WeakTab] = []
     private var partnerTokens: [SignalToken] = []
-    /// The Developer Mode chip follows the space's color as it changes, or another space is shown.
+    /// The wash and the Developer Mode chip follow the space's color as it changes.
     private lazy var themeToken: SignalToken = Brand.themeChanged.observe { [weak self] in
-        guard let self, self.inDeveloperMode else { return }
+        guard let self else { return }
+        self.refreshWash()
+        guard self.inDeveloperMode else { return }
         self.icon.developerBadge = Brand.Theme.for(self).badge
     }
     /// An icon that arrives later (fetched, or saved by a visit) shows at once, not only after a relaunch.
@@ -1005,6 +1030,7 @@ final class FavoriteTile: InteractiveView {
         self.bookmark = bookmark
         self.partners = partners
         super.init(frame: .zero)
+        _ = themeToken
         drawsMenu = true
         layer?.cornerRadius = Tokens.Sidebar.favoriteRadius
         layer?.cornerCurve = .continuous
@@ -1303,7 +1329,8 @@ final class FavoriteTile: InteractiveView {
         for (i, line) in stackLines.enumerated() {
             line.isHidden = i >= count
             guard i < count else { continue }
-            let edge = isFlipped ? square(ofPart: i).maxY : square(ofPart: i).minY
+            // In the middle of the gap between two pages.
+            let gap = Tokens.Sidebar.foldedGap, edge = isFlipped ? square(ofPart: i).maxY + gap / 2 : square(ofPart: i).minY - gap / 2
             // With names the line runs from the inset by the icons to the row's end, as a split's row has it (#1010).
             let span = titledSide == nil ? NSRect(x: inset, y: 0, width: bounds.width - inset * 2, height: 0)
                 : NSRect(x: titledTrailing ? 0 : inset, y: 0, width: bounds.width - inset, height: 0)
@@ -1345,12 +1372,7 @@ final class FavoriteTile: InteractiveView {
             showBlend(blend)
             return
         }
-        // Space-tinted tile, lighter on hover; the open wash while loaded, as a pinned row has. The current one uses the selected card.
-        let fill = isSelected ? (isHovered ? Tokens.Chrome.cardHover : Tokens.Chrome.card)
-            : isPressed ? Tokens.Chrome.fieldPressed
-            : isOpen ? (isHovered ? Tokens.Chrome.openTileHover : Tokens.Chrome.openTile)
-            : isHovered ? Tokens.Chrome.tileHover : Tokens.Chrome.tile
-        layer?.set(backgroundColor: cgColor(fill), animated: animated && !isHovered, duration: Tokens.Motion.selection)
+        layer?.set(backgroundColor: cgColor(fill(selected: isSelected, pressed: isPressed, on: washGrounds)), animated: animated && !isHovered, duration: Tokens.Motion.selection)
         Tokens.Motion.withoutAnimation {
             layer?.borderWidth = isSelected ? Tokens.Metric.hairline : 0
             layer?.borderColor = cgColor(Tokens.Chrome.cardEdge)
@@ -1360,11 +1382,26 @@ final class FavoriteTile: InteractiveView {
         setCardRim(isSelected)
     }
 
+    /// The tile's fill on a frame of `grounds`: the selected card on the page you're on and nowhere else; the open wash
+    /// while loaded, as a pinned row has; a lighter one under the pointer while closed.
+    private func fill(selected: Bool, pressed: Bool = false, on grounds: @autoclosure () -> [NSColor]) -> NSColor {
+        if selected { return isHovered ? Tokens.Chrome.cardHover : Tokens.Chrome.card }
+        if pressed { return Tokens.Chrome.tileWash(.pressed, on: grounds()) }
+        if isOpen { return Tokens.Chrome.tileWash(isHovered ? .hover : .rest, on: grounds()) }
+        return isHovered ? Tokens.Chrome.tileWash(.closedHover, on: grounds()) : Tokens.Chrome.tile
+    }
+
+    /// The open wash again for the space now shown, whose frame it lies on.
+    func refreshWash() {
+        guard lookBlend == nil, !isSelected, isOpen || isHovered || isPressed else { return }
+        layer?.set(backgroundColor: cgColor(fill(selected: false, pressed: isPressed, on: washGrounds)), animated: false)
+    }
+
     private static var iconSide: CGFloat { Tokens.Sidebar.favoriteIcon }
 
     /// Mid-swipe: from how the tile looks here to how it looks in the space coming in, its light or dark and whether
     /// it's the one that space is on, `share` of the way, with the fingers.
-    var lookBlend: (from: NSAppearance, to: NSAppearance, share: CGFloat, lit: Bool)? {
+    var lookBlend: (from: NSAppearance, to: NSAppearance, space: UUID, share: CGFloat, lit: Bool)? {
         didSet {
             guard lookBlend != nil || oldValue != nil else { return }
             // On the way, only the blend moves.
@@ -1399,17 +1436,13 @@ final class FavoriteTile: InteractiveView {
     var debugIconTurns = 0
     #endif
 
-    private func showBlend(_ blend: (from: NSAppearance, to: NSAppearance, share: CGFloat, lit: Bool)) {
-        func fill(_ lit: Bool) -> NSColor {
-            lit ? (isHovered ? Tokens.Chrome.cardHover : Tokens.Chrome.card)
-                : isOpen ? (isHovered ? Tokens.Chrome.openTileHover : Tokens.Chrome.openTile)
-                : isHovered ? Tokens.Chrome.tileHover : Tokens.Chrome.tile
-        }
+    private func showBlend(_ blend: (from: NSAppearance, to: NSAppearance, space: UUID, share: CGFloat, lit: Bool)) {
         let t = blend.share
         // Both ends worked out once a swipe, not on every move.
-        let key = [blend.from.name.rawValue, blend.to.name.rawValue, "\(isSelected)\(blend.lit)\(isOpen)\(isHovered)"]
+        let key = [blend.from.name.rawValue, blend.to.name.rawValue, blend.space.uuidString, "\(isSelected)\(blend.lit)\(isOpen)\(isHovered)"]
         if blendEnds?.key != key {
-            blendEnds = (key, (fill(isSelected).resolved(in: blend.from), fill(blend.lit).resolved(in: blend.to)),
+            blendEnds = (key, (fill(selected: isSelected, on: washGrounds).resolved(in: blend.from),
+                               fill(selected: blend.lit, on: Brand.Theme.of(Library.shared.space(blend.space)).washGrounds).resolved(in: blend.to)),
                          (Tokens.Chrome.cardEdge.resolved(in: blend.from), Tokens.Chrome.cardEdge.resolved(in: blend.to)))
         }
         guard let ends = blendEnds else { return }

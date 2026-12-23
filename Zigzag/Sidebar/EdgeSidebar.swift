@@ -2,6 +2,13 @@ import AppKit
 
 /// What the edge preview shows for a row.
 enum EdgeLensPolicy {
+    /// A media presentation outside the page's card that moves WebKit's video layer with the page (#985).
+    enum Presentation: Equatable {
+        case none
+        case pictureInPicture
+        case fullScreen
+    }
+
     /// Pages the panel previews: the web, local files, and Zigzag's own pages, which are served by a scheme handler
     /// and so are pages like any other. A page that doesn't work in the panel's little window is listed as blocked
     /// rather than by refusing its scheme, so each one can be judged on its own.
@@ -17,22 +24,68 @@ enum EdgeLensPolicy {
     /// ordinary pages, so they're previewed with everything else.
     static let blockedInternalPages: Set<String> = []
 
-    /// A running page is lent to the preview; one asleep or not loaded yet shows a card, so a hover never wakes it.
-    static func showsLivePage(isLoaded: Bool, isAsleep: Bool) -> Bool { isLoaded && !isAsleep }
+    /// Resting on a row never starts or stops its media: a page that isn't running, was never shown in a window
+    /// (#1032) or is in Picture in Picture (#1017) shows a card, and only a click on it brings the page out.
+    static func showsLivePage(isLoaded: Bool, isAsleep: Bool, hasBeenShown: Bool, presentation: Presentation) -> Bool {
+        isLoaded && !isAsleep && hasBeenShown && presentation == .none
+    }
 
-    /// A page in Picture in Picture or full screen stays put: moving its web view breaks WebKit's video layer (#985).
     @MainActor
-    static func lends(_ tab: Tab) -> Bool {
+    static func showsLivePage(_ tab: Tab) -> Bool {
+        showsLivePage(isLoaded: tab.isLoaded, isAsleep: tab.isAsleep, hasBeenShown: tab.webView?.hasBeenShown == true,
+                      presentation: presentation(of: tab))
+    }
+
+    /// What the tab's page is presenting outside its card.
+    @MainActor
+    static func presentation(of tab: Tab) -> Presentation {
         #if DEBUG
-        if let debugPresentsItself { return !debugPresentsItself(tab) }
+        if let debugPresentation { return debugPresentation(tab) }
         #endif
-        guard let webView = tab.webView else { return true }
-        return !PageVideos.shared.isPresentingItself(webView)
+        guard let webView = tab.webView else { return .none }
+        if PageVideos.shared.isFullScreen(webView) { return .fullScreen }
+        if PageVideos.shared.isFloating(webView) { return .pictureInPicture }
+        return .none
+    }
+
+    /// A page in full screen stays put, with no card either: moving its web view breaks WebKit's video layer (#985).
+    @MainActor
+    static func lends(_ tab: Tab) -> Bool { presentation(of: tab) != .fullScreen }
+
+    /// Longest to wait for WebKit to say a presentation has ended.
+    static let endingLimit: TimeInterval = 2
+
+    /// Ends Picture in Picture or full screen before the page's web view moves. `done` runs once: when WebKit has
+    /// closed it, or after `endingLimit`, with whether it ended.
+    @MainActor
+    static func endPresentation(of tab: Tab, then done: @escaping @MainActor (_ ended: Bool) -> Void) {
+        var answered = false
+        let answer: @MainActor (Bool) -> Void = { ended in
+            guard !answered else { return }
+            answered = true
+            done(ended)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + endingLimit) { [weak tab] in
+            MainActor.assumeIsolated { answer(tab.map { presentation(of: $0) == .none } ?? true) }
+        }
+        #if DEBUG
+        if let debugEndPresentation {
+            debugEndPresentation(tab) { answer(true) }
+            return
+        }
+        #endif
+        guard let webView = tab.webView else { answer(true); return }
+        webView.endMediaPresentations { [weak webView] in
+            if let webView { PageVideos.shared.presentationEnded(in: webView) }
+            answer(true)
+        }
     }
 
     #if DEBUG
-    /// Tests stand in for a page floating its video, which the test host never shows.
-    @MainActor static var debugPresentsItself: ((Tab) -> Bool)?
+    /// Tests stand in for a page floating its video or showing it full screen, which the test host never does.
+    @MainActor static var debugPresentation: ((Tab) -> Presentation)?
+    /// Tests stand in for WebKit ending a presentation and say when it has.
+    @MainActor static var debugEndPresentation: ((Tab, @escaping @MainActor () -> Void) -> Void)?
     #endif
 }
 
@@ -700,7 +753,8 @@ final class EdgeSidebar {
     }
 
     /// The row's page in a docked Mini beside the sidebar, folding in over the page before it. A page that isn't
-    /// running shows its card instead, and stays asleep. A pinned page with no page running shows its saved title and
+    /// running shows its card instead, and stays asleep; so does one a rest can't show without touching its media
+    /// (`EdgeLensPolicy.showsLivePage`). A pinned page with no page running shows its saved title and
     /// address, and opens from its card or the preview's Open button.
     private func showPreview(_ subject: PreviewSubject, in controller: BrowserWindowController) {
         guard isShowing, !menuCoversPage, !barRoom, let panel, let host else { return }
@@ -713,7 +767,7 @@ final class EdgeSidebar {
                   Self.isInShownSpace(page, of: controller), preview?.tab !== page else { return }
             tab = page
             bookmark = nil
-            live = EdgeLensPolicy.showsLivePage(isLoaded: page.isLoaded, isAsleep: page.isAsleep)
+            live = EdgeLensPolicy.showsLivePage(page)
         case .bookmark(let page):
             guard !controller.tabManager.isPrivate, EdgeLensPolicy.previews(url: page.url),
                   Library.shared.spaceID(ofBookmark: page.id) == controller.tabManager.currentSpaceID,
@@ -1463,7 +1517,6 @@ final class EdgeAsleepPageView: NSView {
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        icon.image = NSImage(systemSymbolName: "moon.zzz", accessibilityDescription: nil)
         icon.contentTintColor = Tokens.Color.textTertiary
         icon.imageScaling = .scaleProportionallyUpOrDown
         title.alignment = .center
@@ -1494,10 +1547,21 @@ final class EdgeAsleepPageView: NSView {
         onClick()
     }
 
-    /// The row's name and why its page isn't running. Reads the tab only; never wakes it.
+    /// The row's name and why its page isn't running, or that its video is in Picture in Picture. Reads the tab only;
+    /// never wakes it.
     func show(tab: Tab) {
         shownTitle = tab.displayTitle
-        shownNote = tab.notLoadedNote ?? ""
+        let floats = tab.isLoaded && EdgeLensPolicy.presentation(of: tab) == .pictureInPicture
+        shownNote = floats
+            ? String(localized: "Picture in Picture", comment: "Under a tab's title on its card beside the screen-edge sidebar: its video is playing in Picture in Picture.")
+            : tab.notLoadedNote ?? ""
+        if floats {
+            icon.image = NSImage(systemSymbolName: "pip", accessibilityDescription: nil)
+        } else {
+            // The moon is for a page that isn't running; a running one has its site's icon, or a row's globe.
+            let running = tab.isLoaded ? tab.displayIcon ?? NSImage(systemSymbolName: "globe", accessibilityDescription: nil) : nil
+            icon.image = running ?? NSImage(systemSymbolName: "moon.zzz", accessibilityDescription: nil)
+        }
         title.stringValue = shownTitle
         note.stringValue = shownNote
         note.isHidden = shownNote.isEmpty
@@ -1573,7 +1637,9 @@ extension EdgeSidebar: CommandBarHost {
     /// A chosen result opens in the window, which comes forward with it, as a row clicked in the panel does; ⌘↩
     /// opens it behind and keeps the panel.
     func commandBarOpen(_ kind: CommandResult.Kind, modifiers: NSEvent.ModifierFlags, editing: Bool) -> Bool {
-        if !modifiers.contains(.command) { target?.bringForwardForEdge() }
+        // Links past the few that open at once ask first, in the window.
+        let asks = if case .links(let links) = kind { links.count > BrowserWindowController.openAllAsksPast } else { false }
+        if asks || !modifiers.contains(.command) { target?.bringForwardForEdge() }
         return false
     }
 

@@ -114,7 +114,7 @@ class SidebarRowView: InteractiveView {
         } else if isPressed {
             base = Tokens.Chrome.pressed
         } else if showsOpenCard {
-            base = Tokens.Chrome.openWash(hovered: isHovered, on: plainFrameGrounds)
+            base = Tokens.Chrome.openWash(isHovered ? .hover : .rest, on: washGrounds)
         } else if isHovered {
             base = Tokens.Chrome.hover
         } else {
@@ -511,6 +511,9 @@ final class TabRowView: SidebarRowView, NSTextFieldDelegate {
 
     private func showsUnloaded(_ page: Tab?) -> Bool { Self.isNotRunning(pinned: isBookmark, loaded: page?.isLoaded) }
 
+    /// The open wash again, for the space now shown or its new color, whose frame it lies on.
+    func refreshWash() { if showsOpenCard, !isSelected { stateDidChange(animated: false) } }
+
     private func refreshUnloaded() { isUnloaded = isBookmark && !Self.showsOpenCard(pinned: true, loaded: pages.map(\.isLoaded)) }
 
     /// One of the row's other pages, after its own: its page while open, and for a pinned page its pinned name and
@@ -582,10 +585,11 @@ final class TabRowView: SidebarRowView, NSTextFieldDelegate {
     }
 
     /// With its icons alone and stacked (a split in the column widened, #1010): each page's title beside its icon.
-    var stacksTitles = false { didSet { if stacksTitles != oldValue { needsLayout = true } } }
+    /// Its × goes with the titles: tucked back to icons, the one you're on keeps none past the column (#1028).
+    var stacksTitles = false { didSet { if stacksTitles != oldValue { refreshAccessories(); needsLayout = true } } }
 
     /// The row's height with its icons alone: a square for each page.
-    static func iconOnlyHeight(side: CGFloat, pages: Int) -> CGFloat { side * CGFloat(max(1, pages)) }
+    static func iconOnlyHeight(side: CGFloat, pages: Int) -> CGFloat { side * CGFloat(max(1, pages)) + Tokens.Sidebar.foldedGap * CGFloat(max(0, pages - 1)) }
 
     private func layoutIconOnly() {
         let side = Tokens.Sidebar.foldedTile, size = Tokens.Sidebar.favicon
@@ -605,7 +609,7 @@ final class TabRowView: SidebarRowView, NSTextFieldDelegate {
         let closeLine = closesPart ? (extraCount == 0 && partnerLeads ? 1 - closePart : closePart) : pieces.count - 1
         var edges: [CGFloat] = []
         for (i, piece) in pieces.enumerated() {
-            let top = CGFloat(i) * side
+            let top = CGFloat(i) * (side + Tokens.Sidebar.foldedGap)
             piece.icon.isHidden = false
             piece.icon.alphaValue = 1
             // On the icon column whatever the row's width, so widening moves nothing.
@@ -628,11 +632,13 @@ final class TabRowView: SidebarRowView, NSTextFieldDelegate {
                 SpeakerBadge.place(piece.audio, on: piece.icon)
             }
             if i > 0 {
-                edges.append(top)
+                // The hairline in the middle of the gap above the page.
+                let line = top - Tokens.Sidebar.foldedGap / 2
+                edges.append(line)
                 let inset = Tokens.Space.x2
                 // With titles the line runs from the row's inset to its end, under the names too (#1010).
                 let reach = stacksTitles ? bounds.width - inset : side - inset * 2
-                lines[i - 1].frame = backingAlignedRect(NSRect(x: inset, y: top - Tokens.Metric.hairline / 2, width: reach, height: Tokens.Metric.hairline),
+                lines[i - 1].frame = backingAlignedRect(NSRect(x: inset, y: line - Tokens.Metric.hairline / 2, width: reach, height: Tokens.Metric.hairline),
                                                         options: .alignAllEdgesNearest)
                 lines[i - 1].isHidden = false
             }
@@ -1751,9 +1757,10 @@ final class NewTabRowView: SidebarRowView {
 
     override func stateDidChange(animated: Bool) {
         super.stateDidChange(animated: animated)
-        // Quieter than the tabs under it, coming up when you point at it, with a lighter wash than theirs.
-        let ink = Brand.Theme.for(self).quietInk
-        title.textColor = isHovered || isPressed ? ink : ink.withAlphaComponent(ink.alphaComponent * 0.75)
+        // Quieter than the tabs under it, coming up when you point at it, with a lighter wash than theirs. At rest it
+        // still reads on every space color, as Clear does.
+        let theme = Brand.Theme.for(self)
+        title.textColor = isHovered || isPressed ? theme.rowInk : theme.quietInk
         plus.contentTintColor = title.textColor
         if isHovered, !isPressed, !isSelected, !isMarked { layer?.backgroundColor = cgColor(Tokens.Chrome.quietHover) }
     }
@@ -2285,17 +2292,30 @@ final class SeparatorRowView: NSView {
     var iconOnly = false {
         didSet {
             guard iconOnly != oldValue else { return }
-            label.isHidden = iconOnly
-            line.isHidden = !iconOnly
+            showLabelOrLine()
             if iconOnly { clearButton.isHidden = true }
             needsLayout = true
         }
+    }
+    /// Settings › Appearance › Tabs label: off, a hairline in the label's place.
+    var showsLabel = TabListOptions.showsLabel {
+        didSet {
+            guard showsLabel != oldValue else { return }
+            showLabelOrLine()
+            needsLayout = true
+        }
+    }
+    /// First in the column, right under the lights: its room without the hairline, with nothing above to part.
+    var leadsColumn = false { didSet { if leadsColumn != oldValue { showLabelOrLine() } } }
+    private func showLabelOrLine() {
+        label.isHidden = iconOnly || !showsLabel
+        line.isHidden = iconOnly ? leadsColumn : showsLabel
     }
     private let line = ColorView(color: Tokens.Color.separator)
 
     override init(frame: NSRect) {
         super.init(frame: frame)
-        line.isHidden = true
+        showLabelOrLine()
         addSubview(line)
         addSubview(label)
         clearButton.alphaValue = 0
@@ -2366,6 +2386,12 @@ final class SeparatorRowView: NSView {
         let cw = clearButton.fittingWidth, ch: CGFloat = 20
         clearButton.frame = NSRect(x: bounds.width - cw, y: floor(mid - ch / 2), width: cw, height: ch)
         clearButton.layoutSubtreeIfNeeded()
+        guard iconOnly else {
+            // In the label's place, from the icon column to as far from the other edge; Clear stands at its end.
+            let start = SidebarRowView.inset, end = clearShown ? clearButton.frame.minX : bounds.width - start
+            line.frame = backingAlignedRect(NSRect(x: start, y: mid, width: max(0, end - start), height: Tokens.Metric.hairline), options: .alignAllEdgesNearest)
+            return
+        }
         // Half a section's gap under the row above, which leaves a row's gap; `Space.x1` in from either side.
         line.frame = backingAlignedRect(NSRect(x: Tokens.Space.x1, y: Tokens.Sidebar.sectionGap / 2 - Tokens.Sidebar.rowGap,
                                                width: max(0, bounds.width - Tokens.Space.x2), height: Tokens.Metric.hairline),

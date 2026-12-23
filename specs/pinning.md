@@ -31,6 +31,8 @@
 ## Pinning a page
 - ⌘D, the star at the end of the address, or Pin Tab in a tab's menu → the page goes to the end of the space's Pinned pages, in no folder, with no question.
   Test: SavePathTests.aQuickSaveFromEachPathLandsAtTheEndOfPinned
+- Star in the address on On hover → the star waits for the pointer (specs/address-bar.md); on a pinned page it always shows.
+  Test: AddressOptionsTests.theStarComesWithThePointerAndStaysForAPinnedPage
 - ⌘D or the star on a page that's pinned → it's unpinned; the star shows which at once.
   Test: SavePathTests.theQuickSaveTogglesAndTheStarFollows
 - Pin or unpin from a tab's menu, by a drag or with ⌘Z → the star shows it at once too.
@@ -178,9 +180,11 @@
 ## Pinned tabs
 - ⌘W on a pinned tab → it unloads and stays pinned.
   Test: EverydayFlowsTests.aClosedPinnedTabStaysWhereItShows
-- A pinned tab, pinned tile or favorite whose page is loaded → a pinned row sits on a soft fill and a favorite's tile is a step brighter than a closed one, neither with an edge, plain on any space's color by day and at night, a step stronger under the pointer and quieter than the tab you're on; not loaded, it sits flat with no mark on its icon, in the sidebar, the floating sidebar and the sidebar from the screen edge. Icons and names are at full strength either way.
+- A pinned tab, pinned tile or favorite whose page is loaded → its row or tile has the same soft wash, with no edge, wherever the sidebar draws it: plain to see beside a closed one on any space's color or glass, by day and at night, a step stronger under the pointer, and always nearer to a closed one than to the page you're on. Only the page you're on has the selected card. Not loaded, it sits flat with no mark on its icon, in the sidebar, the floating sidebar and the sidebar from the screen edge. Icons and names are at full strength either way.
   Test: PinnedGroupTests.onlyALoadedPinsRowHasTheOpenCard
   Test: FavoriteTileStateTests.aTileHasTheOpenCardOnlyWhileItsPageIsLoaded
+  Test: ContrastTokensTests.loadedNeverLooksSelected
+  Test: SidebarIconsTests.onlyTheFavoriteYoureOnHasTheCard
 - A pinned tab that wandered off its address → its menu leads with Back to Pinned Page, Set Current Page as Pinned and Separate from Pinned Tab.
   Test: SidebarRowMenuTests.aPinnedPageThatWanderedOffLeadsWithGoingBackOrKeepingIt
 - Separate from Pinned Tab, or Separate from Favorite → the page it wandered to becomes a tab of its own and the pinned page or favorite stays, unloaded; one ⌘Z puts the page back in it, and in its split.
@@ -289,7 +293,15 @@
 - A row dropped between tiles → it's a tile there; a tile dropped among the rows, in no folder → it's a row there; each one ⌘Z.
   Test: AppearanceSwitchesTests.aRowDroppedBetweenTilesBecomesATileInOneUndo
   Test: AppearanceSwitchesTests.aTileDroppedAmongTheRowsBecomesARowInOneUndo
-- A page taken out of a folder, a favorite or a tab dropped among the rows → as the setting says, unless it was set to a tile, when it's a row.
-  Test: AppearanceSwitchesTests.aPageOutOfAFolderFollowsTheSettingUnlessYouMadeItATile
+- A tab, a favorite or a page taken out of a folder dropped among the rows, in no folder → a row there, the setting on or off; pinned from a menu, by the star or with ⌘D it's as the setting says.
+  Test: AppearanceSwitchesTests.whatIsDroppedAmongTheRowsIsARowWhateverTheSetting
+- A page dropped on a tile's or a row's middle, either side of it → the two are a tile or a row as that one was.
+  Test: AppearanceSwitchesTests.aPageDroppedOnAMiddleKeepsTheTileOrRow
+- While dragging, the pointer held still → its mark and everything under it stay as they are. Moved steadily down or up the sidebar, it meets the favorites, the tiles, the pinned rows and the tabs in that order, none of them twice, with one mark at a time; open, folded, widened or out from the edge, on either side, the address in it or above the page.
+  Test: DragTargetTests.theTargetNeverGoesBackAndForth
+- With no favorite yet, carry a page just above the top tile, or under the address with no tiles → the first favorite's place opens there and what's below moves down; it goes once the pointer leaves it.
+  Test: DragTargetTests.theFirstFavoritesPlaceOpensAboveTheTiles
+- Let go anywhere in the sidebar → it's kept where the mark was: a favorite, a tile, a pinned row or a tab.
+  Test: DragTargetTests.itLandsWhereTheMarkIs
 - A pinned split → a tile or a row as one, whichever page's menu set it.
   Test: AppearanceSwitchesTests.aPinnedSplitIsATileOrARowAsOne

@@ -3,8 +3,8 @@ import AppKit
 extension NSView {
     /// The window frame's colors behind this view; none on a see-through frame.
     var frameGrounds: [NSColor] { Brand.Theme.for(self).inkGrounds }
-    /// The frame's colors under this view, white, grays and black included (`Theme.frameGrounds`).
-    var plainFrameGrounds: [NSColor] { Brand.Theme.for(self).frameGrounds }
+    /// What a wash on the frame under this view can lie on, see-through included (`Theme.washGrounds`).
+    var washGrounds: [NSColor] { Brand.Theme.for(self).washGrounds }
 
     /// Resolves a dynamic color for this view's appearance.
     func cgColor(_ color: NSColor) -> CGColor {
@@ -187,6 +187,7 @@ class InteractiveView: NSView, NSViewToolTipOwner {
     var isHovered = false {
         didSet {
             guard oldValue != isHovered else { return }
+            if isHovered { Self.hovered.add(self) } else { Self.hovered.remove(self) }
             stateDidChange(animated: false)
             hoverChanged?(isHovered)
         }
@@ -309,13 +310,28 @@ class InteractiveView: NSView, NSViewToolTipOwner {
         addTrackingArea(area)
         trackingArea = area
         // Keep hover honest after scrolling or relayout.
-        if let window, window.isVisible {
-            let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
-            // With the button held, something is being dragged: rows sliding under it aren't hovered.
-            let inside = bounds.contains(point) && !isHiddenOrHasHiddenAncestor && NSEvent.pressedMouseButtons == 0 && !isInert
-                && !HoverHold.holds(self) && !isCoveredByPanel(at: window.mouseLocationOutsideOfEventStream)
-            if inside != isHovered { isHovered = inside }
-        }
+        refreshHover()
+    }
+
+    /// Tests stand in for the pointer, in window terms.
+    static var debugPointerInWindow: (() -> NSPoint?)?
+
+    /// The pointer now, in `window`'s terms.
+    static func pointer(in window: NSWindow) -> NSPoint { debugPointerInWindow?() ?? window.mouseLocationOutsideOfEventStream }
+
+    /// Every control hovered now, in any window.
+    private(set) static var hovered = NSHashTable<InteractiveView>.weakObjects()
+
+    /// Hover as the pointer stands now (`at`, window terms; the pointer itself when nil), not as the last tracking
+    /// event left it: after a relayout, a slide or a panel (#1028).
+    func refreshHover(at windowPoint: NSPoint? = nil) {
+        guard let window, window.isVisible else { return }
+        let at = windowPoint ?? Self.pointer(in: window)
+        let point = convert(at, from: nil)
+        // With the button held, something is being dragged: rows sliding under it aren't hovered.
+        let inside = bounds.contains(point) && !isHiddenOrHasHiddenAncestor && NSEvent.pressedMouseButtons == 0 && !isInert
+            && !HoverHold.holds(self) && !isCoveredByPanel(at: at)
+        if inside != isHovered { isHovered = inside }
     }
 
     /// Whether a floating panel this control isn't part of is what's under the pointer: tracking areas fire through
@@ -952,6 +968,8 @@ final class IconButton: InteractiveView {
     var tint: NSColor = Tokens.Color.icon { didSet { stateDidChange(animated: false) } }
     var radius: CGFloat = Tokens.Radius.control { didSet { layer?.cornerRadius = radius } }
     var showsFillAtRest = false { didSet { stateDidChange(animated: false) } }
+    /// Out of sight in its place, for the keyboard and VoiceOver to reach still (the address's star on hover).
+    var hidesGlyph = false { didSet { if hidesGlyph != oldValue { imageView.isHidden = hidesGlyph } } }
     /// The symbol's size; a button that lives on through a change of the sidebar's size takes the new one.
     var symbolSize: CGFloat {
         didSet {
@@ -2231,12 +2249,15 @@ final class MenuPanel: FloatingPanelView {
         var badge: (text: String, attention: Bool)?
         /// Its title in the secondary color: a stand-in, like the address of a bookmark without a name.
         var isQuiet = false
+        /// The one you're in, of a list of places (the spaces): its icon and title in the accent, with no check.
+        var isCurrent = false
         var action: () -> Void
 
         init(title: String, image: NSImage? = nil, symbol: String? = nil, isChecked: Bool = false, isDestructive: Bool = false,
              isEnabled: Bool = true, shortcut: String = "", submenu: [Entry]? = nil, badge: (text: String, attention: Bool)? = nil,
-             isQuiet: Bool = false, action: @escaping () -> Void) {
+             isQuiet: Bool = false, isCurrent: Bool = false, action: @escaping () -> Void) {
             self.title = title; self.image = image; self.symbol = symbol; self.isChecked = isChecked
+            self.isCurrent = isCurrent
             self.isDestructive = isDestructive; self.isEnabled = isEnabled; self.shortcut = shortcut; self.submenu = submenu
             self.badge = badge
             self.isQuiet = isQuiet
@@ -3234,7 +3255,7 @@ final class MenuPanel: FloatingPanelView {
             setAccessibilityRole(item.submenu == nil ? .menuItem : .menuButton)
             setAccessibilityLabel(item.title)
             if !item.shortcut.isEmpty { setAccessibilityHelp(item.shortcut) }
-            setAccessibilityValue(item.isChecked ? String(localized: "selected", comment: "What VoiceOver says after a checked item in one of Zigzag's menus.") : nil)
+            setAccessibilityValue(item.isChecked || item.isCurrent ? String(localized: "selected", comment: "What VoiceOver says after a checked item in one of Zigzag's menus.") : nil)
             stateDidChange(animated: false)
         }
 
@@ -3247,7 +3268,7 @@ final class MenuPanel: FloatingPanelView {
             check.isHidden = !new.isChecked && new.submenu == nil
             isEnabled = new.isEnabled
             setAccessibilityLabel(new.title)
-            setAccessibilityValue(new.isChecked ? String(localized: "selected", comment: "What VoiceOver says after a checked item in one of Zigzag's menus.") : nil)
+            setAccessibilityValue(new.isChecked || new.isCurrent ? String(localized: "selected", comment: "What VoiceOver says after a checked item in one of Zigzag's menus.") : nil)
             stateDidChange(animated: false)
         }
 
@@ -3287,6 +3308,9 @@ final class MenuPanel: FloatingPanelView {
             // The highlight is the menu's one gliding pill (`MenuPanel.pill`); the chosen item has its check, in the
             // window's accent.
             check.contentTintColor = item.submenu == nil ? Brand.Theme.for(self).accent : Tokens.Color.textTertiary
+            let accent = item.isCurrent ? Brand.Theme.for(self).accent : nil
+            label.textColor = accent ?? (item.isDestructive ? Tokens.Color.destructive : item.isQuiet ? Tokens.Color.textSecondary : Tokens.Color.textPrimary)
+            if icon.image?.isTemplate == true, item.image != nil { icon.contentTintColor = accent ?? Tokens.Color.icon }
             sequence(first: superview, next: { $0?.superview }).lazy.compactMap { $0 as? MenuPanel }.first?.showPressed(isPressed)
             alphaValue = isEnabled ? 1 : Tokens.Opacity.disabled
             setAccessibilitySelected(isHighlighted)
