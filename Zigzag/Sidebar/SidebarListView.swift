@@ -1672,6 +1672,10 @@ final class SidebarListView: NSView {
             // Away from its page, the button says "Back to Pinned Page", and does that. Otherwise the × unloads the page,
             // in a split the part's alone, as a middle-click there does.
             row.onClose = { [weak self, weak row] in
+                if let manager = self?.manager, manager.bookmarkTab(for: id) == nil, Library.shared.isLivePage(id) {
+                    LiveFolders.shared.dismiss(bookmark: id)
+                    return
+                }
                 if let manager = self?.manager, manager.isAway(id) { manager.resetBookmarkTab(id); return }
                 guard let row, row.closesPart else { unload(); return }
                 if let page = row.closingPage { self?.delegate?.listClose(page) }
@@ -1763,6 +1767,7 @@ final class SidebarListView: NSView {
             // Moved on from its pinned page: the row shows where it is now, and its button goes back.
             let away = manager.isAway(id)
             row.isAway = away
+            row.removesWhenUnloaded = tab == nil && Library.shared.isLivePage(id)
             row.fixedTitle = away ? nil : bookmark.title
             row.pinName = away ? bookmark.title : nil
             row.configure(tab: tab)

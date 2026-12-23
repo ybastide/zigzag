@@ -333,6 +333,8 @@ final class LiveFolders {
     struct State: Codable, Equatable {
         var unread: Set<String> = []
         var seen: [String] = []
+        /// Entries taken out by hand: a fetch doesn't bring them back. Optional, for files saved before it.
+        var dismissed: [String]?
         var validators = LiveRefresh.Validators()
         /// The last fetch that worked, for the menu's Updated line.
         var checked: Date?
@@ -437,6 +439,18 @@ final class LiveFolders {
     /// A fetch of the folder is under way.
     func isRefreshing(_ folderID: UUID) -> Bool { running.contains(folderID) }
 
+    /// Takes a page out of its live folder, for good: the next fetch leaves it out too.
+    func dismiss(bookmark id: UUID) {
+        guard let (folderID, item) = library.liveItem(forBookmark: id), let live = library.folder(folderID)?.live else { return }
+        var state = self.state(folderID)
+        state.dismissed = Array(((state.dismissed ?? []) + [item.key]).suffix(4000))
+        state.unread.remove(item.key)
+        states[folderID] = state
+        library.setLiveItems(live.items.filter { $0.key != item.key }, ofFolder: folderID)
+        save()
+        changed.send()
+    }
+
     /// A new source (the folder was edited): start over.
     func reset(_ folderID: UUID) {
         states[folderID] = State()
@@ -469,7 +483,8 @@ final class LiveFolders {
             state.checked = now
             state.next = LiveSchedule.next(after: now, failures: 0, lowPower: isLowPower())
         case .entries(let entries, let title, let feed, let validators):
-            let kept = Array(entries.prefix(live.limit))
+            let gone = Set(state.dismissed ?? [])
+            let kept = Array(entries.filter { !gone.contains($0.key) }.prefix(live.limit))
             library.setLiveItems(kept.map { LiveItem(key: $0.key, url: $0.url, title: $0.title, bookmarkID: UUID()) }, ofFolder: folderID,
                                  feedTitle: title, foundFeed: feed)
             (state.unread, state.seen) = LiveSchedule.unread(state.unread, seen: state.seen, keys: kept.map(\.key))
