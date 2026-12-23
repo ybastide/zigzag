@@ -1308,30 +1308,50 @@ struct ExtensionNumberTests {
 }
 
 extension ExtensionBridgeTests {
-    /// Background WebSockets need local or granted hosts, never ones only asked for; wss://host counts as https://host.
-    @Test func backgroundSocketsNeedHostAccess() async throws {
+    private static func socketContext() async throws -> WKWebExtensionContext {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
-        try Data(#"{"manifest_version":3,"name":"Synthetic","version":"1.0","host_permissions":["https://named.example/*"],"optional_host_permissions":["https://push.example/*"]}"#.utf8)
+        try Data(#"{"manifest_version":3,"name":"Synthetic","version":"1.0","host_permissions":["https://named.example/*","http://localhost/*"],"optional_host_permissions":["https://push.example/*"]}"#.utf8)
             .write(to: folder.appendingPathComponent("manifest.json"))
-        let context = WKWebExtensionContext(for: try await WKWebExtension(resourceBaseURL: folder))
-        #expect(!WebSocketBridge.allows(URL(string: "wss://named.example/socket")!, context: context))
-        context.setPermissionStatus(.grantedExplicitly, for: try WKWebExtension.MatchPattern(string: "https://named.example/*"))
-        #expect(WebSocketBridge.allows(URL(string: "wss://named.example/socket")!, context: context))
-        #expect(!WebSocketBridge.allows(URL(string: "wss://push.example/socket")!, context: context))
-        context.setPermissionStatus(.grantedExplicitly, for: try WKWebExtension.MatchPattern(string: "https://push.example/*"))
-        #expect(WebSocketBridge.allows(URL(string: "wss://push.example/socket")!, context: context))
-        // This Mac stays allowed with nothing asked, as it was before there was a local-receivers door: an extension
-        // that already opened ws://localhost keeps working, and only its HTTP path goes through the new switch.
-        for text in ["ws://localhost:8080/", "ws://127.0.0.1:1234/x", "ws://127.5.6.7/", "ws://[::1]:9000/", "wss://LOCALHOST./"] {
-            #expect(WebSocketBridge.allows(URL(string: text)!, context: context))
+        return WKWebExtensionContext(for: try await WKWebExtension(resourceBaseURL: folder))
+    }
+
+    /// Background WebSockets need granted hosts, never ones only asked for, whatever the switches for this Mac say;
+    /// wss://host counts as https://host.
+    @Test(arguments: [false, true]) func backgroundSocketsNeedHostAccess(localReceivers: Bool) async throws {
+        let context = try await Self.socketContext()
+        func allows(_ text: String) -> Bool {
+            WebSocketBridge.allows(URL(string: text)!, context: context, localReceivers: localReceivers)
         }
+        #expect(!allows("wss://named.example/socket"))
+        context.setPermissionStatus(.grantedExplicitly, for: try WKWebExtension.MatchPattern(string: "https://named.example/*"))
+        #expect(allows("wss://named.example/socket"))
+        #expect(!allows("wss://push.example/socket"))
+        context.setPermissionStatus(.grantedExplicitly, for: try WKWebExtension.MatchPattern(string: "https://push.example/*"))
+        #expect(allows("wss://push.example/socket"))
         for text in ["ws://push.example/socket", "wss://other.example/socket", "wss://push.example.evil.test/",
                      "wss://name:synthetic@push.example/", "https://push.example/socket", "ws://128.0.0.1/",
                      "ws://localhost.evil.test/", "ws://127.0.0.1.evil.test/", "ws://user:pw@localhost/", "http://localhost/"] {
-            #expect(!WebSocketBridge.allows(URL(string: text)!, context: context), "\(text) is refused")
+            #expect(!allows(text), "\(text) is refused")
         }
+    }
+
+    /// A background's socket to this Mac needs its Apps on This Mac switches, or host access, as its fetches do.
+    @Test func backgroundSocketsToThisMacNeedTheSwitches() async throws {
+        let context = try await Self.socketContext()
+        func allows(_ text: String, localReceivers: Bool) -> Bool {
+            WebSocketBridge.allows(URL(string: text)!, context: context, localReceivers: localReceivers)
+        }
+        for text in ["ws://localhost:8080/", "ws://127.0.0.1:1234/x", "ws://127.5.6.7/", "ws://[::1]:9000/", "wss://LOCALHOST./"] {
+            #expect(!allows(text, localReceivers: false), "\(text) with the switches off")
+            #expect(allows(text, localReceivers: true), "\(text) with the switches on")
+        }
+        context.setPermissionStatus(.grantedExplicitly, for: try WKWebExtension.MatchPattern(string: "http://localhost/*"))
+        #expect(allows("ws://localhost:8080/", localReceivers: false))
+        #expect(!allows("ws://127.0.0.1:1234/x", localReceivers: false))
+        #expect(!allows("ws://localhost:6667/", localReceivers: false))
+        #expect(!allows("ws://localhost:6667/", localReceivers: true))
     }
 
     /// A port's socket opens once: a second open, or one after it closed, starts nothing.

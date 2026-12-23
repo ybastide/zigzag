@@ -822,6 +822,14 @@ final class ExtensionHost: NSObject {
         return true
     }
 
+    /// Whether a background's socket may open to `url` now, by the same switches and host access as its fetches.
+    func maySocketReach(_ url: URL, context: WKWebExtensionContext) -> Bool {
+        let door = LocalReceivers.allowsExtension(context.uniqueIdentifier, installs: installs)
+        if WebSocketBridge.allows(url, context: context, localReceivers: door) { return true }
+        if let web = WebSocketBridge.webAddress(of: url), Loopback.isLoopback(web) { noteRefused(web, of: context) }
+        return false
+    }
+
     /// A record kept to what the version declares, required or optional: Chrome bounds what an extension holds the
     /// same way after an update. A site stays while a declared pattern covers it. Nil when nothing goes.
     static func boundedGrants(_ state: ExtensionInstalls.State, declared: Set<String>,
@@ -2171,8 +2179,9 @@ extension ExtensionHost: WKWebExtensionControllerDelegate {
             let key = ObjectIdentifier(port)
             socketBridges[key] = WebSocketBridge(port: port, extensionID: extensionContext.uniqueIdentifier,
                                                  proxies: store.proxyConfigurations,
-                                                 mayConnect: { [weak extensionContext] url in
-                                                     extensionContext.map { WebSocketBridge.allows(url, context: $0) } ?? false
+                                                 mayConnect: { [weak self, weak extensionContext] url in
+                                                     guard let self, let extensionContext else { return false }
+                                                     return self.maySocketReach(url, context: extensionContext)
                                                  }) { [weak self] in
                 self?.socketBridges[key] = nil
             }

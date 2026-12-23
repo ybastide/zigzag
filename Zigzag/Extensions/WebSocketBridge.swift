@@ -86,16 +86,24 @@ import WebKit
     nonisolated static func mayOpen(hasConnection: Bool, finished: Bool) -> Bool { !hasConnection && !finished }
 
     /// Allowed socket targets for a background. Chrome needs no host access here; Zigzag limits it to what the extension
-    /// could reach anyway: this Mac (a companion app's server), or the hosts its site access grants now. `wss://host`
-    /// matches as `https://host`.
-    static func allows(_ url: URL, context: WKWebExtensionContext) -> Bool {
+    /// could reach anyway: the hosts its site access grants now, or this Mac (a companion app's server) with its Apps on
+    /// This Mac switches on (`localReceivers`).
+    static func allows(_ url: URL, context: WKWebExtensionContext, localReceivers: Bool) -> Bool {
+        guard let web = webAddress(of: url) else { return false }
+        if Loopback.isLoopback(web) {
+            guard LocalReceivers.blockedPort(of: web) == nil else { return false }
+            if localReceivers { return true }
+        }
+        return context.hasAccess(to: web)
+    }
+
+    /// The address a socket's host access is checked as: `wss://host` as `https://host`. Nil when it isn't a socket's.
+    static func webAddress(of url: URL) -> URL? {
         guard let scheme = url.scheme?.lowercased(), ["ws", "wss"].contains(scheme),
               let host = url.host(percentEncoded: false), !host.isEmpty, url.user == nil, url.password == nil,
-              var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return false }
-        if isLoopback(host) { return true }
+              var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
         parts.scheme = scheme == "wss" ? "https" : "http"
-        guard let web = parts.url else { return false }
-        return context.hasAccess(to: web)
+        return parts.url
     }
 
     /// localhost, 127.0.0.0/8 or ::1: this Mac.
@@ -141,6 +149,12 @@ import WebKit
     nonisolated func urlSession(_ session: URLSession, webSocketTask: URLSessionWebSocketTask,
                                 didCloseWith closeCode: URLSessionWebSocketTask.CloseCode, reason: Data?) {
         MainActor.assumeIsolated { finish(code: closeCode, reason: reason, tellExtension: true) }
+    }
+
+    /// Refused, as in Chrome: a redirect could move the socket to an address `mayConnect` never saw.
+    nonisolated func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                                newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
     }
 
     nonisolated func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
