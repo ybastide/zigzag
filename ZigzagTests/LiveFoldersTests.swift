@@ -287,6 +287,33 @@ struct LiveFoldersTests {
         #expect(live.state(folder.id).next == clock.addingTimeInterval(LiveSchedule.firstRetry))
     }
 
+    /// Taken out by hand, a page is gone, and a later fetch that still has it doesn't bring it back.
+    @Test func aDismissedPageStaysOut() throws {
+        let before = Library.shared.snapshot
+        defer { Library.shared.restore(before) }
+        let space = Library.shared.addSpace(name: "Live").id
+        let folder = try #require(Library.shared.addLiveFolder(named: "Feed", source: .feed(URL(string: "https://example.com/f")!), limit: 10, namedByFeed: false, in: space))
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("LiveFolders-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let live = LiveFolders(file: file, library: .shared, fetcher: Self.fetcher())
+        func fetched(_ keys: [String]) {
+            live.apply(.entries(keys.map { LiveFeed.Entry(key: $0, url: URL(string: "https://example.com/\($0)")!, title: $0) },
+                                title: nil, feed: nil, validators: .init()), to: folder.id)
+        }
+        func keys() -> [String] { Library.shared.folder(folder.id)?.live?.items.map(\.key) ?? [] }
+        fetched(["a", "b", "c"])
+        let b = try #require(Library.shared.folder(folder.id)?.live?.items.first { $0.key == "b" })
+        live.dismiss(bookmark: b.bookmarkID)
+        #expect(keys() == ["a", "c"])
+        #expect(Library.shared.bookmark(b.bookmarkID) == nil)
+        #expect(!live.state(folder.id).unread.contains("b"))
+        fetched(["d", "a", "b", "c"])
+        #expect(keys() == ["d", "a", "c"])
+        live.reset(folder.id)
+        fetched(["a", "b"])
+        #expect(keys() == ["a", "b"])
+    }
+
     // MARK: The folder's pages
 
     private func items(_ keys: [String]) -> [LiveItem] {

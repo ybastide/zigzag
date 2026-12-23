@@ -473,6 +473,9 @@ final class TabRowView: SidebarRowView, NSTextFieldDelegate {
         return label
     }()
 
+    /// A live folder's page: not loaded, its button takes it out of the folder, as a second click does in Arc.
+    var removesWhenUnloaded = false { didSet { if oldValue != removesWhenUnloaded { refreshAccessories() } } }
+
     /// A pinned tab showing a different page from its pinned one: the close button takes it back instead.
     var isAway = false {
         didSet {
@@ -1293,11 +1296,13 @@ final class TabRowView: SidebarRowView, NSTextFieldDelegate {
         // In a split, each part's × is that page's own: none on a pinned part that isn't loaded.
         let unloaded = closesInPart ? !partCloses(closingPage) : isBookmark && isUnloaded
         // Icons alone, no ×; stacked with titles (the column widened), each page's own on its line.
-        let showClose = (pointing || resting) && !isLifted && !unloaded && renameField == nil && number == nil && (!iconOnly || stacksTitles)
+        let removes = removesWhenUnloaded && !closesInPart && isBookmark && isUnloaded
+        let showClose = (pointing || resting) && !isLifted && (!unloaded || removes) && renameField == nil && number == nil && (!iconOnly || stacksTitles)
         if closesPart, closeButton.isHidden == showClose { needsLayout = true }
         closeButton.isHidden = !showClose
         let closesPinned = closesInPart ? closingPage?.bookmarkID != nil : isBookmark
-        closeButton.toolTip = isAway ? String(localized: "Back to Pinned Page", comment: "Tooltip of a button on a tab's row in the sidebar. The pinned tab wandered off; this goes back to its page.")
+        closeButton.toolTip = removes ? String(localized: "Remove from Live Folder", comment: "Tooltip of a button on a row of a live folder in the sidebar, when its page isn't loaded. Takes the page out of the folder for good.")
+            : isAway ? String(localized: "Back to Pinned Page", comment: "Tooltip of a button on a tab's row in the sidebar. The pinned tab wandered off; this goes back to its page.")
             : closesPinned ? String(localized: "Unload Page", comment: "Tooltip of a button on a tab's row in the sidebar. Unloads a pinned tab's page; the pin stays.")
             : String(localized: "Close Tab", comment: "Tooltip of a button on a tab's row in the sidebar.")
         audioButton.isHidden = !showsAudio || renameField != nil

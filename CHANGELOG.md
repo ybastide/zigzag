@@ -6,6 +6,7 @@ Every release of Zigzag, newest first. The app shows the notes for the version y
 ## [Unreleased]
 
 ### New
+- A page of a live folder that isn't loaded now has a button to take it out of the folder: click a page's × once to unload it, and again to remove it. A page you removed stays out when the folder next updates.
 - Settings › Appearance has Only on its window’s Space under Sidebar from the screen edge, off until you turn it on: the sidebar then comes out only on the macOS Space and display its browser window is on. With several Zigzag windows, the edge now brings out the most recent window on the Space and display you're on, when there is one. Thanks to [datarip](https://github.com/datarip). ([#1026](https://github.com/ZigaoWang/zigzag/issues/1026))
 
 ### Fixed
