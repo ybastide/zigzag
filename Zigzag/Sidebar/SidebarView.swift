@@ -15,13 +15,15 @@ protocol SidebarDelegate: SidebarListDelegate {
     func sidebarSpaceMenu(for id: UUID) -> NSMenu?
 }
 
-/// The address at the top of the sidebar. Shows only the domain; clicking opens the command bar.
+/// The address at the top of the sidebar. Shows the site, or the full address (`AddressOptions`); clicking opens the
+/// command bar.
 final class AddressView: InteractiveView {
     /// In the bar above the page, on the page's own color: a page's neutral field rather than the frame's wash.
     var isOnPage = false { didSet { if isOnPage != oldValue { stateDidChange(animated: false); needsLayout = true } } }
     private let label = Label("", font: Tokens.Font.sidebarRow(), color: Tokens.Color.textSecondary)
     private var sizeObserver: NSObjectProtocol?
-    isolated deinit { sizeObserver.map(NotificationCenter.default.removeObserver) }
+    private var optionsObserver: NSObjectProtocol?
+    isolated deinit { [sizeObserver, optionsObserver].compactMap { $0 }.forEach(NotificationCenter.default.removeObserver) }
     private let lock = NSImageView()
     /// Shows while the page uses the camera or microphone; click for options.
     /// Buttons inside the field: the same size, the same gap all round, corners that follow the field's.
@@ -113,6 +115,15 @@ final class AddressView: InteractiveView {
             ? String(localized: "Pinned", comment: "Tooltip of the address bar's star button for a page that's pinned: it says the page is pinned.")
             : String(localized: "Pin Page", comment: "Tooltip of the address bar's star button: pins the page you're on, and with ⇧ held, asks where.")
         reflow(animated: true)
+    }
+
+    /// Whether the star is in sight: always, or with Star in the address on On hover, for a pinned page and while the
+    /// pointer is on the address or the keyboard's focus on the star.
+    var showsStar: Bool { !AddressOptions.starOnHover || isSaved || isHovered || saveButton.hasKeyboardFocus }
+
+    private func refreshStar() {
+        guard !starInPill, saveButton.hidesGlyph == showsStar else { return }
+        reflow(animated: false)
     }
 
     /// The dot on Site Controls while an extension can't work until you do something.
@@ -502,6 +513,13 @@ final class AddressView: InteractiveView {
                 self.needsLayout = true
             }
         }
+        optionsObserver = NotificationCenter.default.addObserver(forName: AddressOptions.changed, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.show(url: self.page.url, notSecure: self.page.notSecure)
+                self.reflow(animated: false)
+            }
+        }
         // Keyboard focus: the accent ring, as a field's.
         lock.imageScaling = .scaleNone
         lock.contentTintColor = Tokens.Color.textTertiary
@@ -521,6 +539,10 @@ final class AddressView: InteractiveView {
         // Two points smaller: the star's ink then matches Site Controls' beside it.
         saveButton.symbolSize = Tokens.Sidebar.addressGlyph - 2
         saveButton.isHidden = true
+        saveButton.keyboardFocusChanged = { [weak self] _ in
+            self?.refreshStar()
+            (self?.saveButton.superview as? PaneAddressView)?.refreshPin()
+        }
         addSubview(saveButton)
         overflowButton.isHidden = true
         overflowButton.onClick = { [weak self] _ in self?.showOverflowMenu() }
@@ -642,18 +664,21 @@ final class AddressView: InteractiveView {
         return CGFloat(count) * Self.pinStep - 2
     }
 
-    /// What `show` last put up: the site's name and whether it's marked not secure.
-    private var shown: (name: String, insecure: Bool)?
+    /// What `show` last put up: the site's name, whether it's marked not secure, and the full address if that's shown.
+    private var shown: (name: String, insecure: Bool, full: FullAddress.Parts?)?
+    private var page: (url: URL?, notSecure: Bool) = (nil, false)
 
     func show(url: URL?, notSecure: Bool) {
         // The same site as it was: a page moving its address as you scroll it (a forum's post number) redraws nothing.
-        let now = (name: Self.name(of: url), insecure: notSecure && url != nil)
-        if let shown, shown == now { return }
+        page = (url, notSecure)
+        let now = (name: Self.name(of: url), insecure: notSecure && url != nil, full: AddressOptions.fullAddress(of: url))
+        let same = shown.map { $0 == now } ?? false
+        // The host crisp, in the text's own color; the prompt quiet, in the space's quiet ink. A full address has both.
+        if same, now.full != nil { showFullAddress() } else { label.textColor = now.name.isEmpty ? Brand.Theme.for(self).quietInk : Tokens.Color.textPrimary }
+        if same { return }
         shown = now
         label.stringValue = now.name
         label.lineBreakMode = Self.lineBreak(forName: label.stringValue)
-        // The host crisp, in the text's own color; the prompt quiet.
-        label.textColor = label.stringValue.isEmpty ? Tokens.Color.textTertiary : Tokens.Color.textPrimary
         if label.stringValue.isEmpty { label.stringValue = String(localized: "Search or enter address", comment: "Placeholder of the address in the sidebar, on a new tab.") }
         // Only a page that isn't secure marks itself, with the not-secure symbol before the host: plain http, or a
         // certificate let through on the warning page, for as long as it's in use.
@@ -661,9 +686,15 @@ final class AddressView: InteractiveView {
         lock.image = insecure ? Tokens.Symbol.image(SitePanel.notSecureSymbol, size: Tokens.Symbol.inline) : nil
         lock.isHidden = !insecure || buttonsOnly
         lock.toolTip = insecure ? SitePanel.notSecure : nil
-        let spoken = label.stringValue
+        let spoken = now.full?.whole ?? label.stringValue
         setAccessibilityLabel(insecure ? String(localized: "\(spoken), \(SitePanel.notSecure)", comment: "Accessibility label of the address in the sidebar on a plain http page: the site, then that it's not secure.") : spoken)
         reflow(animated: true)
+    }
+
+    /// The full address in the label's room, its end cut to fit; no-op with only the site shown.
+    private func showFullAddress() {
+        guard let full = shown?.full else { return }
+        FullAddress.show(full, in: label, room: label.frame.width - Label.inset * 2, quiet: Brand.Theme.for(self).quietInk)
     }
 
     override func layout() {
@@ -689,8 +720,10 @@ final class AddressView: InteractiveView {
         // While a pin is carried the places are held still; the drop catches up.
         guard bounds.width > 0, pinDrag == nil else { return }
         // A new page's host is placed at once; it glides only on the page it was on.
-        let textChanged = label.stringValue != reflowedText
-        reflowedText = label.stringValue
+        let resting = shown?.full?.whole ?? label.stringValue
+        let textChanged = resting != reflowedText
+        reflowedText = resting
+        defer { showFullAddress() }
         let animated = requested && placesAtOnce == 0 && window != nil && !Tokens.Motion.isFromKey
         let side = AddressView.buttonSide, inset = (bounds.height - side) / 2
         // Unframed, the buttons reach the ends, like the bar's other buttons.
@@ -709,7 +742,7 @@ final class AddressView: InteractiveView {
         // Without the site, buttons get the whole width, including a gap after the last.
         let room = buttonsOnly ? bounds.width + 2 : bounds.width - x - end - Tokens.Space.x1
         // Pins make room for the site.
-        let text = (label.stringValue as NSString).size(withAttributes: [.font: label.font ?? Tokens.Font.sidebarRow()]).width
+        let text = ((shown?.full?.host ?? label.stringValue) as NSString).size(withAttributes: [.font: label.font ?? Tokens.Font.sidebarRow()]).width
         // With pins past the three, the overflow button takes a button's room, and pins with no room join it there.
         let overflow = overflowPins.isEmpty ? [] : [overflowButton]
         let fit = Self.pinsThatFit(count: pinEntries.count, otherButtons: others.count + overflow.count + endButtons.count, room: room, text: buttonsOnly ? nil : text)
@@ -724,7 +757,10 @@ final class AddressView: InteractiveView {
         let pinFramesBefore = showing.map(\.button.frame)
         if showingChanged { updatePinControls(Array(showing)) }
 
-        let trailing = others + showing.map(\.button) + overflow + endButtons
+        // A star that comes and goes is the first of them, so nothing else moves and no gap is left while it's away.
+        let starWaits = AddressOptions.starOnHover && !starInPill && !saveButton.isHidden
+        if !starInPill { saveButton.hidesGlyph = !showsStar }
+        let trailing = (starWaits ? [saveButton] : []) + others + showing.map(\.button) + overflow + endButtons.filter { !starWaits || $0 !== saveButton }
         var right = bounds.width - end
         for (index, button) in trailing.enumerated().reversed() {
             let square = bounds.height - end * 2
@@ -737,7 +773,8 @@ final class AddressView: InteractiveView {
             let half: CGFloat = buttonsOnly ? 1 : Self.fieldGap / 2
             button.pressOutset = NSEdgeInsets(top: end, left: half, bottom: end, right: index == trailing.count - 1 ? end : half)
             place(button, at: frame, animated: animated)
-            right = frame.minX - half * 2
+            // Away, the star leaves its room to the site.
+            if button !== saveButton || showsStar { right = frame.minX - half * 2 }
         }
         if showingChanged || pinFramesBefore != showing.map(\.button.frame) { onPinsMoved?() }
 
@@ -813,15 +850,19 @@ final class AddressView: InteractiveView {
     /// rather than opening the command bar.
     override func hitTest(_ point: NSPoint) -> NSView? {
         let local = convert(point, from: superview)
-        for button in [translateButton, readerButton, cameraButton, microphoneButton, saveButton, overflowButton, siteControlsButton] + pinEntries.map(\.button) where !button.isHidden {
+        for button in [translateButton, readerButton, cameraButton, microphoneButton, saveButton, overflowButton, siteControlsButton] + pinEntries.map(\.button)
+            where !button.isHidden && !(button === saveButton && !showsStar) {
             if button.pressArea.contains(button.convert(local, from: self)) { return button }
         }
         // Buttons alone: the gaps belong to the bar and drag the window.
-        return buttonsOnly ? nil : super.hitTest(point)
+        guard !buttonsOnly else { return nil }
+        let hit = super.hitTest(point)
+        return hit === saveButton ? self : hit
     }
 
 
     override func stateDidChange(animated: Bool) {
+        refreshStar()
         // The space's tinted field, lighter on hover and press. In the top bar, a neutral field that also shows on white.
         // None for buttons alone.
         let fill = buttonsOnly ? NSColor.clear : isOnPage ? (isPressed ? Tokens.Color.pressedFill : isHovered ? Tokens.Color.highlight : Tokens.Color.fieldFill)
@@ -905,6 +946,8 @@ final class SpaceDotView: InteractiveView {
     private var settlesFromSwipe = false
     /// The layers its ink sets mid-swipe: the dot, and the icon's.
     var inkLayers: [CALayer] { [dot] + (showsMark ? [iconView.layer].compactMap { $0 } : []) }
+    /// How strong a space you're not in shows: 3:1 or more on every space color, under the pointer a step more.
+    private var restingInk: CGFloat { isHovered ? 0.68 : 0.52 }
     /// Looked up once: a swipe sets the dots' state every frame.
     private static let currentSpace = String(localized: "current space", comment: "Spoken by VoiceOver after a space's button at the bottom of the sidebar: it's the space you're in.")
     /// While ⌃ is held: the number that goes to this space with ⌃. The sidebar shows it just above the icon
@@ -958,8 +1001,8 @@ final class SpaceDotView: InteractiveView {
             // On the way, only the dot's color and the icon's tint move.
             if let ink = inkOverride, oldValue != nil {
                 let share = swipeShare ?? (isSelected ? 1 : 0)
-                let resting: CGFloat = isHovered ? 0.55 : 0.36
-                let fill = ink.withAlphaComponent((isPressed ? 0.6 : 1) * (resting * 0.8 + (0.86 - resting * 0.8) * share))
+                let resting = restingInk
+                let fill = ink.withAlphaComponent((isPressed ? 0.6 : 1) * (resting + (0.86 - resting) * share))
                 Tokens.Motion.withoutAnimation { dot.backgroundColor = cgColor(fill) }
                 if icon != nil { iconView.contentTintColor = ink.withAlphaComponent(resting + (0.86 - resting) * share) }
                 if showsInitial { iconView.contentTintColor = ink }
@@ -976,7 +1019,7 @@ final class SpaceDotView: InteractiveView {
         let side = Tokens.Sidebar.spaceKey
         let share = swipeShare ?? (isSelected ? 1 : 0)
         let ink = inkOverride ?? Tokens.Color.textPrimary
-        let resting: CGFloat = isHovered ? 0.55 : 0.36
+        let resting = restingInk
         let tint = ink.withAlphaComponent(resting + (0.86 - resting) * share)
         let changed = (wasSelected != nil && wasSelected != isSelected && swipeShare == nil) || settlesFromSwipe
         wasSelected = isSelected
@@ -999,7 +1042,7 @@ final class SpaceDotView: InteractiveView {
         let dotY = !marked ? bounds.midY - dotSide / 2
             : (isFlipped ? bounds.midY + iconSide / 2 + 3 : bounds.midY - iconSide / 2 - 3 - dotSide)
         let key = CGRect(x: bounds.midX - width / 2, y: dotY, width: width, height: dotSide)
-        let dotFill = ink.withAlphaComponent((isPressed ? 0.6 : 1) * (resting * 0.8 + (0.86 - resting * 0.8) * share))
+        let dotFill = ink.withAlphaComponent((isPressed ? 0.6 : 1) * (resting + (0.86 - resting) * share))
         let apply = {
             self.dot.frame = key
             self.dot.cornerRadius = dotSide / 2
@@ -1221,6 +1264,9 @@ final class SidebarView: NSView {
             if holdsAddress {
                 address.buttonsOnly = false
                 for view in addressViews { view === address ? addressClip.addSubview(view) : addSubview(view) }
+            } else {
+                // The bar shows them whatever the column at rest had put away.
+                addressButtons.forEach { $0.isHidden = false }
             }
             needsLayout = true
         }
@@ -1242,8 +1288,8 @@ final class SidebarView: NSView {
 
     // MARK: Folded to icons (#737)
 
-    /// Folded to a column of icons: the traffic lights, the toggle and back, forward and reload one above the other,
-    /// the favorites, pinned pages and tabs as square tiles, Downloads and the space you're in at the foot.
+    /// Folded to a column of icons: the traffic lights one above the other, the favorites, pinned pages and tabs as
+    /// square tiles, Downloads and the space you're in at the foot.
     var isFolded = false {
         didSet {
             guard isFolded != oldValue else { return }
@@ -1254,7 +1300,14 @@ final class SidebarView: NSView {
             dotStrip.isHidden = isFolded
             newSpaceButton.isHidden = isFolded
             foldedSpaceButton.isHidden = !isFolded || isPrivate
-            if isFolded { topSeparator.alphaValue = 0 } else { hideFoldedLabel(); sidebarButton.isHidden = !showsAddressRow; showControlRows(false) }
+            if isFolded {
+                topSeparator.alphaValue = 0
+            } else {
+                hideFoldedLabel()
+                showControlRows(false)
+                sidebarButton.isHidden = !showsAddressRow
+                if holdsAddress { addressButtons.forEach { $0.isHidden = false } }
+            }
             for pane in [main, panes.left, panes.right] { pane.scroll.verticalScrollElasticity = .allowed }
             updateCard.alphaValue = isFolded ? 0 : 1
             for card in nowPlayingCards { card.alphaValue = isFolded ? 0 : 1 }
@@ -1294,8 +1347,8 @@ final class SidebarView: NSView {
                 let frame = part.convert(part.bounds, to: self)
                 let near = isOnRight ? width - frame.maxX : frame.minX, far = isOnRight ? width - frame.minX : frame.maxX
                 if near >= column / 2 {
-                    // A field past the column shrinks with the edge as a fill does, what's in it fading.
-                    if far <= width - pad + 0.5, !part.subviews.isEmpty, (part.layer?.cornerRadius ?? 0) > 0 {
+                    // A field past the column shrinks with the edge as a fill does, what's in it fading; a button fades whole.
+                    if !(part is IconButton), far <= width - pad + 0.5, !part.subviews.isEmpty, (part.layer?.cornerRadius ?? 0) > 0 {
                         wide.append((part, frame))
                         walk(part)
                     } else {
@@ -1434,8 +1487,10 @@ final class SidebarView: NSView {
     let foldedSpaceButton = SpaceDotView(spaceID: UUID())
     /// Over the key while the lists slide between spaces: the other space's key, the two cross-fading with the lists.
     private let foldedSpaceGhost = SpaceDotView(spaceID: UUID())
-    /// The traffic lights' side, for the toggle's place under them (set by the window).
+    /// The traffic lights' side, and from the first one's top to the last one's foot stacked in the column (set by the
+    /// window, in full screen too).
     var trafficLightSide: CGFloat = 14 { didSet { if trafficLightSide != oldValue { needsLayout = true } } }
+    var trafficLightsStack: CGFloat = WindowChromeMetrics.fallbackTrafficLightsWidth { didSet { if trafficLightsStack != oldValue { needsLayout = true } } }
     /// Where the column's name labels go, and whether something bigger is showing there (a hover card, a menu).
     var foldedLabelHost: (() -> NSView?)?
     var foldedLabelBlocked: (() -> Bool)?
@@ -1491,6 +1546,7 @@ final class SidebarView: NSView {
         favorites.addSubview(pinnedLine)
         favorites.addSubview(pinnedTiles)
         favorites.below = pinnedTiles
+        for grid in [favorites, pinnedTiles] { grid.isInList = { [weak self] point in self?.list.isPointInPinnedSection(point) == true } }
         list.pinnedTile = { [weak self] id in self?.pinnedTiles.tile(for: id) }
         // Settings › Appearance › Sidebar size: the address and favorites take their new heights, the list moves.
         sizeObserver = NotificationCenter.default.addObserver(forName: Tokens.Sidebar.sizeChanged, object: nil, queue: .main) { [weak self] _ in
@@ -1595,7 +1651,7 @@ final class SidebarView: NSView {
 
     /// Below the address or the top row, which belong to the page and the title bar.
     private func isBelowTheTop(_ event: NSEvent) -> Bool {
-        convert(event.locationInWindow, from: nil).y >= (holdsAddress ? address.frame.maxY : contentTop)
+        convert(event.locationInWindow, from: nil).y >= (!holdsAddress ? contentTop : isFolded ? foldedHead().bottom : address.frame.maxY)
     }
 
     /// A plain press on empty sidebar space lets go of picked rows, as in a Finder list; ⌘ and ⇧ keep them.
@@ -1734,7 +1790,7 @@ final class SidebarView: NSView {
 
     override func layout() {
         super.layout()
-        if isFolded { layoutFolded(); return }
+        if isFolded { layoutFolded(); refreshHoverSoon(); return }
         defer { if showsSpaceNumbers { layoutSpaceHints() } }
         let pad = Tokens.Sidebar.edge
         let width = bounds.width
@@ -1792,6 +1848,7 @@ final class SidebarView: NSView {
         let dockFrame = dockShows && !dockOpen ? bottomFrames(dock: true).dock : frames.dock
         let favoritesHeight = min(gridHeight, Self.favoritesCap(room: frames.listBottom - topEdge))
         favorites.isHidden = gridHeight == 0
+        favorites.reachAbove = holdsAddress && favorites.tileIDs.isEmpty ? Tokens.Space.x4 : Tokens.Space.x2
         favoritesScroll.isHidden = gridHeight == 0
         let out = FavoriteTile.badgeOverhang
         favoritesScroll.frame = NSRect(x: pad, y: topEdge - out, width: width - pad * 2 + out, height: favoritesHeight + out)
@@ -1906,9 +1963,9 @@ final class SidebarView: NSView {
         if let current = dots.first(where: \.isSelected) { dotStrip.reveal(current.frame) }
     }
 
-    /// The column's buttons as rows while it's widened (#1010): the toggle and the page's buttons at the top, the
-    /// space you're in, Zigzag Mini and Downloads at the foot. Each where the column has it.
-    private lazy var controlRows: [FoldedControlRow] = ([sidebarButton] + addressButtons + [foldedSpaceButton, miniButton, downloadsButton] as [InteractiveView]).map { button in
+    /// The foot's buttons as rows while the column is widened (#1010): the space you're in, Zigzag Mini and Downloads,
+    /// each where the column has it.
+    private lazy var controlRows: [FoldedControlRow] = ([foldedSpaceButton, miniButton, downloadsButton] as [InteractiveView]).map { button in
         // Commands are named in the quiet ink New Tab has; the space, a place, in a row's.
         let row = FoldedControlRow(button: button, quiet: button !== foldedSpaceButton)
         row.isHidden = true
@@ -1916,32 +1973,24 @@ final class SidebarView: NSView {
         return row
     }
 
-    /// A button's name on its row, in the words its tip has. The toggle has none: its row is only more of it to
-    /// press. Reload keeps its name while the page loads, as in the open sidebar, where only its icon changes.
+    /// A button's name on its row, in the words its tip has.
     private func controlName(_ button: InteractiveView) -> String {
-        if button === backButton { return String(localized: "Back", comment: "Tooltip of the sidebar's back button.") }
-        if button === forwardButton { return String(localized: "Forward", comment: "Tooltip of the sidebar's forward button.") }
-        if button === reloadButton { return String(localized: "Reload", comment: "Tooltip of the sidebar's reload button.") }
         if button === downloadsButton { return String(localized: "Downloads", comment: "Tooltip of the sidebar's downloads button.") }
         if button === miniButton { return MiniWindowController.name }
-        if button === foldedSpaceButton { return Library.shared.space(foldedSpaceButton.spaceID)?.name ?? "" }
-        return ""
+        return Library.shared.space(foldedSpaceButton.spaceID)?.name ?? ""
     }
 
-    /// The rows show or go; showing, each button leaves the hover to its row, and a button that can't be pressed
-    /// dims its row. Without the lights the toggle stands beside the address and has no row.
+    /// The rows show or go; showing, each button leaves the hover to its row.
     private func showControlRows(_ shows: Bool) {
-        let top: [InteractiveView] = [sidebarButton] + addressButtons
         for row in controlRows {
             guard let button = row.button else { continue }
-            let inTop = top.contains { $0 === button }
-            let own = shows && !button.isHidden && (!inTop || holdsAddress) && !(button === sidebarButton && trafficLightsWidth == 0)
+            let own = shows && !button.isHidden
             row.isHidden = !own
             button.isInert = own
-            guard own else { continue }
+            // A row put away under the pointer gets no exit: it's not left hovered or pressed for the next widening.
+            guard own else { row.isHovered = false; row.isPressed = false; continue }
             let name = controlName(button)
             if row.title.stringValue != name { row.title.stringValue = name; row.needsLayout = true }
-            row.isEnabled = button.isEnabled
             // Its menu as the button's: Zigzag's drawn one, and held open where the button's is.
             if row.drawsMenu != button.drawsMenu { row.drawsMenu = button.drawsMenu }
             if row.holdOpensMenu != button.holdOpensMenu { row.holdOpensMenu = button.holdOpensMenu }
@@ -1961,45 +2010,70 @@ final class SidebarView: NSView {
     var debugControlRows: [FoldedControlRow] { controlRows }
     #endif
 
-    /// The column: its buttons one above the other on its middle line, then the tiles, Downloads and the space key at
-    /// its foot. Every icon on the docked sidebar's icon column.
+    /// The folded column's head, in the height the stacked lights take: widened, Back, Forward, Reload and the toggle in
+    /// one row and the address under them, the two centered on the lights' block. The same at rest and widened.
+    private struct FoldedHead {
+        var toggle: NSRect
+        /// Back, Forward and Reload.
+        var buttons: [NSRect]
+        var address: NSRect
+        /// Under the lights and the rows; the first tile is `Sidebar.foldedHeadGap` below.
+        var bottom: CGFloat
+    }
+
+    private func foldedHead() -> FoldedHead {
+        let b = Self.toolbarButton, pad = Tokens.Sidebar.edge, column = Tokens.Sidebar.foldedWidth, width = bounds.width
+        let height = Tokens.Sidebar.addressHeight, rows = b + Tokens.Sidebar.foldedHeadRowGap + height
+        let lightsTop = Tokens.Sidebar.lightsCenter + topRowDrop - trafficLightSide / 2
+        let top = round(lightsTop + (trafficLightsStack - rows) / 2), addressTop = top + rows - height
+        // `near` from the window's edge the column is on.
+        func button(_ near: CGFloat, _ y: CGFloat) -> NSRect { NSRect(x: isOnRight ? width - near - b : near, y: y, width: b, height: b) }
+        let middle = round((column - b) / 2)
+        let toggle: NSRect, buttons: [NSRect]
+        if trafficLightsWidth > 0 {
+            // Beside the lights, from where the address starts, in reading order on either side; the toggle at the far
+            // end, as far in as Site Controls is from the address's end.
+            buttons = (0..<3).map { button(column + CGFloat(isOnRight ? 2 - $0 : $0) * b, top) }
+            toggle = button(max(column + b * 3, round(width - pad - AddressView.siteControlsCenterFromEnd - b / 2)), top)
+        } else {
+            // Full screen: Back and the toggle in the column in the lights' place, Forward and Reload on from Back.
+            buttons = (0..<3).map { button(middle + CGFloat($0) * b, top) }
+            toggle = button(middle, addressTop + round((height - b) / 2))
+        }
+        return FoldedHead(toggle: toggle, buttons: buttons,
+                          address: NSRect(x: isOnRight ? pad : column, y: addressTop, width: max(0, width - column - pad), height: height),
+                          bottom: round(max(lightsTop + trafficLightsStack, top + rows)))
+    }
+
+    /// The column: the lights' room, then the tiles, Downloads and the space key at its foot. Every icon on the docked
+    /// sidebar's icon column.
     private func layoutFolded() {
-        let pad = Tokens.Sidebar.edge, width = bounds.width, b = Self.toolbarButton, glyph = Tokens.Sidebar.glyph
+        let pad = Tokens.Sidebar.edge, width = bounds.width, b = Self.toolbarButton
         let tile = Tokens.Sidebar.foldedTile
         // Widened, everything keeps its place in the column; only the tiles reach across.
         let column = Tokens.Sidebar.foldedWidth, across = isWidened ? max(tile, width - pad * 2) : tile
         // On the right the column is the widened sidebar's trailing end.
         let columnX = isWidened && isOnRight ? width - column : 0
-        func at(_ top: CGFloat) -> NSRect { NSRect(x: columnX + round((column - b) / 2), y: round(top), width: b, height: b) }
-        // The toggle a lights' gap under the stacked lights, as it sits a gap after them in a row; without them, on
-        // their line. The bar above the page has its own toggle and the page's buttons.
-        let stackCenter = Tokens.Sidebar.lightsCenter + topRowDrop
-        let lightsTop = stackCenter - trafficLightSide / 2
-        let toggleTop = trafficLightsWidth > 0 ? lightsTop + trafficLightsWidth + Tokens.Sidebar.lightsGap - (b - glyph) / 2
-            : stackCenter - b / 2
-        sidebarButton.isHidden = !holdsAddress
-        sidebarButton.frame = at(toggleTop)
-        // Under the bar above the page the buttons are the bar's, not ours to place.
-        var bottom = sidebarButton.frame.maxY
-        for button in addressButtons where holdsAddress {
-            button.frame = at(bottom)
-            bottom = button.frame.maxY
+        // The bar above the page has its own toggle and the page's buttons, not ours to place.
+        let head = foldedHead(), inColumn = isWidened || trafficLightsWidth == 0
+        sidebarButton.isHidden = !holdsAddress || !inColumn
+        sidebarButton.frame = head.toggle
+        if holdsAddress {
+            for (button, frame) in zip(addressButtons, head.buttons) { button.frame = frame }
+            backButton.isHidden = !inColumn
+            forwardButton.isHidden = !isWidened
+            reloadButton.isHidden = !isWidened
         }
-        // Widened, the address beside the stack, level with the first light, from the column's edge to the card's
-        // inset; nothing of the column moves for it (#1010).
         addressClip.isHidden = !(isWidened && holdsAddress)
         if isWidened, holdsAddress {
-            // Without the lights (full screen) it stands beside the toggle, on its line, clear of Back's row.
-            let height = Tokens.Sidebar.addressHeight
-            let top = trafficLightsWidth > 0 ? round(lightsTop) : max(Tokens.Space.x1 / 2, sidebarButton.frame.maxY - height)
-            // The clip is the address's own frame here: across the sidebar it lies over the buttons' rows, and its
-            // ground, which moves the window, would take their presses.
-            addressClip.frame = NSRect(x: isOnRight ? pad : column, y: top, width: max(0, width - column - pad), height: height)
+            // The clip is the address's own frame here: across the sidebar it lies over the buttons, and its ground,
+            // which moves the window, would take their presses.
+            addressClip.frame = head.address
             address.frame = addressClip.bounds
         }
         trafficLightsPicture.isHidden = true
         let rowGap = Tokens.Sidebar.rowGap, lineGap = Tokens.Sidebar.sectionGap / 2
-        let topEdge = holdsAddress ? bottom + Tokens.Sidebar.foldedBreak : contentTop
+        let topEdge = holdsAddress ? head.bottom + Tokens.Sidebar.foldedHeadGap : contentTop
 
         // The space you're in on a tile, then Downloads in the corner, at the foot.
         let spaceRoom = foldedSpaceButton.isHidden ? 0 : tile + rowGap
@@ -2012,7 +2086,7 @@ final class SidebarView: NSView {
         miniButton.frame = NSRect(x: columnX + round((column - b) / 2), y: b, width: b, height: b)
         foldedSpaceButton.frame = NSRect(x: columnX + pad, y: b + miniRoom + rowGap, width: tile, height: tile)
         foldedSpaceGhost.frame = foldedSpaceButton.frame
-        // Widened, each of the column's buttons is a row: the button where it stands, its name beside it (#1010).
+        // Widened, each of the foot's buttons is a row: the button where it stands, its name beside it (#1010).
         showControlRows(isWidened)
         placeControlRows(pad: pad, across: across)
 
@@ -2023,6 +2097,8 @@ final class SidebarView: NSView {
         let gridHeight = ownHeight + lineRoom + pinnedHeight
         let gridShown = min(gridHeight, max(0, (listBottom - topEdge) / 2))
         favorites.isHidden = gridHeight == 0
+        // Folded with no tiles, the list starts above where they would, so the reach is the whole gap under the lights.
+        favorites.reachAbove = holdsAddress && favorites.tileIDs.isEmpty ? Tokens.Sidebar.foldedHeadGap : Tokens.Space.x2
         favoritesScroll.isHidden = gridHeight == 0
         let out = FavoriteTile.badgeOverhang
         favoritesScroll.frame = NSRect(x: pad, y: topEdge - out, width: across + out, height: gridShown + out)
@@ -2035,8 +2111,8 @@ final class SidebarView: NSView {
         updateFavoritesFade()
         // A row's gap under what's above, as under a tile; each list keeps the break after it (a hairline under the
         // favorites), so every space's list starts in the same place.
-        let above = gridHeight > 0 ? topEdge + gridShown : holdsAddress ? bottom : nil
-        let listTop = above.map { $0 + rowGap } ?? topEdge
+        let above = gridHeight > 0 ? topEdge + gridShown : holdsAddress ? topEdge - Tokens.Sidebar.foldedBreak : nil
+        let listTop = above.map { $0 + Tokens.Sidebar.foldedGap } ?? topEdge
         let lead: SidebarListView.FoldedLead = above == nil ? .none : gridHeight > 0 ? .line : .gap
         for pane in [main, panes.left, panes.right] { pane.list.foldedLead = lead }
 
@@ -2082,6 +2158,11 @@ final class SidebarView: NSView {
         MenuPanel.show(entries, from: foldedSpaceButton, placement: .below)
     }
 
+    /// Whether `view` is one of the controls beside the lights in the widened column, or in its address.
+    func isBesideTheLights(_ view: NSView) -> Bool {
+        isWidened && holdsAddress && (view.isDescendant(of: address) || ([sidebarButton] + addressButtons).contains { view.isDescendant(of: $0) })
+    }
+
     // MARK: Names beside the column
 
     override func updateTrackingAreas() {
@@ -2112,7 +2193,7 @@ final class SidebarView: NSView {
     /// (a panel out, something pressed), its buttons are named beside it; off it, or at the edge, neither.
     /// `mouse`: moved by the mouse, not put there by a finger, which never widens it.
     func foldedPointer(at point: NSPoint, mouse: Bool = true) {
-        guard isFolded, !isWidened || tucksBack, swipeState != .tracking, swipeState != .deciding, Self.pressedButtons() == 0, !list.isDragging else {
+        guard isFolded, !isWidened || tucksBack, !listsMaySlide, Self.pressedButtons() == 0, !isCarrying else {
             hideFoldedLabel(); return
         }
         let hit = window?.contentView.flatMap { content in content.hitTest(content.superview?.convert(point, from: nil) ?? point) }
@@ -2127,8 +2208,44 @@ final class SidebarView: NSView {
         if !isWidened { labelThing(at: point) }
     }
 
-    /// A row or tile of its lists is being carried.
-    var isCarrying: Bool { [main, panes.left, panes.right].contains { $0.list.isDragging } || favorites.isDragging || pinnedTiles.isDragging }
+    private var hoverRefreshQueued = false
+
+    /// Once what's laid out now is in its place, lists and tiles too: they moved under a pointer that didn't.
+    private func refreshHoverSoon() {
+        guard !hoverRefreshQueued else { return }
+        hoverRefreshQueued = true
+        RunLoop.main.perform(inModes: [.common]) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.hoverRefreshQueued = false
+                if self.isFolded { self.refreshHover() }
+            }
+        }
+    }
+
+    /// Every row, tile and button hovered as the pointer stands now (#1028): called as the column settles, so no
+    /// hover a tracking event missed is left drawn.
+    func refreshHover() {
+        guard let window, let superview else { return }
+        let point = Self.pointerInWindow?() ?? InteractiveView.pointer(in: window)
+        for control in InteractiveView.hovered.allObjects where control.isDescendant(of: self) {
+            // Out of sight, nothing is under the pointer.
+            if window.isVisible { control.refreshHover(at: point) } else { control.isHovered = false }
+        }
+        // No hover shows in an app that isn't in front; what was lit there has been looked at above.
+        guard Self.appIsActive() else { return }
+        // Only what's under the pointer can take it: the rest is passed over whole, so a long list costs a look a row.
+        func light(_ view: NSView, at outside: NSPoint) {
+            guard !view.isHidden, view.frame.insetBy(dx: -Tokens.Space.x2, dy: -Tokens.Space.x2).contains(outside) else { return }
+            if let control = view as? InteractiveView { control.refreshHover(at: point) }
+            let inside = view.convert(outside, from: view.superview)
+            for child in view.subviews { light(child, at: inside) }
+        }
+        light(self, at: superview.convert(point, from: nil))
+    }
+
+    /// A row or tile of its lists is being carried, by the button held down or a finger: not one whose end was lost.
+    var isCarrying: Bool { (Self.pressedButtons() != 0 || TouchCarry.current != nil) && ([main, panes.left, panes.right].contains { $0.list.isDragging } || favorites.isDragging || pinnedTiles.isDragging) }
 
     /// The mouse buttons held down, as AppKit says; tests stand in for the hand.
     static var pressedButtons: () -> Int = { NSEvent.pressedMouseButtons }
@@ -2142,7 +2259,7 @@ final class SidebarView: NSView {
 
     /// The pointer is on the column: with nothing pressed or open over it, it widens, with no wait (#1010).
     private func widenForPointer() -> Bool {
-        guard isFolded, !isWidened || tucksBack, Self.appIsActive(), window != nil, Self.pressedButtons() == 0, !list.isDragging, MenuPanel.current == nil,
+        guard isFolded, !isWidened || tucksBack, Self.appIsActive(), window != nil, Self.pressedButtons() == 0, !isCarrying, MenuPanel.current == nil,
               foldedRestBlocked?() != true else { return false }
         hideFoldedLabel()
         onRest?()
@@ -2150,7 +2267,7 @@ final class SidebarView: NSView {
     }
 
     /// Keyboard focus onto a tile (#1010): the column widens at once, the focus staying on the tile, now a row.
-    /// Leaving the sidebar with the focus lets it go back (`BrowserRootView.sidebarHoldsItself`).
+    /// Leaving the sidebar with the focus lets it go back (`BrowserRootView.SidebarHold`).
     private func tileFocused(_ item: SidebarItem, _ tile: NSView, _ focused: Bool) {
         guard focused, isFolded, !isWidened, foldedRestBlocked?() != true else { return }
         onFocusUnfold?()
@@ -2286,7 +2403,6 @@ final class SidebarView: NSView {
         }
         address.setSaved(tab?.bookmarkID != nil && tab?.isPrivate != true, canSave: AddressView.canSave(for: tab))
         SitePanel.markCompatibility(address.siteControlsButton, url: tab?.url)
-        if isFolded, isWidened { showControlRows(true) }
     }
 
     /// "Reload (⌘R)", or "Stop (⌘.)" while the page loads: what the button does now, with its shortcut.
@@ -3332,7 +3448,7 @@ final class SidebarView: NSView {
         Tokens.Motion.withoutAnimation { tintDownloadsRing(ringToo: false) }
         let dotInk = blend.dotInks.0.mixed(t, with: blend.dotInks.1)
         for dot in dots + [theirSpaceDot].compactMap({ $0 }) { dot.inkOverride = dotInk }
-        for grid in [favorites, pinnedTiles] { grid.blendLook(from: blend.from, to: blend.to, share: t, selecting: blend.favorite, icons: !chromeSampling) }
+        for grid in [favorites, pinnedTiles] { grid.blendLook(from: blend.from, to: blend.to, space: blend.space, share: t, selecting: blend.favorite, icons: !chromeSampling) }
     }
     /// While a landing samples the ink: the icons' pictures, never read, stay as they are.
     private var chromeSampling = false
@@ -3476,7 +3592,7 @@ final class SidebarView: NSView {
                 guard let self, let blend = self.chromeBlend else { return }
                 Tokens.Motion.withoutAnimation {
                     for grid in [self.favorites, self.pinnedTiles] {
-                        grid.blendLook(from: blend.from, to: blend.to, share: shares[cross], selecting: blend.favorite)
+                        grid.blendLook(from: blend.from, to: blend.to, space: blend.space, share: shares[cross], selecting: blend.favorite)
                     }
                 }
             }
@@ -3794,6 +3910,11 @@ final class SidebarView: NSView {
     /// sideways, scrolling the list, or let go (its momentum still to swallow).
     private enum SwipeState { case idle, deciding, tracking, scrolling, finished }
     private var swipeState = SwipeState.idle
+    /// The lists slide between spaces, or fingers just down may be about to. Fingers whose lift went elsewhere stop
+    /// counting a moment after their last event (#1028).
+    private var listsMaySlide: Bool {
+        swipeState == .tracking || (swipeState == .deciding && ProcessInfo.processInfo.systemUptime - lastSwipeEventTime < 0.5)
+    }
 
     /// Called by the window for every scroll over the sidebar. From the first sideways movement the list follows
     /// the fingers, with the next space sliding in beside it, so you can move a little and come back. Letting go
@@ -4744,8 +4865,8 @@ private final class SlideClip: NSView {
     }
 }
 
-/// A button of the folded column as a row while the column is widened (#1010): the button stays where it stands, its
-/// name beside it, and the whole row presses it.
+/// A button of the folded column's foot as a row while the column is widened (#1010): the button stays where it stands,
+/// its name beside it, and the whole row presses it.
 final class FoldedControlRow: InteractiveView {
     let title = Label(font: Tokens.Font.sidebarRow())
     private(set) weak var button: InteractiveView?
@@ -4774,17 +4895,15 @@ final class FoldedControlRow: InteractiveView {
 
     override func stateDidChange(animated: Bool) {
         super.stateDidChange(animated: animated)
-        let fill: NSColor? = !isEnabled ? nil : isPressed ? Tokens.Chrome.pressed : isHovered ? Tokens.Chrome.hover : nil
+        let fill: NSColor? = isPressed ? Tokens.Chrome.pressed : isHovered ? Tokens.Chrome.hover : nil
         layer?.set(backgroundColor: fill.map { cgColor($0) }, animated: false)
         let theme = Brand.Theme.for(self)
         if isQuiet {
             // As New Tab: quieter than the pages, coming up under the pointer.
-            let ink = theme.quietInk
-            title.textColor = isEnabled && (isHovered || isPressed) ? ink : ink.withAlphaComponent(ink.alphaComponent * 0.75)
+            title.textColor = isHovered || isPressed ? theme.rowInk : theme.quietInk
         } else {
             title.textColor = theme.rowInk
         }
-        title.alphaValue = isEnabled ? 1 : Tokens.Opacity.disabled
     }
 
     override func viewDidMoveToWindow() {

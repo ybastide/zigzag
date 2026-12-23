@@ -604,7 +604,7 @@ struct SpaceInfo: Identifiable, Equatable {
     }
 
     /// "light" or "dark": whichever text reads better on all of `colors`, as they resolve now.
-    private static func readable(on colors: [NSColor]) -> String {
+    static func readable(on colors: [NSColor]) -> String {
         func luminance(_ color: NSColor) -> Double {
             guard let c = color.usingColorSpace(.sRGB) else { return 0.5 }
             func linear(_ v: CGFloat) -> Double { let v = Double(v); return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4) }
@@ -2376,11 +2376,9 @@ final class Library {
         if changed { commit() }
     }
 
-    /// A pinned page let go among the rows in no folder (#670): one that was a tile, or set to be one, is a row now;
-    /// a page never set keeps following the setting.
-    func landedAmongRows(_ id: UUID, wasTile: Bool, byDefault: Bool = SidebarView.pinnedTabsAsTiles) {
-        guard folderID(containing: id) == nil, wasTile || bookmark(id)?.tile == true else { return }
-        showAsTile(false, [id], byDefault: byDefault)
+    /// Pinned pages let go among the rows (#670): each in no folder is a row there, whatever the setting.
+    func landedAmongRows(_ ids: [UUID], byDefault: Bool = SidebarView.pinnedTabsAsTiles) {
+        showAsTile(false, ids.filter { folderID(containing: $0) == nil }, byDefault: byDefault)
     }
 
     /// Where a tile slot falls in `order`: before that tile's first page, or after the last tile (#539).
@@ -2448,6 +2446,9 @@ final class Library {
     func joinKept(_ page: Bookmark, onto targetID: UUID, _ drop: TabManager.MiddleDrop, aside before: Bool = false) {
         guard page.id != targetID, pinnedSplit(containing: page.id) == nil, !isLivePage(targetID) else { return }
         let old = pinnedSplit(containing: targetID)
+        // A tile or a row as what it joins is, whichever page leads (#670).
+        var page = page
+        page.tile = bookmark(old?.left ?? targetID)?.tile
         let layout: TabManager.SplitPair?
         switch drop {
         case .pair(let onRight, let stacked):

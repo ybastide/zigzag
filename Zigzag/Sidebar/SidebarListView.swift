@@ -307,6 +307,15 @@ final class SidebarListView: NSView {
             self.needsLayout = true
         }
     }
+    /// Settings › Appearance › Tabs label and New Tab row.
+    private lazy var optionsObserver: NSObjectProtocol = NotificationCenter.default.addObserver(forName: TabListOptions.changed, object: nil, queue: .main) { [weak self] _ in
+        MainActor.assumeIsolated {
+            guard let self else { return }
+            (self.rows[.separator] as? SeparatorRowView)?.showsLabel = TabListOptions.showsLabel
+            self.reload(animated: false)
+            self.needsLayout = true
+        }
+    }
     /// Settings › Appearance › Sidebar size: every row is made again at the new size, its type and buttons with it.
     private lazy var sizeObserver: NSObjectProtocol = NotificationCenter.default.addObserver(forName: Tokens.Sidebar.sizeChanged, object: nil, queue: .main) { [weak self] _ in
         MainActor.assumeIsolated {
@@ -553,7 +562,8 @@ final class SidebarListView: NSView {
         // The line above today's tabs, which carries Clear: there when there are pinned tabs above it or tabs to clear.
         let tabs = manager.tabs(in: spaceID)
         if hasPinnedRows || !tabs.isEmpty { result.append(.separator) }
-        result.append(.newTab)
+        // Off in Settings, a space with no tabs still has it.
+        if TabListOptions.showsNewTabRow || tabs.isEmpty { result.append(.newTab) }
         // A kept page shown as a tile has no row to carry the tab beside it: that tab keeps its own.
         let rightHalves = Self.ridingTabs(tabs: tabs.map(\.id), groups: manager.splits.map(\.ids),
                                           pinned: Set(manager.splits.flatMap(\.ids).filter { id in
@@ -684,24 +694,30 @@ final class SidebarListView: NSView {
     /// Room above the first row: none when the Tabs label's line comes first, which has its own.
     private var leadHeight: CGFloat {
         guard iconOnly, foldedLead != .none, firstRow != .separator else { return 0 }
-        return Tokens.Sidebar.foldedBreak - rowGap
+        return Tokens.Sidebar.foldedBreak - Tokens.Sidebar.foldedGap
     }
 
     private func placeLeadLine() {
         let shows = leadHeight > 0 && foldedLead == .line && firstRow != .newTab && firstRow != nil
+        (rows[.separator] as? SeparatorRowView)?.leadsColumn = iconOnly && foldedLead == .gap && firstRow == .separator
         if leadLine.superview !== self { addSubview(leadLine) }
         leadLine.isHidden = !shows
         guard shows else { return }
         // Half a section's gap under the tile above, as the Tabs label's line.
-        leadLine.frame = backingAlignedRect(NSRect(x: Tokens.Space.x1, y: Tokens.Sidebar.sectionGap / 2 - rowGap,
+        leadLine.frame = backingAlignedRect(NSRect(x: Tokens.Space.x1, y: Tokens.Sidebar.sectionGap / 2 - Tokens.Sidebar.foldedGap,
                                                    width: max(0, bounds.width - Tokens.Space.x2), height: Tokens.Metric.hairline),
                                             options: .alignAllEdgesNearest)
     }
 
-    private func dress(_ view: NSView, for item: SidebarItem) {
-        // Widened, a row of one page is the open sidebar's row at the tile's height; a split stays stacked, titled.
+    /// Widened, a row of one page is the open sidebar's row at the tile's height; a split stays stacked, titled.
+    /// Again whenever its pages change: a row becomes a split or stops being one after it's dressed (#1028).
+    private func dressStack(_ view: NSView) {
         let stacked = (view as? TabRowView)?.isSplit == true
         (view as? SidebarRowView)?.iconOnly = iconOnly && (!showsTitles || stacked)
+    }
+
+    private func dress(_ view: NSView, for item: SidebarItem) {
+        dressStack(view)
         (view as? TabRowView)?.stacksTitles = iconOnly && showsTitles
         (view as? SidebarRowView)?.iconTrailing = iconOnly && showsTitles && iconsTrailing
         if let row = view as? SidebarRowView {
@@ -721,7 +737,7 @@ final class SidebarListView: NSView {
         switch item {
         case .header: return 0
         // A section's break less the gap the row above already leaves.
-        case .separator: return Tokens.Sidebar.foldedBreak - rowGap
+        case .separator: return Tokens.Sidebar.foldedBreak - Tokens.Sidebar.foldedGap
         case .tab(let id): return TabRowView.iconOnlyHeight(side: side, pages: 1 + (manager?.tab(with: id).map { manager?.rowMates(of: $0).count ?? 0 } ?? 0))
         case .bookmark(let id):
             let riders = Library.shared.pinnedSplit(containing: id).map { $0.left == id ? $0.riders.count : 0 } ?? 0
@@ -740,7 +756,7 @@ final class SidebarListView: NSView {
             var inset: CGFloat = 0
             inset = iconOnly ? 0 : Self.indent(depth: rowDepth[item] ?? 0)
             result.append((item, NSRect(x: inset, y: y, width: bounds.width - inset, height: h)))
-            y += h + (item == .separator || item == .header ? 0 : rowGap)
+            y += h + (item == .separator || item == .header ? 0 : iconOnly ? Tokens.Sidebar.foldedGap : rowGap)
         }
         return result
     }
@@ -1700,6 +1716,7 @@ final class SidebarListView: NSView {
 
     private func configure(_ view: NSView, for item: SidebarItem) {
         guard let manager else { return }
+        defer { (view as? TabRowView)?.refreshWash() }
         let selected = manager.selectedTab(in: shownSpaceID ?? manager.currentSpaceID)
         switch item {
         case .header:
@@ -1788,6 +1805,7 @@ final class SidebarListView: NSView {
         default:
             break
         }
+        dressStack(view)
     }
 
     /// What a split's or tile group's row shows besides its own page, the same in the tab list and among the pinned
@@ -2146,6 +2164,7 @@ final class SidebarListView: NSView {
 
     override func viewDidMoveToWindow() {
         _ = nameStyleObserver
+        _ = optionsObserver
         _ = sizeObserver
         super.viewDidMoveToWindow()
         _ = iconToken
@@ -2573,7 +2592,7 @@ final class SidebarListView: NSView {
             }
             base.insert(.placeholder, at: min(at, base.count))
         case .tabs:
-            let start = (base.firstIndex(of: .newTab) ?? base.count - 1) + 1
+            let start = (base.firstIndex(of: .newTab) ?? base.firstIndex(of: .separator) ?? base.count - 1) + 1
             base.insert(.placeholder, at: min(start + index, base.count))
         case nil:
             break
@@ -2995,15 +3014,18 @@ final class SidebarListView: NSView {
     }
 
     /// The tab line the drop draws, from the tab snapshot: the row at the drop's index, or below the last one. With no
-    /// tab row to anchor it, the line goes under New Tab.
+    /// tab row to anchor it, the line goes under New Tab, or where that row would start.
     private func tabLine(_ drag: DragState) -> DropLine? {
         guard let drop = drag.drop else {
-            return shownFrames[.newTab].map { DropLine(y: $0.maxY + rowGap / 2, depth: 0) }
+            return tabsTop.map { DropLine(y: $0, depth: 0) }
         }
         if let line = drag.tabSnapshot.line(for: drop, rowGap: rowGap) { return line }
-        guard case .gap(_, _, let depth) = drop.place, let frame = shownFrames[.newTab] else { return nil }
-        return DropLine(y: frame.maxY + rowGap / 2, depth: depth)
+        guard case .gap(_, _, let depth) = drop.place, let top = tabsTop else { return nil }
+        return DropLine(y: top, depth: depth)
     }
+
+    /// Where a line goes with no tab row to put it by.
+    private var tabsTop: CGFloat? { (shownFrames[.newTab] ?? shownFrames[.separator]).map { $0.maxY + rowGap / 2 } }
 
     /// The gap a tab drop sits at, from its place or, for a row's middle, from its index.
     private func tabGap(of drop: SidebarDrop, in drag: DragState) -> (above: SidebarItem?, below: SidebarItem?) {
@@ -3299,8 +3321,7 @@ final class SidebarListView: NSView {
         if let (controller, list) = hit, list !== self, takesPinned,
            manager?.isPrivate == false, !controller.tabManager.isPrivate {
             let targetPoint = controller.window?.convertPoint(fromScreen: mouse) ?? .zero
-            let overTargetFavorites = drag.item.canBeFavorite && !list.isPointInPinnedSection(targetPoint)
-                && controller.listDragOverFavorites(at: targetPoint, carrying: favoriteSplit)
+            let overTargetFavorites = drag.item.canBeFavorite && controller.listDragOverFavorites(at: targetPoint, carrying: favoriteSplit)
             if overTargetFavorites {
                 externalTarget?.externalHover(at: nil)
                 externalTarget = nil
@@ -3340,9 +3361,7 @@ final class SidebarListView: NSView {
         // section's own strip, from the space's name down, is not the grid: a page dropped in the gap under the name
         // goes at the top of Pinned, where the line says, even when the grid is empty and its band reaches down here.
         let windowPoint = window.convertPoint(fromScreen: mouse)
-        let overFavorites = drag.item.canBeFavorite && inWindow && !isInPinnedSection(windowPoint)
-            ? delegate?.listDragOverFavorites(at: windowPoint, carrying: favoriteSplit) ?? false
-            : delegate?.listDragOverFavorites(at: nil, carrying: nil) ?? false
+        let overFavorites = delegate?.listDragOverFavorites(at: drag.item.canBeFavorite && inWindow ? windowPoint : nil, carrying: favoriteSplit) ?? false
         if overFavorites, !wasOverFavorites { tapForTarget() }
         wasOverFavorites = overFavorites
 

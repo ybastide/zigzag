@@ -419,6 +419,7 @@ final class SwipeNavigator {
         self.arrival = nil
         if let carried { carried.endSwipe() } else if let layer = webView?.layer { SwipeExit.rest(layer) }
         carried = nil
+        webView?.owner?.endTitleWait()
     }
 
     /// The page gone to committed (`sameDocument`: became the current one, as a page that changes its own address
@@ -503,6 +504,14 @@ final class SwipeNavigator {
         webView.callAsyncJavaScript(Self.routeWaitScript, arguments: ["cap": Int(Self.routeWait * 1000)], in: nil, in: .defaultClient) { [weak self] _ in
             self?.presented(wait)
         }
+    }
+
+    /// The page never drew the route gone to, so it's being loaded: the picture stays until that has drawn.
+    func routeLoads() {
+        guard arrival != nil else { return }
+        drawWaits += 1
+        waitingToDraw = false
+        waitsForSameDocument = false
     }
 
     /// WebKit has drawn the page: once that's on screen, the picture goes.
@@ -1619,9 +1628,11 @@ final class SwipeSnapshots {
     /// Pictures `shown` (the page, or Reader over it) as the page `item` it is now, at `route`, with its `color`.
     /// `cover`: what covers the page with its own picture (a PDF, Settings). `header`: the bar over the page, drawn at
     /// the picture's top. Twice within a moment for one page takes one picture; within `unlessWithin` of the last
-    /// picture at the same address, none.
+    /// picture at the same address, none. `isHere`: asked as the picture comes, whether the page is still the one asked
+    /// for; if not, it's dropped.
     func capture(_ shown: NSView, of item: WKBackForwardListItem, at route: URL? = nil, color: NSColor?, cover: NSImage? = nil,
-                 header: NSImage? = nil, unlessWithin: TimeInterval? = nil, now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+                 header: NSImage? = nil, unlessWithin: TimeInterval? = nil, now: TimeInterval = ProcessInfo.processInfo.systemUptime,
+                 isHere: (() -> Bool)? = nil) {
         let key = ObjectIdentifier(item)
         let kept = entries[key].flatMap { $0.item === item ? $0 : nil }
         if let kept, now - kept.taken < 0.25 { return }
@@ -1645,7 +1656,7 @@ final class SwipeSnapshots {
         debugTaken += 1
         #endif
         web.takeSnapshot(with: config, completionHandler: SnapshotReply.later { [weak self, weak item, weak window] image in
-            guard let self, let item, let image else { return }
+            guard let self, let item, let image, isHere?() != false else { return }
             self.shrink(image, header: header, points: points, scale: scale, in: window, for: item, ticket: ticket)
         })
     }

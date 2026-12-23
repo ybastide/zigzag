@@ -26,21 +26,24 @@ struct CommandBarPlacement {
     let page: NSRect
     /// The field plus `minimumRows`.
     let minimumHeight: CGFloat
+    /// The empty page's field the bar was opened from (`EmptyPagePlan`), its default there.
+    let home: NSRect?
 
-    init(bounds: NSRect, page: NSRect, minimumHeight: CGFloat) {
+    init(bounds: NSRect, page: NSRect, minimumHeight: CGFloat, home: NSRect? = nil) {
+        self.home = home
         self.bounds = bounds
         self.page = page
         self.minimumHeight = minimumHeight
     }
 
-    var width: CGFloat { min(Tokens.Metric.commandBarWidth, page.width - Self.pageMargin * 2) }
+    var width: CGFloat { home?.width ?? min(Tokens.Metric.commandBarWidth, page.width - Self.pageMargin * 2) }
 
     /// Centered on the window, but never touching the page's edges.
     var defaultX: CGFloat {
-        min(max(page.minX + Self.pageMargin, floor(bounds.midX - width / 2)), page.maxX - width - Self.pageMargin)
+        home?.minX ?? min(max(page.minX + Self.pageMargin, floor(bounds.midX - width / 2)), page.maxX - width - Self.pageMargin)
     }
 
-    var defaultTop: CGFloat { page.minY + max(Tokens.Space.x12, floor(page.height * 0.18)) }
+    var defaultTop: CGFloat { home?.minY ?? page.minY + max(Tokens.Space.x12, floor(page.height * 0.18)) }
 
     /// The default bar's center x and top.
     var guideX: CGFloat { defaultX + width / 2 }

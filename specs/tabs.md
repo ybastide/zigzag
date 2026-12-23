@@ -150,6 +150,15 @@
   Test: CommandBarPlacementTests.defaultIsCenteredOnTheWindowAndHighOnThePage
 - The first tab after Zigzag opens → it opens and loads without holding the window up for more than a tenth of a second; the site fixes dark pages use were read in the background as Zigzag started.
   Test: FirstPageTests.theFirstTabAfterLaunchDoesNotStall
+- Settings › Appearance › New Tab row off (on as it starts) → the New Tab row above the tabs goes, and the + in the folded sidebar, in every window. ⌘T, File › New Tab, the sidebar's menus and a double-click below the tabs still open one.
+  Test: TabListOptionsTests.theNewTabRowGoesAndComesBackAtOnce
+- New Tab row off, in a space with no tabs → the row shows until there's one.
+  Test: TabListOptionsTests.aSpaceWithNoTabsKeepsItsNewTabRow
+- New Tab row off, a tab dragged in from above or from another window → it lands where the line shows, as with the row.
+  Test: TabListOptionsTests.aTabDropsUnderTheLineWithoutTheRow
+- Settings › Appearance › Tabs label off (on as it starts) → a hairline in the place of the word Tabs over the open tabs; Clear shows at its end as you point at the list, and nothing below moves. The folded sidebar has its hairline either way.
+  Test: TabListOptionsTests.aHairlineTakesTheLabelsPlace
+  Test: TabListOptionsTests.clearShowsAtTheHairlinesEnd
 - Open links from a tab → by default each lands below it, after the ones it already opened, in reading order.
   Test: TabCloseSelectionTests.linksOpenedBehindKeepTheirOrderAndCloseToTheNextOne
 - ⌘-click or middle-click a link → a background tab; ⇧⌘-click → in front; ⇧-click → Zigzag Mini; in a frame only ⌘ and middle-click.
@@ -212,6 +221,42 @@
 - Click it → a panel above it, placed as the downloads panel is, listing the open Minis by their pages' icons and titles. A row, or ↓ or ↑ then Return → that Mini comes forward and the panel goes; Esc closes it. A row's × → that Mini closes as its window's close button would, asking first if its page asks; the panel stays for the rest, and with the last one closed the panel and the button go.
   Test: MiniListTests.aRowBringsItsMiniForwardAndClosesThePanel
   Test: MiniListTests.theCrossClosesItsMiniAndTheLastTakesThePanelAndButtonAway
+
+## Search on the empty page
+- Settings › Appearance › Search on the empty page off, as it starts → a space showing empty has its wordmark alone, as before.
+  Test: EmptyPageSearchTests.itStartsOffWithTheWordmarkAlone
+- The setting on → the page a space shows with no tab open keeps its wordmark and has a search field, with the profile's favorites under it. Turned on or off, by you, sync or a backup → every window changes at once.
+  Test: EmptyPageSearchTests.itShowsAndGoesInEveryWindowAtOnce
+- The wordmark, the field and the favorites → one group, centered on the page beside the sidebar, whatever the sidebar's form or side: the wordmark on top, the field under it, the favorites under that. The field's middle is three eighths down the page, higher where the command bar's whole list wouldn't fit under it. The setting off → the wordmark in the page's middle, as before.
+  Test: EmptyPageSearchTests.theGroupSharesThePagesCenter
+  Test: EmptyPageSearchTests.itStartsOffWithTheWordmarkAlone
+- ⌘T, New Tab, a press on the field or typing, from this page → the command bar opens exactly on the field, in its size, corners, colors and icon. Dragged from there it's moved for that once: the next one opens on the field again, and where the bar was dragged to over a page is kept. With a page open, or the setting off → the bar opens where it always has.
+  Test: EmptyPageSearchTests.theBarOpensOnTheField
+  Test: EmptyPageSearchTests.theFieldIsTheBarsOwnPanel
+  Test: EmptyPageSearchTests.draggingFromTheFieldKeepsNoPlace
+  Test: EmptyPageSearchTests.withAPageOpenOrTheSettingOffTheBarsPlaceIsAsBefore
+- Press the field, or type with no page open → ⌘T's bar opens in the field's place with nothing moving, the first character typed included, through an input method too. Shortcuts, Return, Tab, Space and the arrows open nothing.
+  Test: EmptyPageSearchTests.aPressOpensTheBarInPlace
+  Test: EmptyPageSearchTests.typingOpensTheBarWithItsFirstCharacter
+  Test: EmptyPageSearchTests.anInputMethodComposesInTheBarAKeyOpened
+  Test: EmptyPageSearchTests.shortcutsAndArrowsOpenNothing
+- The command bar open → the field and the favorites are gone and the wordmark stays where it is; closed with nothing opened, by Esc or a click outside → back at once.
+  Test: EmptyPageSearchTests.theBarStandsInForTheField
+- The favorites → the sidebar's own, in its order, each its icon and name, in one or two centered rows no wider than the field; those past the second row are in the sidebar only. No favorites → the field alone.
+  Test: EmptyPageSearchTests.theFavoritesAreTheSidebarsInTwoRowsAtMost
+- Click a favorite there, ⌘-click too → opens as its tile in the sidebar does. Right-click → the tile's own menu.
+  Test: EmptyPageSearchTests.aFavoriteOpensAndHasItsTilesMenu
+- A private window → the field alone, never favorites.
+  Test: EmptyPageSearchTests.aPrivateWindowHasTheFieldAlone
+- The field, the favorites and the wordmark never overlap: on a page too short for all three the favorites go first, then the wordmark. The bar above the page and the Bookmarks Bar are never covered.
+  Test: EmptyPageSearchTests.nothingOverlapsAtAnySize
+- Words there → at least 4.5:1 on every space color, on clear glass and on a space's picture.
+  Test: EmptyPageSearchTests.theWordsReadOnEverySpace
+- Full Keyboard Access or VoiceOver → the field, then each favorite in order; Space or Return presses it.
+  Test: EmptyPageSearchTests.theKeyboardReachesTheFieldThenEachFavorite
+- Swipe to or from a space showing empty → its picture has the same wordmark, field and favorites in the same places, so landing changes nothing. A page opening or closing → the wordmark never moves, drawn by the window or by the page Zigzag serves.
+  Test: EmptyPageSearchTests.theSwipesPictureIsTheLivePage
+  Test: EmptyPageSearchTests.theServedPagesWordmarkIsWhereTheWindowsIs
 
 ## A part of a page in Zigzag Mini
 - Open Section in Zigzag Mini in a page's right-click menu → the page shows the picker with the right-clicked block already outlined with its tag and size; moving the pointer outlines the block under it instead, inline text counts as the block around it, and a click or Return confirms the outlined block for Zigzag Mini while Esc cancels; a toast gives the hint, the page sees none of the picker's clicks, and a click, Return or Esc the page makes up itself does nothing. Clicks on app UI floating over the page, like a revealed sidebar or the find bar, stay with that UI and cancel picking. Entries nested deep inside a sidebar's generated wrappers still get a selector that finds them. A block whose parents have the same box, like a click overlay or a video's wrapper, picks the outermost of them, up to six levels out.
@@ -335,15 +380,16 @@
   Test: TabSwitchStallTests.aPictureStandsInOnlyForThePageAsItShows
 - Go to a tab whose page is wider than a picture is taken (1280 points) → its picture stands in the same way, brought up to the page's size.
   Test: TabSwitchStallTests.aWidePagesPictureStandsInAtThePagesSize
-- No such picture (none yet, one still being taken, an older one, one of another size, address or light or dark, one from before the page was last shown, or a page not drawn yet) → the page's own color is in the page's place at once instead, and the page takes over the moment it has drawn, at most a second later; the switch never waits on the page.
+- No such picture (none yet, one still being taken, an older one, one of another size, address or light or dark, or one from before the page was last shown) → the page's own color is in the page's place at once instead, and the page takes over the moment it has drawn, at most a second later; the switch never waits on the page.
   Test: TabSwitchStallTests.aPageWithNoFittingPictureComesUnderItsColorWithoutAWait
 - A page that arrived, finished loading or was darkened (or no longer is) while out of sight → the picture taken as it was left never stands in for it, even at the same address; its color does.
   Test: TabSwitchStallTests.aPictureFromBeforeANavigationNeverStandsIn
 - On every frame from the switch until the page has taken over → the page's place holds the chosen tab's page under its picture or under one plain color, which for a page that has loaded is exactly the color it then draws at its top left and middle; never another tab's page, and never a second color.
   Test: TabSwitchStallTests.noFrameOfASwitchShowsAnotherColor
   Test: TabSwitchStallTests.noFrameOfASwitchInAWideWindowShowsAPlainColor
-- A page nothing of which has arrived yet (opened behind the others and gone to at once) → the color under it stands in: the dark its site is known by, else WebKit's own blank; in a dark window with no color known, the window's own card ground, never white, until the page has drawn or a second has passed.
+- A page nothing of which has arrived yet (opened behind the others and gone to at once) → nothing covers it and its card is there without it, as below under Before a page shows, until the page has drawn; never white.
   Test: TabSwitchStallTests.noFrameOfASwitchShowsAnotherColor
+  Test: TabSwitchStallTests.aPageWithNoFittingPictureComesUnderItsColorWithoutAWait
 - A private window's page → its picture stands in only over that page in its own window, and is never kept on disk.
   Test: TabSwitchStallTests.aPrivatePagesPictureStandsInOnlyInItsWindow
 - Memory short, or Zigzag in the background for 10 minutes → each open tab still has its own picture, which stands in as before.
@@ -355,6 +401,71 @@
   Test: TabSwitchStallTests.noStepOfASwitchAmongManyTabsIsSlow
 - A click, scroll or typing while the picture shows → goes to the page under it, never the picture.
   Test: TabSwitchStallTests.heavyTabsSwitchWithoutWaitingForThePage
+
+## Before a page shows
+- A sleeping tab woken, one restored after a relaunch, or one whose page stopped and loads again, with a picture of that address in the same light or dark and at the page's size → the picture is in the page's place from the first frame, and the page takes over at once the moment it has drawn, with no fade; never WebKit's white in between.
+  Test: PageSurfaceTests.aWokenTabShowsItsPictureUntilItsPageHasDrawn
+- A tab's picture kept on disk → it knows the address of the page it shows, never of one still on its way, and whether the page was dark, so after a relaunch it stands in only for that page. One kept by an earlier version, which doesn't say so surely, never stands in.
+  Test: PageSurfaceTests.aPictureNeverStandsInForThePageOnItsWay
+  Test: PageSurfaceTests.aPictureKeptByAnEarlierBuildNeverStandsIn
+  Test: PageSurfaceTests.aKeptPictureSaysWhatItIsOf
+- No such picture, or a page opened in front → the page's own card is there until the page has drawn: the place, corners, edge and shadow of a page that has loaded, on a solid ground in the space's color, close to a page's in depth and light or dark as the window is. Never see-through, on clear glass too; a white, gray or black space's is neutral. Never the site's theme color, never white in a dark window. In a private window, Zigzag Mini or an installed app, their plain card.
+  Test: PageSurfaceTests.aPageNotShownYetShowsTheSpacesSurface
+  Test: LoadingCardTests.theCardIsSolidOnClearGlass
+- Nothing drawn after 0.4 seconds → the site's icon, 32 points, fades in at the middle of the page's place with the site's name under it, as the address names it; a site with no icon yet has the globe its row has, which cross-fades to the icon if it comes. A page that draws sooner shows none of it. The progress line is the only thing that moves.
+  Test: LoadingCardTests.theNameComesAfterAMoment
+  Test: LoadingCardTests.whatTheCardSaysByTheWait
+  Test: LoadingCardTests.theSitesIconTakesTheGlobesPlace
+  Test: LoadingCardTests.aNewWaitStartsWithNothingSaid
+- Nothing drawn after 8 seconds and still loading → "Taking longer than usual" under the name; nothing else moves for it. Press Stop → the words go; the icon and name stay.
+  Test: LoadingCardTests.aLongWaitGetsWordsUntilStopped
+- A tab you go to that has been loading for a while → its icon and name are there at once: the wait counts from when its load began.
+  Test: LoadingCardTests.aTabGoneToLateSaysItsNameAtOnce
+  Test: LoadingCardTests.goingToAnotherTabTakesTheCardAtOnce
+- A page's place too small for the name (a small pane) → the icon alone, in the middle.
+  Test: LoadingCardTests.aSmallPlaceHasTheIconAlone
+- The page draws → it cross-fades from its card, in 0.12 seconds; with Reduce Motion, it's there at once.
+  Test: LoadingCardTests.thePageCrossFadesFromItsCard
+- VoiceOver on the card → one element, "Loading" and the site's name, with the words of a long wait after it.
+  Test: LoadingCardTests.voiceOverHearsItOnce
+- Swipe to a space whose page has nothing to show yet → its card slides in on the space's ground, with its icon and name if they show by then, and nothing changes as it lands; a page with a picture slides in as its card.
+  Test: PageSurfaceTests.aSwipeDrawsAPageNotLoadedYetAsTheSurface
+  Test: SpaceSwitchLookTests.aPicturedStripsColorsAreTheLiveStripsAtTheLift
+- A split's sleeping pages woken together → each has its own picture, or its own icon and name, in its own card; while the cards move to their places, the cards without pictures.
+  Test: PageSurfaceTests.aWokenSplitCoversEachPageInItsOwnCard
+- The page never comes → its picture goes when you press Stop, the load fails, or 15 seconds pass, and the card shows without it; clicks go to the page under it all along.
+  Test: PageSurfaceTests.aPictureOfAPageThatNeverComesLetsGo
+- Leave a tab before its page has come → the picture it had stays; the empty page is never pictured.
+  Test: PageSurfaceTests.aPageNotShownYetIsNeverPictured
+- A page that has come but that WebKit doesn't say has drawn (a few words, then nothing more) → seen as it is after 3 seconds at most.
+  Test: PageSurfaceTests.aPageHeldOpenIsSeenSoonAfterItComes
+- The progress line → as on any load.
+- A link or address in the same tab → the page before stays until the new one arrives, as ever; nothing covers it.
+  Test: PageSurfaceTests.aLinkInTheSameTabKeepsThePageBefore
+- A page that can't load (can't connect, timed out, a certificate warning, a proxy or Secure DNS failure, a page that stopped twice, a blocked address) → Zigzag's error page lies on the same card and ground, so only what's on the card changes, in Zigzag's type and buttons, light or dark with its window and never darkened by dark pages: the headline, the site, the message and one row of actions (the main one filled, the other and Details as plain words), with no picture and no wordmark. Only a certificate warning has a mark, a small shield beside its headline, over it in a narrow page. Go Back comes first on a blocked address, as on a certificate warning, and Return presses the first action.
+  Test: PageSurfaceTests.anErrorPageLiesOnTheSpacesSurface
+- Details on the error page → the reason, the system's own words, Copy and, where it's offered, Visit this site anyway open under the actions; nothing above them moves or widens, and a second press closes them. From the keyboard and VoiceOver too, which says whether they're open.
+  Test: PageSurfaceTests.detailsOpenWithoutMovingThePage
+- The error page in a narrow or short page (a split, Zigzag Mini), with long words or a long host name → stays inside the page and scrolls down when it's taller; a long host name stays on one line and loses its start, never the domain it's registered under.
+  Test: PageSurfaceTests.theErrorPageFitsItsPlace
+- The error page's words, and the site's name while a page loads → at least 4.5:1 on every space's card, in inks of the space's color, deeper or paler with Increase Contrast; light or dark as the card is.
+  Test: ErrorPageTests.theWordsReadOnEverySpacesSurface
+- The error page in a private window, Zigzag Mini or an installed app → on the plain card, its words light or dark as the card is.
+  Test: PageSurfaceTests.anErrorPageOnAPlainCardFollowsTheCard
+- The error page in a pop-up window → on the plain page color, light or dark with the window.
+  Test: PageSurfaceTests.aPopUpsErrorPageKeepsItsGround
+- The space's color changes under an error page → its words follow at once.
+  Test: PageSurfaceTests.anErrorPagesWordsFollowTheSpacesColor
+- Back or Forward to an error page → the error page as before, on its card, in the space's colors as they are now, and no visit in History.
+  Test: PageSurfaceTests.anErrorPageComeBackToIsAnErrorPage
+  Test: PageSurfaceTests.anErrorPageSwipedBackToIsAnErrorPage
+- A site's page that comes just as an error page was on its way, or the other way round → each is what it is, whatever the timing or the address.
+  Test: PageSurfaceTests.whicheverPageComesIsWhatItIs
+  Test: PageSurfaceTests.aSitesPageNeverGetsAnErrorPagesScripts
+- A picture of the error page → never stands in for the page at its address.
+  Test: PageSurfaceTests.anErrorPagesPictureNeverStandsInForThePage
+- From loading to the error page, and from the error page to the page (Try Again) → no white between: the card and its ground stay until the page has drawn.
+  Test: PageSurfaceTests.anErrorPageLiesOnTheSpacesSurface
 
 ## Sleeping
 - Leave a tab out of sight for an hour → it sleeps.
@@ -407,6 +518,8 @@
   Test: UnloadedTabTests.aWokenOrRestoredPageStartsNoSoundOnItsOwn
 - A sleeping tab woken, or one restored after a relaunch → its page is the site's page now, not a copy kept from before.
   Test: UnloadedTabTests.aRestoredPageIsTheSitesPageNowNotWebKitsOldCopy
+- A sleeping tab woken, one restored after a relaunch, or a duplicated one, then Back or Forward, by button, menu or swipe, to a route of its page that WebKit no longer tells the page about (reddit) → if the page has drawn nothing for it within a second, the route is loaded from the site, with the history kept; a swipe's picture of it stays until that load has drawn. A page that draws the route itself, and a step to a heading of the same page, load nothing.
+  Test: UnloadedTabTests.backInARestoredTabLoadsARouteThePageNeverDraws
 
 ## Locking the screen
 - Lock the screen, then unlock it → Zigzag's windows show at once as they were, in the same order among other apps'
@@ -454,6 +567,7 @@
   Test: MiniPlayerPageTests.aSoundFromAVideoEndsOnceItStops
 - A page whose only sound is its own camera or microphone (recording, a level meter, playing itself back), even run through Web Audio, while it uses the device → no Now Playing card, and its video doesn't follow into the mini player; its row keeps the speaker WebKit gives it, so a page playing the microphone back can be muted. A file, a game's sound, a call's remote audio or any sound in another frame beside it keeps the card, and so does a page that only says so.
   Test: NowPlayingCaptureTests.aPagePlayingOnlyItsCaptureGetsNoCard
+  Test: NowPlayingCaptureTests.aMicrophoneIsKnownAfterACollection
   Test: NowPlayingCaptureTests.realSoundAndACallsAudioKeepTheirCard
   Test: NowPlayingCaptureTests.theWordIsTakenOnlyWhileADeviceIsInUse
   Test: NowPlayingCaptureTests.aStoppedMicrophonesWordIsDropped
@@ -938,6 +1052,12 @@
 - Let go of a swipe that goes back or forward → the page slides the rest of the way off in 0.18 seconds, starting at the fingers' speed, and the page gone to fills the card, however long it takes to load: never a page left half across or a gap beside it. Its address, name and loading line show at once; its picture holds, and takes clicks and scrolls so none reaches the page that left, until the page itself commits, then fades into it. A load that fails puts the page that was there back under its own name. Trackpad or fingers on the screen, in a split pane and in Zigzag Mini.
   Test: SwipeExitTests.goingSnapsTheRestOfTheWayAndThePageTakesOver
   Test: EverydayFlowsTests.lettingGoNeverWaitsForThePageToLoad
+- The page a swipe left names itself late or again while the page gone to loads → the tab keeps the name of the page gone to.
+  Test: EverydayFlowsTests.aSwipedTabKeepsTheNameOfThePageItGoesTo
+- A swipe to a route of the same page, on a site that keeps its name or says the one it already had → the tab ends on the name the page has.
+  Test: EverydayFlowsTests.aSwipeWithinAPageEndsOnTheNameThePageHas
+- A page with no title, opened after one that has one → the tab goes by its file name, else its site, never by the page before.
+  Test: EverydayFlowsTests.aPageWithNoTitleDoesntKeepTheNameOfThePageBefore
   Test: SwipeExitTests.goingCarriesThePageOnUntilTheNextArrives
   Test: SwipeExitTests.aPageThatNeverArrivesStillGoesBackInPlace
   Test: SwipeExitTests.aNewSwipePutsACarriedPageBackFirst

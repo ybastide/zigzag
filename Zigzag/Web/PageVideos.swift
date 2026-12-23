@@ -270,10 +270,33 @@ final class PageVideos: NSObject, WKScriptMessageHandler {
         frames(in: webView).contains(where: \.playsSound)
     }
 
+    /// The page floats a video in Picture in Picture, by WebKit's own or the page's script.
+    func isFloating(_ webView: WKWebView) -> Bool {
+        webView.isPictureInPictureActive || frames(in: webView).contains { $0.pictureInPicture }
+    }
+
+    /// The page shows a video in full screen itself.
+    func isFullScreen(_ webView: WKWebView) -> Bool {
+        webView.fullscreenState != .notInFullscreen || frames(in: webView).contains { $0.fullScreen }
+    }
+
     /// The page floats a video in Picture in Picture, or shows one in full screen, itself.
     func isPresentingItself(_ webView: WKWebView) -> Bool {
-        webView.isPictureInPictureActive || webView.fullscreenState != .notInFullscreen
-            || frames(in: webView).contains { $0.pictureInPicture || $0.fullScreen }
+        isFloating(webView) || isFullScreen(webView)
+    }
+
+    /// WebKit finished ending the page's out-of-window presentation: its frames' earlier reports no longer count
+    /// as presenting until the page's next report catches up.
+    func presentationEnded(in webView: WKWebView) {
+        let key = ObjectIdentifier(webView)
+        guard var entry = entries[key], entry.webView === webView else { return }
+        entry.frames = entry.frames.mapValues { reported in
+            var frame = reported
+            frame.pictureInPicture = false
+            frame.fullScreen = false
+            return frame
+        }
+        entries[key] = entry
     }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
@@ -509,8 +532,16 @@ final class CaptureSound: NSObject, WKScriptMessageHandler {
         }
         list.length = n;
       };
+      // WebKit makes a new object for a track whose last one was collected, which `captured` doesn't know: a stream's
+      // tracks are kept with it, and an element's stream with the element.
+      const held = new WeakMap();
       const isCapture = (stream) => {
-        try { const tracks = stream.getAudioTracks(); return tracks.length > 0 && tracks.every((t) => call(has, captured, t)); } catch (e) { return false; }
+        try {
+          const tracks = stream.getAudioTracks();
+          if (!(tracks.length > 0 && tracks.every((t) => call(has, captured, t)))) return false;
+          call(put, held, stream, stream.getTracks());
+          return true;
+        } catch (e) { return false; }
       };
       // A same-origin frame this script isn't in (a blank one the page reaches into) may play anything.
       const unseenFrame = () => {
@@ -535,6 +566,7 @@ final class CaptureSound: NSObject, WKScriptMessageHandler {
           each(info.processors, (p) => { if (!call(has, fed, p)) other = true; });
         });
         const heard = (m) => {
+          call(put, held, m, m.srcObject);
           if (m.paused || m.ended || m.muted || !(m.volume > 0)) return;
           if (m.srcObject && isCapture(m.srcObject)) capture = true; else other = true;
         };
@@ -591,7 +623,11 @@ final class CaptureSound: NSObject, WKScriptMessageHandler {
         });
       };
       const take = (stream) => {
-        try { for (const t of stream.getTracks()) call(add, captured, t); } catch (e) {}
+        try {
+          const tracks = stream.getTracks();
+          for (const t of tracks) call(add, captured, t);
+          call(put, held, stream, tracks);
+        } catch (e) {}
         schedule();
         return stream;
       };
