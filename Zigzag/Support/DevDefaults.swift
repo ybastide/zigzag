@@ -5,7 +5,7 @@ import ObjectiveC
 /// Unit tests and test copies (ZIGZAG_DATA_DIR) keep their settings out of the dev build's own defaults: every
 /// `UserDefaults.standard` in the process, AppKit's included, answers from a suite of their own.
 nonisolated enum DevDefaults {
-    private static let testsPrefix = "wang.zigao.zigzag.dev.tests"
+    private static let testsPrefix = "com.github.ybastide.lacet.dev.tests"
     private static let dataPrefix = "ZigzagTests-Data-"
 
     /// Where the test host keeps its settings: one suite per test process, so runs side by side never share one.
@@ -39,7 +39,7 @@ nonisolated enum DevDefaults {
     static func copySuite(dataDir: String) -> String {
         var hash: UInt64 = 0xcbf2_9ce4_8422_2325
         for byte in dataDir.utf8 { hash = (hash ^ UInt64(byte)) &* 0x100_0000_01b3 }
-        return "wang.zigao.zigzag.dev.copy." + String(hash, radix: 16)
+        return "com.github.ybastide.lacet.dev.copy." + String(hash, radix: 16)
     }
 
     /// Runs first thing in main, before anything reads a setting.
@@ -122,7 +122,7 @@ nonisolated enum DevDefaults {
             guard gone(list.dropFirst(suitesPrefix.count)) else { continue }
             let url = temporary.appendingPathComponent(list)
             let names = (try? String(contentsOf: url, encoding: .utf8))?.split(separator: "\n") ?? []
-            for name in names where !name.contains("/") && !name.hasPrefix("wang.zigao.zigzag") {
+            for name in names where !name.contains("/") && !name.hasPrefix("com.github.ybastide.lacet") {
                 let file = preferences.appendingPathComponent("\(name).plist")
                 if let values = NSDictionary(contentsOf: file), values.count == 0 { try? fm.removeItem(at: file) }
             }

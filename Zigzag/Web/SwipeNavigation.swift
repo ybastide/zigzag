@@ -334,7 +334,7 @@ final class SwipeNavigator {
     /// Why fingers on the screen can't swipe here, whichever way, for the report: nil when nothing stops them.
     func touchSwipeRefusal() -> String? {
         guard let webView else { return "no page" }
-        if !Self.isOn { return "swiping is off in Zigzag's settings" }
+        if !Self.isOn { return "swiping is off in Lacet's settings" }
         guard #available(macOS 27, *) else { return "macOS before 27" }
         if !NSEvent.isTouchSwipeNavigationEnabled { return "the Mac's touch setting for swiping between pages is off" }
         if webView.fullscreenState != .notInFullscreen { return "a video in full screen" }
@@ -1352,7 +1352,7 @@ final class SwipeAnswers: NSObject, WKScriptMessageHandler {
         // The room there is now, before the page's listeners or the scroll itself have moved anything.
         let room = null;
         try { room = sideways(e.composedPath()[0] || e.target, getComputedStyle, document.scrollingElement, [document.documentElement, document.body], window.visualViewport); } catch (_) {}
-        // When the scroll came, in wall-clock time: Zigzag drops answers about an earlier gesture.
+        // When the scroll came, in wall-clock time: Lacet drops answers about an earlier gesture.
         const age = now - e.timeStamp, at = Date.now() - (age >= 0 && age < 2000 ? age : 0);
         // Once the page's own listeners have all had it.
         setTimeout(() => {
@@ -1368,12 +1368,12 @@ final class SwipeAnswers: NSObject, WKScriptMessageHandler {
         on = yes;
         if (yes) addEventListener('wheel', heard, { capture: true, passive: true }); else removeEventListener('wheel', heard, true);
       };
-      // Should Zigzag never say the gesture is decided, it stops by itself.
+      // Should Lacet never say the gesture is decided, it stops by itself.
       window.\(listen) = (yes) => {
         if (yes !== undefined) { clearTimeout(off); set(yes); if (yes) off = setTimeout(() => set(false), 10000); }
         return on;
       };
-      // A frame, which Zigzag can't reach: it listens while the pointer is in it.
+      // A frame, which Lacet can't reach: it listens while the pointer is in it.
       if (window !== window.top) {
         set(true);
         addEventListener('mouseover', () => set(true), { capture: true, passive: true });

@@ -30,7 +30,7 @@ struct MiniPDFTests {
 
     private func viewer(in tab: Tab) async throws -> PDFViewerView {
         for _ in 0..<200 where tab.pdfViewer?.document == nil { try await Task.sleep(for: .milliseconds(50)) }
-        return try #require(tab.pdfViewer, "WebKit's viewer showed the PDF, not Zigzag's")
+        return try #require(tab.pdfViewer, "WebKit's viewer showed the PDF, not Lacet's")
     }
 
     /// Zigzag's viewer is in the Mini's own window, and its find, zoom and ⌘0 go to it.

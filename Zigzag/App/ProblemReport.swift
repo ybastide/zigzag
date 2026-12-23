@@ -7,7 +7,7 @@ import AppKit
 /// anything you typed. It's written to a file you can read first, and goes nowhere until you send it.
 @MainActor
 enum ProblemReport {
-    nonisolated static let file = CrashReports.folder.appendingPathComponent("Zigzag Problem Report.txt")
+    nonisolated static let file = CrashReports.folder.appendingPathComponent("Lacet Problem Report.txt")
 
     /// The sheet: email the report, copy the address for any mail app, open an issue on GitHub, or show the report in
     /// Finder to drag in. Copy and Show Report keep it open; Email and GitHub go on from it.
@@ -99,7 +99,7 @@ enum ProblemReport {
     static func issueURL(version: String, macOS: String, model: String) -> URL {
         var parts = URLComponents(string: "https://github.com/ZigaoWang/zigzag/issues/new")!
         parts.queryItems = [URLQueryItem(name: "template", value: "bug_report.yml"),
-                            URLQueryItem(name: "title", value: "Zigzag problem report"),
+                            URLQueryItem(name: "title", value: "Lacet problem report"),
                             URLQueryItem(name: "zigzag-version", value: version),
                             URLQueryItem(name: "macos-version", value: macOS),
                             URLQueryItem(name: "diagnostics", value: "Mac: \(model)")]
@@ -130,14 +130,14 @@ enum ProblemReport {
             + "\n\n\n" + Feedback.versions
         if !inBrowser, let mail = NSSharingService(named: .composeEmail) {
             mail.recipients = [Feedback.address]
-            mail.subject = "Zigzag problem report"
+            mail.subject = "Lacet problem report"
             let items: [Any] = [body] + attachments
             if mail.canPerform(withItems: items) { mail.perform(withItems: items); return }
         }
         var parts = URLComponents()
         parts.scheme = "mailto"
         parts.path = Feedback.address
-        parts.queryItems = [URLQueryItem(name: "subject", value: "Zigzag problem report"), URLQueryItem(name: "body", value: body)]
+        parts.queryItems = [URLQueryItem(name: "subject", value: "Lacet problem report"), URLQueryItem(name: "body", value: body)]
         if let url = parts.url { NSWorkspace.shared.open(url) }
         NSWorkspace.shared.activateFileViewerSelecting([report])
         Toast.show(String(localized: "Attach the report from Finder to your email", comment: "Toast after the problem report email opens; the report is shown in Finder."),
@@ -170,11 +170,11 @@ enum ProblemReport {
 
     /// Everything but the crash reports: versions, the Mac, what's open and the settings that matter.
     static var openNow: String {
-        var lines = ["Zigzag problem report", "Written \(Date().formatted(date: .abbreviated, time: .standard))", ""]
+        var lines = ["Lacet problem report", "Written \(Date().formatted(date: .abbreviated, time: .standard))", ""]
         lines.append(Feedback.versions.trimmingCharacters(in: .whitespacesAndNewlines))
         lines.append("Mac: \(systemValue("hw.model") ?? "unknown"), \(ProcessInfo.processInfo.physicalMemory / 1_073_741_824) GB memory, \(ProcessInfo.processInfo.activeProcessorCount) cores")
         lines.append(displays(NSScreen.screens.map(\.maximumFramesPerSecond), everyPageNear60: FeatureFlags.pagesStartNear60FPS))
-        lines.append("Zigzag running for \(Duration.seconds(ProcessInfo.processInfo.systemUptime - launchUptime).formatted(.units(allowed: [.hours, .minutes], width: .wide)))")
+        lines.append("Lacet running for \(Duration.seconds(ProcessInfo.processInfo.systemUptime - launchUptime).formatted(.units(allowed: [.hours, .minutes], width: .wide)))")
 
         let controllers = WindowManager.shared.controllers
         let tabs = WindowManager.shared.openTabs
@@ -326,14 +326,14 @@ enum ProblemReport {
         let total = input.monitors.values.reduce(0, +)
         let owners = input.monitors.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }
         return ["", "Input, when the report was asked for",
-                "Zigzag in front: \(yesNo(input.appActive))",
+                "Lacet in front: \(yesNo(input.appActive))",
                 "Key window: \(describe(input.key))",
                 "Main window: \(describe(input.main))",
                 "First responder: \(input.firstResponder ?? "none")",
                 "Modal window: \(describe(input.modal))",
                 "Sheets: \(input.sheets.isEmpty ? "none" : input.sheets.joined(separator: ", "))",
                 "Shown windows ignoring the mouse: \(input.ignoringMouse.isEmpty ? "none" : input.ignoringMouse.joined(separator: ", "))",
-                "Zigzag Mini link wake holding windows: \(yesNo(input.miniLinkHolding))",
+                "Lacet Mini link wake holding windows: \(yesNo(input.miniLinkHolding))",
                 "Touch: finger down \(yesNo(input.fingerDown)), hold \(yesNo(input.touchHolding))",
                 "Event monitors: \(total)" + (owners.isEmpty ? "" : " (\(owners.joined(separator: ", ")))")]
     }
@@ -367,13 +367,13 @@ enum ProblemReport {
     /// What went wrong lately, newest last: the heart of the report.
     nonisolated static var recent: String {
         let lines = Diagnostics.lines()
-        return (["", "What happened recently"] + (lines.isEmpty ? ["Nothing went wrong that Zigzag noticed"] : lines))
+        return (["", "What happened recently"] + (lines.isEmpty ? ["Nothing went wrong that Lacet noticed"] : lines))
             .joined(separator: "\n") + "\n"
     }
 
     /// The latest errors in the extensions log, when there are any: an extension that stalls usually says why there.
     nonisolated static var extensionLog: String {
-        let name = Bundle.main.bundleIdentifier?.hasSuffix(".dev") == true ? "Zigzag Dev" : "Zigzag"
+        let name = Bundle.main.bundleIdentifier?.hasSuffix(".dev") == true ? "Lacet Dev" : "Lacet"
         let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/\(name)/extensions.log")
         guard let text = try? String(contentsOf: url, encoding: .utf8), !text.isEmpty else { return "" }
         // Its errors only: the comings and goings of a password manager's connection are noise here.
@@ -394,7 +394,7 @@ enum ProblemReport {
     /// What the main thread was running in Zigzag's last few freezes, when there were any.
     nonisolated static var freezes: String {
         let text = Freezes.recentStacks.trimmingCharacters(in: .whitespacesAndNewlines)
-        return text.isEmpty ? "" : "\nWhat was running when Zigzag froze, latest last\n" + text + "\n"
+        return text.isEmpty ? "" : "\nWhat was running when Lacet froze, latest last\n" + text + "\n"
     }
 
     /// The crash and freeze reports kept on this Mac, read from disk.

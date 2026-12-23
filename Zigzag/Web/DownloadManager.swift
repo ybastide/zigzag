@@ -229,7 +229,7 @@ final class DownloadManager: NSObject {
     private var token: SignalToken?
 
     /// Writes the list in order, off the main thread: a paused download's resume data can be megabytes.
-    private static let writer = DispatchQueue(label: "wang.zigao.zigzag.downloads.save", qos: .utility)
+    private static let writer = DispatchQueue(label: "com.github.ybastide.lacet.downloads.save", qos: .utility)
 
     /// `waiting`: quitting, so the last list is on disk before Zigzag ends.
     private func save(waiting: Bool = false) {
@@ -1080,7 +1080,7 @@ extension DownloadManager: WKDownloadDelegate {
            // The file fetched, after redirects, must be the one the API names.
            ExtensionStore.isPublishedAddonsFile(response.url ?? download.originalRequest?.url, published: published.url) {
             let file = FileManager.default.temporaryDirectory
-                .appendingPathComponent("Zigzag-\(UUID().uuidString)-\(Self.safeFilename(name))")
+                .appendingPathComponent("Lacet-\(UUID().uuidString)-\(Self.safeFilename(name))")
             pendingExtensionInstalls[identifier] = PendingExtensionInstall(file: file, window: window,
                                                                           profile: item(for: download)?.profile ?? Profile.defaultID,
                                                                           hash: published.hash, storeID: published.guid)
@@ -1511,7 +1511,7 @@ extension DownloadManager: WKDownloadDelegate {
     static func markDownloaded(_ file: URL, from source: URL?, page: URL?, isPrivate: Bool) {
         var properties: [String: Any] = [
             kLSQuarantineTypeKey as String: kLSQuarantineTypeWebDownload as String,
-            kLSQuarantineAgentNameKey as String: "Zigzag",
+            kLSQuarantineAgentNameKey as String: "Lacet",
             kLSQuarantineAgentBundleIdentifierKey as String: Bundle.main.bundleIdentifier ?? "app.zigzag",
             kLSQuarantineTimeStampKey as String: Date(),
         ]

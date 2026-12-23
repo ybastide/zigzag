@@ -331,7 +331,7 @@ final class WebNotifications: NSObject, WKScriptMessageHandlerWithReply, UNUserN
     /// `window.Notification`, the standard shape. Pages call it as they would in Safari or Chrome.
     private static let shim = """
     (() => {
-      // Push (notifications while a site is closed) needs a push service Zigzag doesn't have. Saying so up front,
+      // Push (notifications while a site is closed) needs a push service Lacet doesn't have. Saying so up front,
       // as Safari did before it had one, lets a site use ordinary notifications or hide its switch, instead of
       // offering push and then failing ("Couldn't turn on notifications").
       try { delete window.PushManager; } catch (e) {}
@@ -349,7 +349,7 @@ final class WebNotifications: NSObject, WKScriptMessageHandlerWithReply, UNUserN
       let sameSite = window === window.top;
       if (!sameSite) { try { sameSite = window.top.location.origin === location.origin; } catch (e) {} }
       const usable = sameSite && (location.protocol === 'https:' || (location.protocol === 'http:' && local));
-      // Per origin (scheme, host, port); only this origin's answer is sent, from Zigzag's world, before page scripts
+      // Per origin (scheme, host, port); only this origin's answer is sent, from Lacet's world, before page scripts
       // run (WebNotifications.answerSource).
       let permission = !usable || denied ? 'denied' : 'default';
       const listen = EventTarget.prototype.addEventListener, tell = EventTarget.prototype.dispatchEvent, NativeEvent = Event;
@@ -357,7 +357,7 @@ final class WebNotifications: NSObject, WKScriptMessageHandlerWithReply, UNUserN
         listen.call(window, 'zigzag-notification-' + state, () => { if (usable && !denied) permission = state; }, true);
       }
       tell.call(window, new NativeEvent('zigzag-notification-ask'));
-      // Whether the page may ask is Zigzag's to decide, from your own click or key in it; nothing here says otherwise.
+      // Whether the page may ask is Lacet's to decide, from your own click or key in it; nothing here says otherwise.
       const send = (body) => { try { return Promise.resolve(handler.postMessage(body)); } catch (e) { return Promise.resolve(null); } };
       const live = new Map();
       const page = Math.random().toString(36).slice(2, 10);
@@ -430,7 +430,7 @@ final class WebNotifications: NSObject, WKScriptMessageHandlerWithReply, UNUserN
         set onerror(f) { this.#handlers.error = typeof f === 'function' ? f : null; }
       }
       Object.defineProperty(window, 'Notification', { value: Notification, writable: true, configurable: true, enumerable: false });
-      // Clicked or swiped away in Notification Center: Zigzag tells the page here.
+      // Clicked or swiped away in Notification Center: Lacet tells the page here.
       calls.offer('notification', (id, type) => {
         const n = live.get(id);
         if (!n) return;

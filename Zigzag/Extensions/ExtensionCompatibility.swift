@@ -169,7 +169,7 @@ nonisolated enum CompatibilityText {
             return String(localized: "extension.limit.windowsPopup", defaultValue: "Popup windows",
                           comment: "A Chrome extension feature Zigzag limits: extension windows opened as popups.")
         case "extension.limit.runtime":
-            return String(localized: "extension.limit.runtime", defaultValue: "Restarting Zigzag",
+            return String(localized: "extension.limit.runtime", defaultValue: "Restarting Lacet",
                           comment: "A Chrome extension feature Zigzag cannot provide: restarting the browser or reading its package folder.")
         case "extension.limit.runtimeContexts":
             return String(localized: "extension.limit.runtimeContexts", defaultValue: "Open pages (background, popup, side panel and offscreen only; no tabs, subframes, developer tools or document IDs)",

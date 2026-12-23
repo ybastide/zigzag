@@ -424,7 +424,7 @@ enum FilePage {
     main { max-width: calc(var(--measure) + 2 * var(--page-gutter)); margin: 0 auto; padding: 32px var(--page-gutter) 120px; }
     main:is(.text, .json, .csv) { max-width: none; padding: 12px var(--edge) 64px; }
 
-    /* Preview, Raw and Wrap are in Zigzag's bar over the page; these links stay for what the address keeps. */
+    /* Preview, Raw and Wrap are in Lacet's bar over the page; these links stay for what the address keeps. */
     .bar { display: none; }
     .wrap .off, #\(noWrapAnchor):target ~ main .wrap .on { display: none; }
     #\(noWrapAnchor):target ~ main .wrap .off { display: block; }

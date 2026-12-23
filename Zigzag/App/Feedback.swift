@@ -25,12 +25,12 @@ enum Feedback {
         var components = URLComponents()
         components.scheme = "mailto"
         components.path = address
-        components.queryItems = [URLQueryItem(name: "subject", value: "Zigzag feedback"), URLQueryItem(name: "body", value: versions)]
+        components.queryItems = [URLQueryItem(name: "subject", value: "Lacet feedback"), URLQueryItem(name: "body", value: versions)]
         return components.url
     }
 
     /// "Zigzag 0.1.2 (3) beta" and "macOS 26.0.1", then room to write.
-    static var versions: String { "Zigzag \(version) beta\nmacOS \(macOS)\n\n" }
+    static var versions: String { "Lacet \(version) beta\nmacOS \(macOS)\n\n" }
 
     /// "0.1.2 (3)".
     static var version: String {

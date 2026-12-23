@@ -156,7 +156,7 @@ struct WindowLeakTests {
     }
 
     @Test func aZigzagMini() async throws {
-        try await expectFreed("Zigzag Mini", close: .shiftCommandW) { controller in
+        try await expectFreed("Lacet Mini", close: .shiftCommandW) { controller in
             let tab = try #require(controller.tabManager.selectedTab)
             let mini = MiniWindowController.open(fromPage: nil, configuration: nil, opener: tab, in: controller, by: .page)
             try await Task.sleep(for: .milliseconds(400))

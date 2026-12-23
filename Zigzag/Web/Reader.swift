@@ -547,7 +547,7 @@ enum Reader {
             /* One line of the text: every space between blocks is a share of it. */
             --line: calc(var(--leading) * 1rem);
             font-size: var(--size, 20px);
-            /* The page's margins: Zigzag's page gutter in a small window, generous in a big one. */
+            /* The page's margins: Lacet's page gutter in a small window, generous in a big one. */
             --gutter: clamp(\(Int(Tokens.Page.gutter))px, 6vw, 112px);
             /* How far pictures may run past the text on each side: what the window leaves, up to 8rem. */
             --bleed: clamp(0px, (100vw - var(--measure, 34rem)) / 2 - var(--gutter), 8rem);

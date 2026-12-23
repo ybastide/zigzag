@@ -6,6 +6,7 @@ Estas são as notas de versão do Zigzag em português do Brasil, traduzidas do 
 
 ### Novo
 - Uma página de uma pasta dinâmica que não está carregada agora tem um botão para tirá-la da pasta: clique uma vez no × de uma página para descarregá-la e outra vez para removê-la. Uma página que você removeu continua fora na próxima atualização da pasta.
+- Este fork agora se chama Lacet e tem seu próprio ícone, como a política de marcas do Zigzag pede aos forks. Os ajustes e os dados ficam em uma pasta própria, separados dos do Zigzag.
 
 ### Corrigido
 - Apps de IA não podem mais enviar outros arquivos que guardam seus segredos, mesmo que você permitisse: arquivos `.env`, chaves privadas, histórico do shell, pastas de credenciais como `~/.aws` e `~/.config`, dados de gerenciadores de senhas, Mail, Mensagens e dados privados de outros apps. Antes, só as chaves, as chaves SSH e GPG, os dados do Zigzag e os perfis de outros navegadores eram retidos. Quando um app pede para enviar um único arquivo, a pergunta agora também mostra onde ele está, não só o nome.

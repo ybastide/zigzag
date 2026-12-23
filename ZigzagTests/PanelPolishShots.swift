@@ -110,7 +110,7 @@ struct PanelPolishShots {
             let bundle = try #require(Bundle(path: Bundle.main.path(forResource: language, ofType: "lproj") ?? ""))
             func word(_ key: String) -> String { bundle.localizedString(forKey: key, value: nil, table: nil) }
             let title = String(format: word("Go back to %@?"), "0.99.0")
-            let message = String(format: word("Zigzag restarts in %@ with your spaces, tabs and history from before the update. What you have now is saved in a backup."), "0.99.0")
+            let message = String(format: word("Lacet restarts in %@ with your spaces, tabs and history from before the update. What you have now is saved in a backup."), "0.99.0")
             for dark in [false, true] {
                 let (window, host) = Self.host(NSSize(width: 640, height: 440), dark: dark, margin: 0)
                 defer { window.close() }
@@ -1200,7 +1200,7 @@ struct PanelPolishShots {
         let space = Library.shared.spaces[0].id
         let keeps = "Your tabs and spaces will be right here when you open it again."
         let fresh = "Your tabs and spaces are saved, and History › Reopen Last Session brings them back."
-        let downloads = "%lld downloads are still in progress. They pause, and you can resume them from Downloads when you open Zigzag again."
+        let downloads = "%lld downloads are still in progress. They pause, and you can resume them from Downloads when you open Lacet again."
         let cancelled = "%lld more downloads can’t be paused, so they will be canceled when you quit."
         for language in ["de", "ru"] {
             let bundle = try #require(Bundle(path: Bundle.main.path(forResource: language, ofType: "lproj") ?? ""))
@@ -1210,7 +1210,7 @@ struct PanelPolishShots {
                                            ("mixed", Words.sentences(String.localizedStringWithFormat(word(downloads), 2), String.localizedStringWithFormat(word(cancelled), 1)), true)] {
                 #expect(message != keeps && message != fresh, "\(language) \(which) not translated")
                 try Self.onQuitWindow(space: space, size: NSSize(width: 1100, height: 720), sidebar: true, dark: dark) { host in
-                    ConfirmSheet.show(in: host, title: word("Quit Zigzag?"), message: message, confirmTitle: word("Quit"),
+                    ConfirmSheet.show(in: host, title: word("Quit Lacet?"), message: message, confirmTitle: word("Quit"),
                                       picture: NSApp.applicationIconImage) { _ in }
                     try Self.measureQuit(in: host, name: "\(language) \(which)", file: "quit-\(language)-\(which)", measured: nil, twoLines: false)
                 }

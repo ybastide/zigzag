@@ -124,7 +124,7 @@ nonisolated final class ProxyTunnel: @unchecked Sendable {
 
     private func failed(_ error: Error) {
         listener.cancel()
-        onFailure(ProxyFailure(error: "net::ERR_PROXY_CONNECTION_FAILED", details: "Zigzag's proxy script runner stopped: \(error)", fatal: true))
+        onFailure(ProxyFailure(error: "net::ERR_PROXY_CONNECTION_FAILED", details: "Lacet's proxy script runner stopped: \(error)", fatal: true))
         onStopped()
     }
 
@@ -279,7 +279,7 @@ nonisolated final class ProxyTunnel: @unchecked Sendable {
         let given = lines.dropFirst().first { $0.lowercased().hasPrefix("proxy-authorization:") }
             .map { $0.dropFirst("proxy-authorization:".count).split(separator: " ", omittingEmptySubsequences: true) }
         guard let given, given.count == 2, given[0].lowercased() == "basic", given[1] == expected else {
-            try? await client.send(Data("HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"Zigzag\"\r\nContent-Length: 0\r\n\r\n".utf8))
+            try? await client.send(Data("HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"Lacet\"\r\nContent-Length: 0\r\n\r\n".utf8))
             return
         }
         guard let (host, port) = ProxyScript.hostPort(String(request[1]), defaultPort: 443) else {

@@ -10,7 +10,7 @@ enum DiaImporter {
         var problems: [ImportProblem] = []
     }
 
-    private static let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "Zigzag", category: "import")
+    private static let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "Lacet", category: "import")
 
     static let fileName = "StorableProfileContainers.json"
 

@@ -951,7 +951,7 @@ final class Autofill: NSObject, WKScriptMessageHandler {
     if (index < 0) return { index: -1 };
     const password = candidates[index];
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-    // Marked as filled by Zigzag, so sending the form still names the login just saved.
+    // Marked as filled by Lacet, so sending the form still names the login just saved.
     const filled = (window.__zigzagFilled = window.__zigzagFilled || new WeakSet());
     for (const el of targets) {
       filled.add(el);
@@ -1127,7 +1127,7 @@ final class Autofill: NSObject, WKScriptMessageHandler {
     const remember = typeof mark === 'undefined' || mark === true;
     const set = (el, value) => {
       const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-      // Filled by Zigzag, as you asked: signing in with it counts as your login.
+      // Filled by Lacet, as you asked: signing in with it counts as your login.
       if (remember) (window.__zigzagFilled = window.__zigzagFilled || new WeakSet()).add(el);
       el.focus();
       setter.call(el, value);

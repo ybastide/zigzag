@@ -710,7 +710,7 @@ enum PageTranslator {
       const queueLimit = 30000;
       // The pieces handed out last, and their text then: a piece the page changed since isn't written over.
       let nodes = [], expected = [];
-      // Each node's own text, and the translation Zigzag wrote in it.
+      // Each node's own text, and the translation Lacet wrote in it.
       let originals = new WeakMap(), ours = new WeakMap();
       // Nodes holding a translation, for Show Original; nodes still to translate, each with the element it's measured
       // by; added elements still to translate.
@@ -756,7 +756,7 @@ enum PageTranslator {
         for (const record of records) {
           if (record.type === 'characterData') {
             const node = record.target;
-            // Zigzag's own translation going in.
+            // Lacet's own translation going in.
             if (ours.get(node) === node.nodeValue) continue;
             // The page wrote new text: that's its original now.
             ours.delete(node);

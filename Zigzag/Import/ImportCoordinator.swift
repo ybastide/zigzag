@@ -145,7 +145,7 @@ enum ImportCoordinator {
     static func profileSources(in directory: ProfileDirectory = Library.shared.directory) -> [Source] {
         let yours = directory.all.filter { !$0.isHeadless }
         guard yours.count > 1 else { return [] }
-        return yours.map { Source(kind: .profile($0.id), name: "Zigzag (\($0.displayName))", bundleID: nil) }
+        return yours.map { Source(kind: .profile($0.id), name: "Lacet (\($0.displayName))", bundleID: nil) }
     }
 
     /// What the Import window lists: the browsers on this Mac, then your other profiles.

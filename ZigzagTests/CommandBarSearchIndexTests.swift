@@ -407,7 +407,7 @@ struct CommandBarSearchIndexTests {
             (URL(string: "https://news.ycombinator.com/item")!, "HN item"),
             (URL(string: "https://news.ycombinator.com/")!, "HN"),
             (URL(string: "https://gist.github.com/x")!, "Gist"),
-            (URL(string: "https://github.com/zigzag/app")!, "Zigzag"),
+            (URL(string: "https://github.com/zigzag/app")!, "Lacet"),
             (URL(string: "https://docs.example.com/guide")!, "Docs"),
             (URL(string: "https://a.b.example.co.uk/path")!, "UK"),
             (URL(string: "https://staging.example.com:8080/app")!, "Staging"),
@@ -434,7 +434,7 @@ struct CommandBarSearchIndexTests {
             (HistoryEntry(url: URL(string: "https://www.nytimes.com/")!, title: "Times", visitCount: 5, lastVisit: now), 19),
             (HistoryEntry(url: URL(string: "https://en.wikipedia.org/wiki/Swift")!, title: "Swift", visitCount: 4, lastVisit: now), 15),
             (HistoryEntry(url: URL(string: "https://stackoverflow.com/")!, title: "Stack Overflow", visitCount: 3, lastVisit: now), 12),
-            (HistoryEntry(url: URL(string: "https://github.com/zigzag/app")!, title: "Zigzag", visitCount: 8, lastVisit: now), 9),
+            (HistoryEntry(url: URL(string: "https://github.com/zigzag/app")!, title: "Lacet", visitCount: 8, lastVisit: now), 9),
             (HistoryEntry(url: URL(string: "https://www.bbc.co.uk/")!, title: "BBC", visitCount: 2, lastVisit: now), 6)
         ]
         let texts = ["g", "gi", "git", "github", "gist", "news", "wiki", "www.wiki", "wikip", "pedia", "hub",

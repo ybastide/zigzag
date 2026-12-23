@@ -574,7 +574,7 @@ mark { background: none; color: inherit; font-weight: 600; }
 </main>
 <script nonce="%NONCE%">
 const ask = (body) => window.webkit.messageHandlers.%HANDLER%.postMessage(body);
-// Zigzag's words, in its language; fill() puts in what {n}, {from}, {to} or {query} stand for.
+// Lacet's words, in its language; fill() puts in what {n}, {from}, {to} or {query} stand for.
 const words = %WORDS%;
 const fill = (text, values) => text.replace(/\{(\w+)\}/g, (m, k) => (k in values ? String(values[k]) : m));
 const pages = (n) => fill(n === 1 ? words.page : words.pages, { n });
@@ -1011,11 +1011,11 @@ document.addEventListener('keydown', async (e) => {
 query.addEventListener('input', () => selectAll(false));
 query.addEventListener('focus', () => selectAll(false));
 
-// Clear History…: a menu as Zigzag's panels draw it, opened by click, Return or the arrow keys, walked with the arrows.
+// Clear History…: a menu as Lacet's panels draw it, opened by click, Return or the arrow keys, walked with the arrows.
 const menu = document.getElementById('clearMenu');
 const clearButton = document.getElementById('clearButton');
 const items = [...menu.querySelectorAll('[role="menuitem"]')];
-// It leaves as Zigzag's menus do: quicker and subtler than it came, then gone.
+// It leaves as Lacet's menus do: quicker and subtler than it came, then gone.
 const setMenu = (open, focusFirst) => {
   if (!open && menu.classList.contains('open')) {
     menu.classList.add('closing');

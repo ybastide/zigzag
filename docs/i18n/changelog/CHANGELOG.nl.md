@@ -6,6 +6,7 @@ Dit zijn de release notes van Zigzag in het Nederlands, vertaald uit CHANGELOG.m
 
 ### Nieuw
 - Een pagina van een livemap die niet is geladen, heeft nu een knop om haar uit de map te halen: klik één keer op de × van een pagina om haar uit het geheugen te halen, en nog een keer om haar te verwijderen. Een pagina die je hebt verwijderd, blijft weg wanneer de map de volgende keer wordt bijgewerkt.
+- Deze fork heet nu Lacet en heeft een eigen symbool, zoals het merkenbeleid van Zigzag van forks vraagt. Instellingen en gegevens staan in een eigen map, los van die van Zigzag.
 
 ### Opgelost
 - AI-apps kunnen meer van de bestanden met je geheimen niet meer uploaden, zelfs niet als je het zou toestaan: `.env`-bestanden, privésleutels, shellgeschiedenis, mappen met inloggegevens zoals `~/.aws` en `~/.config`, gegevens van wachtwoordmanagers, Mail, Berichten en privégegevens van andere apps. Voorheen werden alleen sleutelhangers, SSH- en GPG-sleutels, de gegevens van Zigzag en de profielen van andere browsers tegengehouden. Wanneer een app vraagt om één bestand te uploaden, toont de vraag nu ook waar het staat, niet alleen de naam.

@@ -115,7 +115,7 @@ pids=()
 # Ends what this run left running, however it ends: only processes whose executable is in this worktree's build, and
 # the helpers launchd started for this run's test hosts (WebKit's too), which it doesn't always end with them.
 products="$PWD/$dd/Build/Products/"
-app="${products}Debug/Zigzag.app"
+app="${products}Debug/Lacet.app"
 hosts="$logs/hosts"
 # Processes whose executable path starts with $1.
 running_from() {
@@ -145,7 +145,7 @@ cleanup() {
     list="$(getconf DARWIN_USER_TEMP_DIR)ZigzagTests-Suites-$host"
     [ -f "$list" ] || continue
     while read -r suite; do
-      case "$suite" in ""|*/*|wang.zigao.zigzag*) continue ;; esac
+      case "$suite" in ""|*/*|com.github.ybastide.lacet*) continue ;; esac
       file="$HOME/Library/Preferences/$suite.plist"
       [ "$(plutil -convert json -o - "$file" 2>/dev/null)" = "{}" ] && rm -f "$file"
     done < "$list"
@@ -163,7 +163,7 @@ trap 'exit 130' INT TERM
 hang_minutes=${ZZ_HANG_MINUTES:-8}
 # The shard's test hosts: this build's Zigzag started with its ZZ_TEST_SHARD.
 shard_hosts() {
-  for host in $(running_from "$app/Contents/MacOS/Zigzag"); do
+  for host in $(running_from "$app/Contents/MacOS/Lacet"); do
     ps -E -o command= -p "$host" 2>/dev/null | grep -q -E "(^| )ZZ_TEST_SHARD=$1( |$)" && echo "$host"
   done
 }
@@ -230,7 +230,7 @@ watch_shard() {
 }
 watchers=()
 # The test hosts are gone by the end, so their IDs are noted while they run.
-(while :; do running_from "$app/Contents/MacOS/Zigzag" >> "$hosts"; sleep 1; done) &
+(while :; do running_from "$app/Contents/MacOS/Lacet" >> "$hosts"; sleep 1; done) &
 sampler=$!
 for shard in $(ls "$logs" | grep -E '^shard-([0-9]+|pseudo)$' | sed "s|^|$logs/|"); do
   # The pseudo shard's test host starts with every string pseudo-localized.

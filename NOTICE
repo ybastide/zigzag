@@ -13,5 +13,9 @@ Zigao Wang, all rights reserved. See TRADEMARKS.md. They include, among others:
   site/assets/ (icons, favicon, wordmark, og.png)         the website's icon, logo and preview image
   Zigzag/Design/Brand.swift, WordmarkView                 the shapes of the logo and wordmark as drawn in the app
 
+This fork, Lacet, replaced the app icon, scripts/make_icon.swift and the shapes drawn by Zigzag/Design/Brand.swift
+with its own, which are not Zigao Wang's trademarks. The other files above are kept as upstream's and are not
+part of the built app.
+
 Third-party works that Zigzag bundles or builds on are listed, with their own licenses, in
 THIRD_PARTY_NOTICES.md.

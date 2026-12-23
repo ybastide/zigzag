@@ -1141,10 +1141,10 @@ struct BookmarkFolderTests {
         var summary = ImportCoordinator.Summary(source: "Passwords.csv")
         summary.passwords = 2
         summary.keptPasswords = 3
-        #expect(summary.sentence == "Imported 2 passwords from Passwords.csv. Kept 3 passwords already in Zigzag instead of the imported ones.")
+        #expect(summary.sentence == "Imported 2 passwords from Passwords.csv. Kept 3 passwords already in Lacet instead of the imported ones.")
         summary.passwords = 0
         summary.keptPasswords = 1
-        #expect(summary.sentence == "Nothing new to bring over from Passwords.csv. Kept 1 password already in Zigzag instead of the imported one.")
+        #expect(summary.sentence == "Nothing new to bring over from Passwords.csv. Kept 1 password already in Lacet instead of the imported one.")
     }
 }
 
@@ -1465,15 +1465,15 @@ struct PreviousAppTests {
         try manager.createDirectory(at: contents.appendingPathComponent("Frameworks/Kit/Versions/A"), withIntermediateDirectories: true)
         let plist = try PropertyListSerialization.data(fromPropertyList: ["CFBundleShortVersionString": version, "CFBundleVersion": build, "CFBundleIdentifier": id], format: .xml, options: 0)
         try plist.write(to: contents.appendingPathComponent("Info.plist"))
-        try "build \(build)".write(to: contents.appendingPathComponent("MacOS/Zigzag"), atomically: true, encoding: .utf8)
+        try "build \(build)".write(to: contents.appendingPathComponent("MacOS/Lacet"), atomically: true, encoding: .utf8)
         try manager.createSymbolicLink(atPath: contents.appendingPathComponent("Frameworks/Kit/Versions/Current").path, withDestinationPath: "A")
         let value = Array("signed".utf8)
-        #expect(setxattr(contents.appendingPathComponent("MacOS/Zigzag").path, "com.example.test", value, value.count, 0, 0) == 0)
+        #expect(setxattr(contents.appendingPathComponent("MacOS/Lacet").path, "com.example.test", value, value.count, 0, 0) == 0)
         return url
     }
 
     private func executable(_ app: URL) -> String? {
-        try? String(contentsOf: app.appendingPathComponent("Contents/MacOS/Zigzag"), encoding: .utf8)
+        try? String(contentsOf: app.appendingPathComponent("Contents/MacOS/Lacet"), encoding: .utf8)
     }
 
     private func makeBackup(_ name: String, in root: URL) throws {
@@ -1493,7 +1493,7 @@ struct PreviousAppTests {
         #expect(executable(kept.url) == "build 190")
         // The copy is as it was: links stay links, attributes come along.
         #expect((try? manager.destinationOfSymbolicLink(atPath: kept.url.appendingPathComponent("Contents/Frameworks/Kit/Versions/Current").path)) == "A")
-        #expect(getxattr(kept.url.appendingPathComponent("Contents/MacOS/Zigzag").path, "com.example.test", nil, 0, 0, 0) == 6)
+        #expect(getxattr(kept.url.appendingPathComponent("Contents/MacOS/Lacet").path, "com.example.test", nil, 0, 0, 0) == 6)
         #expect((try? PreviousApp.folder(in: root).resourceValues(forKeys: [.isExcludedFromBackupKey]))?.isExcludedFromBackup == true)
 
         // The same build again copies nothing.
@@ -1506,7 +1506,7 @@ struct PreviousAppTests {
         #expect(PreviousApp.keep(second, in: root))
         #expect(PreviousApp.kept(in: root)?.build == "195")
         #expect(!manager.fileExists(atPath: kept.url.appendingPathComponent("mark").path))
-        #expect(try manager.contentsOfDirectory(atPath: PreviousApp.folder(in: root).path) == ["Zigzag"])
+        #expect(try manager.contentsOfDirectory(atPath: PreviousApp.folder(in: root).path) == ["Lacet"])
     }
 
     @Test func anAppThatCantBeReadLeavesTheKeptOne() throws {
@@ -1560,7 +1560,7 @@ struct PreviousAppTests {
     @Test func swapPutsTheKeptAppInPlaceInOneStep() throws {
         let root = try makeRoot(), apps = try makeRoot()
         defer { try? manager.removeItem(at: root); try? manager.removeItem(at: apps) }
-        let app = try makeApp(at: apps.appendingPathComponent("Zigzag.app"), version: "1.0.0-beta.15", build: "195")
+        let app = try makeApp(at: apps.appendingPathComponent("Lacet.app"), version: "1.0.0-beta.15", build: "195")
         try makeApp(at: apps.appendingPathComponent("Old.app"), version: "1.0.0-beta.11", build: "190")
         PreviousApp.keep(apps.appendingPathComponent("Old.app"), in: root)
         try manager.removeItem(at: apps.appendingPathComponent("Old.app"))
@@ -1576,25 +1576,25 @@ struct PreviousAppTests {
         #expect(executable(kept.url) == "build 190")
         PreviousApp.setAside(outgoing, in: root)
         #expect(PreviousApp.kept(in: root)?.build == "195")
-        #expect(try manager.contentsOfDirectory(atPath: apps.path) == ["Zigzag.app"])
+        #expect(try manager.contentsOfDirectory(atPath: apps.path) == ["Lacet.app"])
     }
 
     @Test func aCopyThatFailsTheCheckLeavesTheAppAsItWas() throws {
         let root = try makeRoot(), apps = try makeRoot()
         defer { try? manager.removeItem(at: root); try? manager.removeItem(at: apps) }
-        let app = try makeApp(at: apps.appendingPathComponent("Zigzag.app"), version: "1.0.0-beta.15", build: "195")
+        let app = try makeApp(at: apps.appendingPathComponent("Lacet.app"), version: "1.0.0-beta.15", build: "195")
         try makeApp(at: apps.appendingPathComponent("Old.app"), version: "1.0.0-beta.11", build: "190")
         PreviousApp.keep(apps.appendingPathComponent("Old.app"), in: root)
         try manager.removeItem(at: apps.appendingPathComponent("Old.app"))
         let kept = try #require(PreviousApp.kept(in: root))
         #expect(throws: PreviousApp.Failure.notSigned) { try PreviousApp.swap(into: app, from: kept.url) { _ in false } }
         #expect(executable(app) == "build 195")
-        #expect(try manager.contentsOfDirectory(atPath: apps.path) == ["Zigzag.app"])
+        #expect(try manager.contentsOfDirectory(atPath: apps.path) == ["Lacet.app"])
     }
 
     @Test func aFolderThatCantBeWrittenLeavesTheAppAsItWas() throws {
         let root = try makeRoot(), apps = try makeRoot()
-        let app = try makeApp(at: apps.appendingPathComponent("Zigzag.app"), version: "1.0.0-beta.15", build: "195")
+        let app = try makeApp(at: apps.appendingPathComponent("Lacet.app"), version: "1.0.0-beta.15", build: "195")
         let old = try makeRoot()
         try makeApp(at: old.appendingPathComponent("Old.app"), version: "1.0.0-beta.11", build: "190")
         PreviousApp.keep(old.appendingPathComponent("Old.app"), in: root)
@@ -1606,7 +1606,7 @@ struct PreviousAppTests {
         }
         #expect(throws: PreviousApp.Failure.self) { try PreviousApp.swap(into: app, from: kept.url) { _ in true } }
         #expect(executable(app) == "build 195")
-        #expect(try manager.contentsOfDirectory(atPath: apps.path) == ["Zigzag.app"])
+        #expect(try manager.contentsOfDirectory(atPath: apps.path) == ["Lacet.app"])
     }
 
     /// Only the app this version was updated from, and only with the newest backup: never one from further back.
@@ -1724,7 +1724,7 @@ struct PreviousAppTests {
     @Test func goingBackNeedsRoomForTheDataAndTheCopy() throws {
         let root = try makeRoot(), apps = try makeRoot()
         defer { try? manager.removeItem(at: root); try? manager.removeItem(at: apps) }
-        let app = try makeApp(at: apps.appendingPathComponent("Zigzag.app"), version: "1.0.0-beta.15", build: "195")
+        let app = try makeApp(at: apps.appendingPathComponent("Lacet.app"), version: "1.0.0-beta.15", build: "195")
         try makeApp(at: apps.appendingPathComponent("Old.app"), version: "1.0.0-beta.11", build: "190")
         PreviousApp.keep(apps.appendingPathComponent("Old.app"), in: root)
         try makeBackup("2026-12-07T18-52-00Z 1.0.0-beta.11", in: root)
@@ -1738,7 +1738,7 @@ struct PreviousAppTests {
     @Test func unswapPutsTheAppBackAsItWas() throws {
         let root = try makeRoot(), apps = try makeRoot()
         defer { try? manager.removeItem(at: root); try? manager.removeItem(at: apps) }
-        let app = try makeApp(at: apps.appendingPathComponent("Zigzag.app"), version: "1.0.0-beta.15", build: "195")
+        let app = try makeApp(at: apps.appendingPathComponent("Lacet.app"), version: "1.0.0-beta.15", build: "195")
         let old = try makeRoot()
         defer { try? manager.removeItem(at: old) }
         try makeApp(at: old.appendingPathComponent("Old.app"), version: "1.0.0-beta.11", build: "190")
@@ -1748,7 +1748,7 @@ struct PreviousAppTests {
         #expect(executable(app) == "build 190")
         #expect(PreviousApp.unswap(swapped))
         #expect(executable(app) == "build 195")
-        #expect(try manager.contentsOfDirectory(atPath: apps.path) == ["Zigzag.app"])
+        #expect(try manager.contentsOfDirectory(atPath: apps.path) == ["Lacet.app"])
         #expect(PreviousApp.kept(in: root)?.build == "190")
     }
 
@@ -1756,13 +1756,13 @@ struct PreviousAppTests {
     @Test func leftoversBesideTheAppAreClearedOnlyIfTheyreZigzags() throws {
         let apps = try makeRoot()
         defer { try? manager.removeItem(at: apps) }
-        let app = try makeApp(at: apps.appendingPathComponent("Zigzag.app"), version: "1.0.0", build: "200")
-        try makeApp(at: apps.appendingPathComponent(".Zigzag.app.going-back-1"), version: "1.0.0", build: "190")
-        try makeApp(at: apps.appendingPathComponent(".Zigzag.app.outgoing-2"), version: "1.0.0", build: "190")
-        try makeApp(at: apps.appendingPathComponent(".Zigzag.app.going-back-3"), version: "1.0.0", build: "190", id: "com.example.other")
-        try makeApp(at: apps.appendingPathComponent(".Zigzag.app.mine"), version: "1.0.0", build: "190")
+        let app = try makeApp(at: apps.appendingPathComponent("Lacet.app"), version: "1.0.0", build: "200")
+        try makeApp(at: apps.appendingPathComponent(".Lacet.app.going-back-1"), version: "1.0.0", build: "190")
+        try makeApp(at: apps.appendingPathComponent(".Lacet.app.outgoing-2"), version: "1.0.0", build: "190")
+        try makeApp(at: apps.appendingPathComponent(".Lacet.app.going-back-3"), version: "1.0.0", build: "190", id: "com.example.other")
+        try makeApp(at: apps.appendingPathComponent(".Lacet.app.mine"), version: "1.0.0", build: "190")
         PreviousApp.clearLeftovers(beside: app, bundleID: "com.example.zigzag")
-        #expect(Set(try manager.contentsOfDirectory(atPath: apps.path)) == ["Zigzag.app", ".Zigzag.app.going-back-3", ".Zigzag.app.mine"])
+        #expect(Set(try manager.contentsOfDirectory(atPath: apps.path)) == ["Lacet.app", ".Lacet.app.going-back-3", ".Lacet.app.mine"])
     }
 
     /// The version gone back from is skipped by background checks; a newer skip already there stays.

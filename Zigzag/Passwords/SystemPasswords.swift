@@ -845,7 +845,7 @@ enum PasswordsLog {
     /// The file's folder; none while tests run.
     nonisolated static let folder: URL? = {
         guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return nil }
-        let name = Bundle.main.bundleIdentifier?.hasSuffix(".dev") == true ? "Library/Logs/Zigzag Dev" : "Library/Logs/Zigzag"
+        let name = Bundle.main.bundleIdentifier?.hasSuffix(".dev") == true ? "Library/Logs/Lacet Dev" : "Library/Logs/Lacet"
         return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(name, isDirectory: true)
     }()
     nonisolated static let fileName = "passwords.log"
@@ -869,7 +869,7 @@ enum PasswordsLog {
         if !started {
             started = true
             let info = Bundle.main.infoDictionary
-            lines.insert("launch \(ProcessInfo.processInfo.operatingSystemVersionString) Zigzag \(info?["CFBundleShortVersionString"] as? String ?? "?") (\(info?["CFBundleVersion"] as? String ?? "?"))", at: 0)
+            lines.insert("launch \(ProcessInfo.processInfo.operatingSystemVersionString) Lacet \(info?["CFBundleShortVersionString"] as? String ?? "?") (\(info?["CFBundleVersion"] as? String ?? "?"))", at: 0)
         }
         let now = Date(), taken = lines
         queue.async {

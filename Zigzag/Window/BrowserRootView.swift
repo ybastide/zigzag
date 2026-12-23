@@ -4051,7 +4051,7 @@ final class BrowserRootView: SpaceFrameView {
     /// The hidden sidebar's edge, step by step (met, decided, tucked away and why), in the Mac's own log, so a
     /// flicker on someone's Mac can be read afterward: `log show --predicate 'category == "sidebar-edge"'`. Positions
     /// and timings only, a few lines each time the sidebar comes or goes.
-    static let edgeLog = Logger(subsystem: "wang.zigao.zigzag", category: "sidebar-edge")
+    static let edgeLog = Logger(subsystem: "com.github.ybastide.lacet", category: "sidebar-edge")
     /// Whether the window's sidebar edge lies on its screen's edge, where the pointer stops (for the log).
     private var windowMeetsScreenEdge: Bool {
         guard let window, let screen = window.screen else { return false }

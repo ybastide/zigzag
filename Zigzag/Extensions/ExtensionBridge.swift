@@ -264,7 +264,7 @@ final class ExtensionBridge {
 nonisolated struct BridgeError: Error {
     let message: String
     init(_ message: String) { self.message = message }
-    static func unsupported(_ ns: String, _ fn: String) -> BridgeError { BridgeError("\(ns).\(fn) isn't available in Zigzag") }
+    static func unsupported(_ ns: String, _ fn: String) -> BridgeError { BridgeError("\(ns).\(fn) isn't available in Lacet") }
     /// What a call gets once its profile's extensions are shut down.
     static let gone = BridgeError("The profile is gone")
 }

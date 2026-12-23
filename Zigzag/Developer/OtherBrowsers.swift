@@ -17,7 +17,7 @@ enum OtherBrowsers {
         return browsers(among: NSWorkspace.shared.urlsForApplications(toOpen: page).filter(opensPages.contains)) { Bundle(url: $0)?.bundleIdentifier }
     }
 
-    static func browsers(among apps: [URL], own: String = Bundle.main.bundleIdentifier ?? "wang.zigao.zigzag", bundleID: (URL) -> String?) -> [Browser] {
+    static func browsers(among apps: [URL], own: String = Bundle.main.bundleIdentifier ?? "com.github.ybastide.lacet", bundleID: (URL) -> String?) -> [Browser] {
         // Every Zigzag there is shares the first three parts of its name: this one, a test copy, a site's own app.
         let family = own.split(separator: ".").prefix(3).joined(separator: ".")
         var seen = Set<String>()

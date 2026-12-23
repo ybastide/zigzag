@@ -16,7 +16,7 @@ import Foundation
 
 nonisolated enum PictureService {
     /// The helper's bundle identifier, which is also its service name.
-    static let name = "wang.zigao.zigzag.imagedecoder"
+    static let name = "com.github.ybastide.lacet.imagedecoder"
 
     /// The interface both ends use: the reply may carry a `DecodedPicture` and nothing else.
     static func interface() -> NSXPCInterface {

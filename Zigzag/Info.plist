@@ -97,14 +97,14 @@
 		</dict>
 		<dict>
 			<key>CFBundleTypeName</key>
-			<string>Zigzag Backup</string>
+			<string>Lacet Backup</string>
 			<key>CFBundleTypeRole</key>
 			<string>Viewer</string>
 			<key>LSHandlerRank</key>
 			<string>Owner</string>
 			<key>LSItemContentTypes</key>
 			<array>
-				<string>wang.zigao.zigzag.backup</string>
+				<string>com.github.ybastide.lacet.backup</string>
 			</array>
 		</dict>
 		<dict>
@@ -168,10 +168,10 @@
 			<key>CFBundleTypeRole</key>
 			<string>Viewer</string>
 			<key>CFBundleURLName</key>
-			<string>Zigzag web app</string>
+			<string>Lacet web app</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
-				<string>zigzag-webapp</string>
+				<string>lacet-webapp</string>
 			</array>
 		</dict>
 	</array>
@@ -195,9 +195,9 @@
 	<key>NSCameraUsageDescription</key>
 	<string>Websites you visit can ask to use your camera.</string>
 	<key>NSContactsUsageDescription</key>
-	<string>Zigzag fills your name, email, phone and address into forms from your own card in Contacts.</string>
+	<string>Lacet fills your name, email, phone and address into forms from your own card in Contacts.</string>
 	<key>NSDownloadsFolderUsageDescription</key>
-	<string>Zigzag saves the files you download here.</string>
+	<string>Lacet saves the files you download here.</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSHumanReadableCopyright</key>
@@ -240,9 +240,9 @@
 				<string>public.json</string>
 			</array>
 			<key>UTTypeDescription</key>
-			<string>Zigzag Backup</string>
+			<string>Lacet Backup</string>
 			<key>UTTypeIdentifier</key>
-			<string>wang.zigao.zigzag.backup</string>
+			<string>com.github.ybastide.lacet.backup</string>
 			<key>UTTypeTagSpecification</key>
 			<dict>
 				<key>public.filename-extension</key>

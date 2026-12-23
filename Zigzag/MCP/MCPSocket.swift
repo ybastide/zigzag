@@ -15,7 +15,7 @@ nonisolated final class MCPSocketServer: @unchecked Sendable {
     let path: String
     /// Whether the far end of a connection is Zigzag's own command. Tests put in their own.
     private let isTrusted: @Sendable (Int32) -> Bool
-    private let queue = DispatchQueue(label: "app.zigzag.mcp.socket", qos: .userInitiated)
+    private let queue = DispatchQueue(label: "app.lacet.mcp.socket", qos: .userInitiated)
     private var listener: DispatchSourceRead?
     private var clients: Set<Int32> = []
     /// Who the command is, as the strip names it.
@@ -92,7 +92,7 @@ nonisolated final class MCPSocketServer: @unchecked Sendable {
             // Another program, even one of yours: refused before it's read.
             guard isTrusted(client) else {
                 let refusal = HTTPResponse.json(403, RPCError.response(id: nil, code: RPCError.invalidRequest,
-                                                                       message: "Forbidden: only Zigzag's own zigzag command may use this socket."))
+                                                                       message: "Forbidden: only Lacet's own lacet command may use this socket."))
                 Self.write(refusal.serialized(keepAlive: false), to: client)
                 close(client)
                 continue

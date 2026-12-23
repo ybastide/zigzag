@@ -914,7 +914,7 @@ final class BridgeUserScripts: BridgeNamespace {
       };
       const onMessage = event(), onConnect = event();
       onMessage.onAdd = () => { if (!onMessage.told) { onMessage.told = true; post({ kind: 'listen', key }).catch(() => {}); } };
-      // The listener lists stay Zigzag's: the events show only Chrome's methods.
+      // The listener lists stay Lacet's: the events show only Chrome's methods.
       const messageListeners = onMessage.listeners;
       delete onMessage.listeners;
       delete onConnect.listeners;
@@ -922,7 +922,7 @@ final class BridgeUserScripts: BridgeNamespace {
       const runtime = { id: config.id, sendMessage, connect, onMessage, onConnect };
       Object.defineProperty(runtime, 'lastError', { get: () => lastError, enumerable: true });
       Object.defineProperty(globalThis, 'chrome', { value: { runtime }, writable: true, configurable: true });
-      // What Zigzag hands this world from the extension: a port's message or end, a message to its tab.
+      // What Lacet hands this world from the extension: a port's message or end, a message to its tab.
       Object.defineProperty(globalThis, '__zigzagUserScriptReceive', { value: (packet) => {
         if (!packet || packet.key !== key) return { none: true };
         if (packet.kind === 'port-message' || packet.kind === 'port-disconnect') {

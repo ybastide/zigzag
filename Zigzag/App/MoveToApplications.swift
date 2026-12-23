@@ -4,7 +4,7 @@ import AppKit
 /// update itself: Sparkle has nowhere to put the new version. So once it's open, it offers to move itself into
 /// Applications and start again from there. Only release builds ask; a developer's build runs where it's built.
 enum MoveToApplications {
-    private static let destination = URL(fileURLWithPath: "/Applications/Zigzag.app")
+    private static let destination = URL(fileURLWithPath: "/Applications/Lacet.app")
 
     /// Once a browser window is up (after onboarding, on a first run from the disk image), the question is asked.
     static func offerWhenReady(tries: Int = 60) {

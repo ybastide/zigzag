@@ -23,7 +23,7 @@ nonisolated enum MCPTools {
     }
 
     static let definitions: [JSON] = [
-        tool("list_tabs", "List Tabs", "Lists the open tabs in Zigzag's windows, front window first: id, title, url, whether each is the active tab, its window (1 is in front) and space. Private windows are never listed.",
+        tool("list_tabs", "List Tabs", "Lists the open tabs in Lacet's windows, front window first: id, title, url, whether each is the active tab, its window (1 is in front) and space. Private windows are never listed.",
              readOnly: true),
         tool("open_tab", "Open Tab", "Opens a web page (http or https) in a new tab of the front window and waits for it to load.",
              properties: ["url": ["type": "string", "description": "The page's address."],
@@ -77,7 +77,7 @@ nonisolated enum MCPTools {
                           "timeout_ms": ["type": "integer", "minimum": .int(waitMin), "maximum": .int(waitMax),
                                          "description": "How long to wait, in milliseconds. Default \(waitDefault)."]],
              readOnly: true),
-        tool("press_key", "Press Key", "Presses a key in the page, as the person would on the keyboard: in the element that has the focus, or in the one a ref from snapshot or a CSS selector finds, focused first. Keys: Enter, Escape, Tab, Backspace, Delete, ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Home, End, PageUp, PageDown, Space, or one character. Modifiers can be given as \"Shift+Tab\" or in modifiers. Keys only reach the page, never Zigzag's own shortcuts, and never type into password fields.",
+        tool("press_key", "Press Key", "Presses a key in the page, as the person would on the keyboard: in the element that has the focus, or in the one a ref from snapshot or a CSS selector finds, focused first. Keys: Enter, Escape, Tab, Backspace, Delete, ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Home, End, PageUp, PageDown, Space, or one character. Modifiers can be given as \"Shift+Tab\" or in modifiers. Keys only reach the page, never Lacet's own shortcuts, and never type into password fields.",
              properties: ["id": tabID,
                           "key": ["type": "string", "description": "The key, like Enter, Shift+Tab, ArrowDown or a."],
                           "modifiers": ["type": "array", "items": ["type": "string", "enum": ["shift", "alt", "ctrl", "meta"]],
@@ -85,7 +85,7 @@ nonisolated enum MCPTools {
                           "ref": ref(),
                           "selector": ["type": "string", "description": "A CSS selector for an element to focus first. Leave it and ref out for the element that has the focus."]],
              required: ["key"]),
-        tool("upload_file", "Upload File", "Uploads files from this Mac to the page: sets them on a file input, as choosing them in the Mac's file panel would, or drops them on a zone that takes dropped files. Give the ref (or a CSS selector) of the file input, or of the button, label or drop zone that goes with it; leave both out when the page has one file input. A file input shows in snapshot as a button, and often doesn't show at all: give the button that opens it. The first time on a site, Zigzag asks the person, naming you, the site and the files; nothing is uploaded unless they allow it. Only files: no folders, at most \(MCPUploadFiles.maxFiles) at once, \(MCPUploadFiles.maxMegabytes) MB together, and never keychains, keys, credentials (such as .env files, ~/.aws or ~/.config), shell history, Mail, Messages, other apps' private data, Zigzag's own data or other browsers' profiles. Waits up to \(Int(MCPUploadFiles.answerWait)) seconds for the person's answer.",
+        tool("upload_file", "Upload File", "Uploads files from this Mac to the page: sets them on a file input, as choosing them in the Mac's file panel would, or drops them on a zone that takes dropped files. Give the ref (or a CSS selector) of the file input, or of the button, label or drop zone that goes with it; leave both out when the page has one file input. A file input shows in snapshot as a button, and often doesn't show at all: give the button that opens it. The first time on a site, Lacet asks the person, naming you, the site and the files; nothing is uploaded unless they allow it. Only files: no folders, at most \(MCPUploadFiles.maxFiles) at once, \(MCPUploadFiles.maxMegabytes) MB together, and never keychains, keys, credentials (such as .env files, ~/.aws or ~/.config), shell history, Mail, Messages, other apps' private data, Lacet's own data or other browsers' profiles. Waits up to \(Int(MCPUploadFiles.answerWait)) seconds for the person's answer.",
              properties: ["id": tabID, "ref": ref("The file input, or the button, label or drop zone for it: a ref from snapshot, like e12."),
                           "selector": ["type": "string", "description": "A CSS selector for the file input or its drop zone."],
                           "paths": ["type": "array", "minItems": 1, "maxItems": .int(MCPUploadFiles.maxFiles),
@@ -105,7 +105,7 @@ nonisolated enum MCPTools {
                                  properties: ["id": ["type": "integer", "minimum": 1, "description": "The tab's id from list_tabs."]], required: ["id"])
 
     /// In the background (#607): asks the person for their sign-in to one site, copied into the AI Apps profile.
-    static let requestSignIn = tool("request_sign_in", "Request Sign-In", "Asks the person to let you use their sign-in to one site. Zigzag shows them a card naming you and the site; only if they allow it are that site's cookies copied from one of their profiles into the AI Apps profile your window uses, so you're signed in there as them. Never passwords, passkeys or other sites, and you never see the cookies. Waits up to 50 seconds for the answer: given true, given false (declined), or pending if they haven't answered yet (ask again to keep waiting). Ask only for the one site the task needs, and say why in reason.",
+    static let requestSignIn = tool("request_sign_in", "Request Sign-In", "Asks the person to let you use their sign-in to one site. Lacet shows them a card naming you and the site; only if they allow it are that site's cookies copied from one of their profiles into the AI Apps profile your window uses, so you're signed in there as them. Never passwords, passkeys or other sites, and you never see the cookies. Waits up to 50 seconds for the answer: given true, given false (declined), or pending if they haven't answered yet (ask again to keep waiting). Ask only for the one site the task needs, and say why in reason.",
                                     properties: ["site": ["type": "string", "description": "The site, like github.com or https://github.com/settings. Its subdomains come with it."],
                                                  "reason": ["type": "string", "maxLength": .int(reasonMax), "description": "Why you need it, in a short sentence the person sees on the card."]],
                                     required: ["site"])
@@ -340,7 +340,7 @@ nonisolated enum MCPCommand: Equatable, Sendable {
         func url(_ key: String) throws -> URL {
             guard let string = try string(key) else { throw MCPArgumentError("\(key) is needed.") }
             guard let url = MCPSafety.webAddress(string) else {
-                throw MCPArgumentError("\(string) isn't a web address. Only http and https pages can be opened, never javascript:, file:, data: or Zigzag's own pages.")
+                throw MCPArgumentError("\(string) isn't a web address. Only http and https pages can be opened, never javascript:, file:, data: or Lacet's own pages.")
             }
             return url
         }
@@ -420,15 +420,15 @@ nonisolated enum MCPSafety {
 
     static func message(_ refusal: Refusal) -> String {
         switch refusal {
-        case .privateWindow: "That tab is in a private window. Zigzag keeps AI apps out of private windows."
-        case .ownPage: "That tab shows one of Zigzag's own pages (Settings, History). AI apps can't use them."
+        case .privateWindow: "That tab is in a private window. Lacet keeps AI apps out of private windows."
+        case .ownPage: "That tab shows one of Lacet's own pages (Settings, History). AI apps can't use them."
         case .extensionPage: "That tab shows an extension's page. AI apps can't use extension pages."
         case .notAWebPage: "That tab doesn't show a website. Only http and https pages can be used."
         case .emptyTab: "That tab is empty. Navigate it to a page first."
-        case .stopped: "The person using Zigzag stopped control of this tab. Leave it alone, or ask them first."
-        case .errorPage: "That tab shows Zigzag's error or certificate warning page. AI apps can't use it; only the person can choose to go on. Go back, or open another page."
-        case .turnedOff: "Zigzag's MCP server was turned off in Settings."
-        case .notHeadless: "AI apps work in the background in Zigzag now, in a window of their own: that tab isn't one of theirs. Use list_tabs, or open_tab."
+        case .stopped: "The person using Lacet stopped control of this tab. Leave it alone, or ask them first."
+        case .errorPage: "That tab shows Lacet's error or certificate warning page. AI apps can't use it; only the person can choose to go on. Go back, or open another page."
+        case .turnedOff: "Lacet's MCP server was turned off in Settings."
+        case .notHeadless: "AI apps work in the background in Lacet now, in a window of their own: that tab isn't one of theirs. Use list_tabs, or open_tab."
         case .notGiven: "That tab isn't one you can use now: the person took it back. Use list_tabs for the tabs there are now."
         }
     }
@@ -438,8 +438,8 @@ nonisolated enum MCPSafety {
     static func noTab(_ id: Int) -> String { "No open tab has id \(id). Use list_tabs for the tabs there are now." }
 
     static let sayWhichTab = "Say which tab, by its id from list_tabs."
-    static let noWindowForTab = "The person has no Zigzag window open, and Zigzag won't open one in front of them. Ask them to open a window first."
-    static let noGivenTab = "The person hasn't given you a tab. Ask them to give you one (Give to AI Apps, in the tab's menu in Zigzag's sidebar), or use open_tab."
+    static let noWindowForTab = "The person has no Lacet window open, and Lacet won't open one in front of them. Ask them to open a window first."
+    static let noGivenTab = "The person hasn't given you a tab. Ask them to give you one (Give to AI Apps, in the tab's menu in Lacet's sidebar), or use open_tab."
     static let activateRefused = "The person's view is theirs while they give you tabs, so activate_tab isn't available. Use the tab by its id; screenshot works without switching to it."
     static let closeRefused = "This is the person's tab. Use release_tab to give it back."
     static let tooManyNewTabs = "You've opened \(MCPTools.opensPerMinute) tabs in the last minute. Wait a minute before opening more."

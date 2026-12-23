@@ -769,8 +769,8 @@ struct TabSwitchStallTests {
                      own.map { String(format: "%.0f", $0) }.joined(separator: " "), seen.map(\.rawValue).joined(separator: " ")))
         // Alone, about 12; beside other suites the quicker runs still fit a frame.
         let quick = own.sorted()[own.count / 4]
-        #expect(quick <= Self.ownWorkBudget, "a switch under the page's color took \(Int(quick)) ms of Zigzag's own")
-        #expect(median <= Self.pictureSwitchBudget, "a switch under the page's color took \(Int(median)) ms of Zigzag's own")
+        #expect(quick <= Self.ownWorkBudget, "a switch under the page's color took \(Int(quick)) ms of Lacet's own")
+        #expect(median <= Self.pictureSwitchBudget, "a switch under the page's color took \(Int(median)) ms of Lacet's own")
     }
 
     /// A page playing sound, in the mini player or under Settings comes as before: no cover, its picture left alone.
@@ -1551,7 +1551,7 @@ nonisolated final class HoldWatch: @unchecked Sendable {
         }
         let holdList = holds.prefix(40).map { "\(Int($0.2 * 1000))" }.joined(separator: " ")
         return (longest, holds, "\(stacks.count) looks, \(idle) idle\nholds ms: \(holdList)\nZigzag functions, all looks:\n\(list(all))\n"
-                + "Zigzag functions, during holds:\n\(list(inHolds))\ninnermost frames during holds:\n\(list(top))\nstacks in holds:\n"
+                + "Lacet functions, during holds:\n\(list(inHolds))\ninnermost frames during holds:\n\(list(top))\nstacks in holds:\n"
                 + shown.joined(separator: "\n  --\n"))
     }
 }

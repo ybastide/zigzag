@@ -331,7 +331,7 @@ struct ExtensionCompatibilityTests {
     }
 
     private static func stringCatalog() throws -> [String: Any] {
-        let data = try Data(contentsOf: repo.appendingPathComponent("Zigzag/Resources/Localizable.xcstrings"))
+        let data = try Data(contentsOf: repo.appendingPathComponent("Lacet/Resources/Localizable.xcstrings"))
         let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
         return json?["strings"] as? [String: Any] ?? [:]
     }
@@ -515,7 +515,7 @@ struct ExtensionCompatibilityTests {
             "extension.limit.tabActions": "Some tab actions",
             "extension.limit.tabHousekeeping": "Discarding and highlighting tabs",
             "extension.limit.windowsPopup": "Popup windows",
-            "extension.limit.runtime": "Restarting Zigzag",
+            "extension.limit.runtime": "Restarting Lacet",
             "extension.limit.runtimeContexts": "Open pages (background, popup, side panel and offscreen only; no tabs, subframes, developer tools or document IDs)",
             "extension.limit.backgroundPage": "The background page (Manifest V2 only; Manifest V3 pages get “You do not have a background page.”)",
             "extension.limit.action": "Toolbar button settings",

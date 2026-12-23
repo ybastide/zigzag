@@ -216,7 +216,7 @@ struct PermissionPromptTests {
         let content = FlippedView(frame: NSRect(x: 0, y: 0, width: 600, height: 400))
         window.contentView = content
         let button = SplitPillButton()
-        button.choices = ["This Tab", "New Tab", "Zigzag Mini"]
+        button.choices = ["This Tab", "New Tab", "Lacet Mini"]
         button.accepts = accepts
         button.onChoose = chosen
         content.addSubview(button)
@@ -247,7 +247,7 @@ struct PermissionPromptTests {
         #expect(button.more.accessibilityLabel() == String(localized: "More Choices"))
         #expect(button.more.accessibilityPerformPress())
         let menu = try #require(MenuPanel.current)
-        #expect(menu.itemTitles == ["This Tab", "New Tab", "Zigzag Mini"])
+        #expect(menu.itemTitles == ["This Tab", "New Tab", "Lacet Mini"])
         #expect(chosen.isEmpty)
         menu.close(animated: false)
         _ = window
@@ -311,7 +311,7 @@ struct PermissionPromptTests {
     }
 
     @Test func theSplitsAnswerKeepsRememberAndTheDuration() {
-        let choices: [PermissionAction] = [.alternate("thisTab", "This Tab"), .alternate("newTab", "New Tab"), .alternate("mini", "Zigzag Mini")]
+        let choices: [PermissionAction] = [.alternate("thisTab", "This Tab"), .alternate("newTab", "New Tab"), .alternate("mini", "Lacet Mini")]
         let kept = PermissionPrompt.menuAnswer(choices, index: 2, accepts: true, remember: true, scopeIndex: 1)
         #expect(kept?.action == "mini")
         #expect(kept?.remember == true)

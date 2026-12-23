@@ -245,7 +245,7 @@ import Testing
         case .moveToSpace: return ["Move to Space"]
         case .openInSplit: return ["Open in Split View"]
         case .moveToWindow: return ["Move Tab to New Window"]
-        case .openInMini: return ["Open in Zigzag Mini"]
+        case .openInMini: return ["Open in Lacet Mini"]
         case .showAsTile: return ["Show as Tile", "Show as Row"]
         case .rename: return ["Rename"]
         case .changeIcon: return [SidebarMenus.changeIconTitle]
@@ -317,7 +317,7 @@ import Testing
             checkMenu(shown, lists: abilities, in: item.sitting.place, label)
             #expect(shown.contains("Move to Space") == (item.sitting.place != .favorites), "\(label): only a favorite has no space to move to")
             // The menu's Open in Zigzag Mini and a tab dragged out with ⌥ go by one check.
-            #expect(abilities.contains(.openInMini) == (item.manager.liveTab(of: page).map(item.manager.canOpenInMini) ?? false), "\(label): Zigzag Mini")
+            #expect(abilities.contains(.openInMini) == (item.manager.liveTab(of: page).map(item.manager.canOpenInMini) ?? false), "\(label): Lacet Mini")
         }
     }
 

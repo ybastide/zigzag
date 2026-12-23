@@ -522,7 +522,7 @@ struct FileViewerShots {
             }
         }
 
-        print(Greeter(name: "Zigzag").greet())
+        print(Greeter(name: "Lacet").greet())
 
         """.write(to: swift, atomically: true, encoding: .utf8)
 

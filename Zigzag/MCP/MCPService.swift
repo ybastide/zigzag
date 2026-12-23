@@ -33,7 +33,7 @@ enum MCPService {
 
     /// How the strip names the `zigzag` command. Its key can't be any app's: theirs start with "app:".
     static var commandClient: MCPClient {
-        MCPClient(key: "cli:zigzag", name: String(localized: "Command Line Tool", comment: "How the strip on a tab names the zigzag command when it uses the tab, as in “Command Line Tool is reading the page”. The same words as Zigzag › Install Command Line Tool…."))
+        MCPClient(key: "cli:lacet", name: String(localized: "Command Line Tool", comment: "How the strip on a tab names the zigzag command when it uses the tab, as in “Command Line Tool is reading the page”. The same words as Zigzag › Install Command Line Tool…."))
     }
 
     /// When an AI app last asked anything of Zigzag, if one has since the server started.
@@ -72,7 +72,7 @@ enum MCPService {
                 switch state {
                 case .failed(let message, let portInUse):
                     problem = message
-                    NSLog("Zigzag MCP: %@", message)
+                    NSLog("Lacet MCP: %@", message)
                     if portInUse, let server, self.server === server {
                         replaceKeyForBusyPort(server.endpoint)
                     }
@@ -87,7 +87,7 @@ enum MCPService {
         replacedKeyForBusyPort = false
         server.start()
         let socket = MCPSocketServer(path: Paths.file(CLIWire.socketName).path, endpoint: endpoint, client: commandClient)
-        if socket.start() { commandSocket = socket } else { NSLog("Zigzag MCP: the zigzag command's socket couldn't be made.") }
+        if socket.start() { commandSocket = socket } else { NSLog("Lacet MCP: the lacet command's socket couldn't be made.") }
     }
 
     /// Replaces the key when another process listens on the port, since apps connecting there hand it the key. Only if

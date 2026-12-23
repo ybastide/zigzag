@@ -1,8 +1,5 @@
 import AppKit
-// The icon this draws is a trademark of Zigao Wang and isn't covered by the Apache license; see TRADEMARKS.md.
-// Zigzag's icon: one pale sky ribbon on a night-blue tile, folding back on itself four times. It reads as
-// a Z, and it is a zigzag. The colors are the Sky space, deepened. Flat, two colors, no gradients or
-// shadows; macOS adds its own depth.
+// Lacet's icon: a cream road on a fir-green tile, doubling back twice like a mountain road's hairpin bends.
 let size: CGFloat = 1024
 
 func color(_ hex: UInt32) -> NSColor {
@@ -27,23 +24,24 @@ func squircle(_ rect: NSRect, exponent n: CGFloat = 5) -> NSBezierPath {
 let image = NSImage(size: NSSize(width: size, height: size), flipped: false) { _ in
     // The standard macOS icon grid: an 824pt tile centered on the 1024pt canvas.
     let tile = NSRect(x: 100, y: 100, width: 824, height: 824)
-    color(0x1E3A5F).setFill()   // night blue
+    color(0x1F4D3A).setFill()
     squircle(tile).fill()
+    squircle(tile).addClip()
 
-    // Fat, with clear space between the runs and plenty of tile around it.
-    let left: CGFloat = 328, right: CGFloat = 696, top: CGFloat = 684, bottom: CGFloat = 340
-    let middle = (top + bottom) / 2, fold: CGFloat = 150
+    // The road comes in from the left edge, turns back at the right, again at the left, and leaves by the right edge.
+    let top: CGFloat = 700, bottom: CGFloat = 324, middle = (top + bottom) / 2, radius = (top - bottom) / 4
+    let turnRight: CGFloat = 660, turnLeft: CGFloat = 364
     let ribbon = NSBezierPath()
-    ribbon.move(to: NSPoint(x: left, y: top))
-    ribbon.line(to: NSPoint(x: right, y: top))
-    ribbon.line(to: NSPoint(x: 512 - fold, y: middle))
-    ribbon.line(to: NSPoint(x: 512 + fold, y: middle))
-    ribbon.line(to: NSPoint(x: left, y: bottom))
-    ribbon.line(to: NSPoint(x: right, y: bottom))
-    ribbon.lineWidth = 100
+    ribbon.move(to: NSPoint(x: 0, y: bottom))
+    ribbon.line(to: NSPoint(x: turnRight, y: bottom))
+    ribbon.appendArc(withCenter: NSPoint(x: turnRight, y: bottom + radius), radius: radius, startAngle: -90, endAngle: 90)
+    ribbon.line(to: NSPoint(x: turnLeft, y: middle))
+    ribbon.appendArc(withCenter: NSPoint(x: turnLeft, y: middle + radius), radius: radius, startAngle: 270, endAngle: 90, clockwise: true)
+    ribbon.line(to: NSPoint(x: 1024, y: top))
+    ribbon.lineWidth = 92
     ribbon.lineCapStyle = .round
     ribbon.lineJoinStyle = .round
-    color(0xDAE5F2).setStroke()   // sky
+    color(0xF1E9D2).setStroke()
     ribbon.stroke()
     return true
 }

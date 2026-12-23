@@ -62,7 +62,7 @@ enum MCPPageScript {
     static let body = #"""
     \#(PageState.fieldRules)
     // State in this world, hidden from the page: fields the agent typed into, and each ref with what it stood for. Refs
-    // and the page id are page-local: apps get Zigzag's own refs (MCPRefs).
+    // and the page id are page-local: apps get Lacet's own refs (MCPRefs).
     const zz = globalThis.__zigzagRefs || (globalThis.__zigzagRefs = { typed: new WeakMap(), byEl: new WeakMap(), byRef: new Map(), next: 0,
       page: globalThis.crypto && crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2) + Date.now().toString(36) });
     // A ref as the app has it, for what's said back.
@@ -572,7 +572,7 @@ enum MCPPageScript {
       const name = nameOf(el).name;
       return (roleOf(el) || el.localName) + (name ? ' ' + JSON.stringify(name) : '');
     };
-    // Periodically drops refs to elements that left the page, here and (through refsGone) in Zigzag (MCPRefs), so a
+    // Periodically drops refs to elements that left the page, here and (through refsGone) in Lacet (MCPRefs), so a
     // long-lived page doesn't pile them up.
     const letGo = () => {
       for (const [ref, entry] of zz.byRef) {
@@ -586,7 +586,7 @@ enum MCPPageScript {
       const print = printOf(el);
       const known = zz.byEl.get(el);
       if (known && zz.byRef.get(known)?.print === print) return known;
-      // The element changed: its old ref is dropped here and, with the answer, on Zigzag's side.
+      // The element changed: its old ref is dropped here and, with the answer, on Lacet's side.
       if (known) { zz.byRef.delete(known); (zz.gone || (zz.gone = [])).push(known); }
       const ref = 'e' + (++zz.next);
       if (zz.next % 500 === 0) letGo();
@@ -782,7 +782,7 @@ enum MCPPageScript {
       const found = resolve(args);
       if (found.error) return found;
       const el = found.el;
-      // A file input isn't clicked: it would open the Mac's file panel. Zigzag tells the app to use upload_file.
+      // A file input isn't clicked: it would open the Mac's file panel. Lacet tells the app to use upload_file.
       if (isFileInput(el) || (el.localName === 'label' && el.control && isFileInput(el.control))) return { fileInput: describe(el) };
       const reach = reachable(el, shownRef || 'That element');
       if (reach.error) return reach;
@@ -873,7 +873,7 @@ enum MCPPageScript {
     }
     case 'waitFor': {
       // Checked when the page changes (a MutationObserver), and every quarter second besides, for what changes
-      // without touching the DOM (a style sheet, an animation). Zigzag ends it on time; the page's own timer only
+      // without touching the DOM (a style sheet, an animation). Lacet ends it on time; the page's own timer only
       // tidies up if that never comes.
       const waits = globalThis.__zigzagWaits || (globalThis.__zigzagWaits = new Map());
       const norm = (s) => (s || '').replace(/\s+/g, ' ').trim().toLowerCase();
@@ -938,7 +938,7 @@ enum MCPPageScript {
       return { cancelled: !!stop };
     }
     case 'targetName': {
-      // The element's name, for Zigzag's own strip over the page: nothing on the page changes.
+      // The element's name, for Lacet's own strip over the page: nothing on the page changes.
       const found = resolve(args);
       if (found.error || !found.el) return { name: '' };
       const name = nameOf(found.el).name || '';
@@ -1246,7 +1246,7 @@ enum MCPPageScript {
       const input = target.input, zone = target.drop;
       if (input) {
         if (input.matches(':disabled')) return { error: 'That file input is disabled.' };
-        if (input.webkitdirectory) return { error: 'That file input takes a folder. Zigzag uploads files only.' };
+        if (input.webkitdirectory) return { error: 'That file input takes a folder. Lacet uploads files only.' };
         if (!input.multiple && args.count > 1) return { error: 'That file input takes one file. Upload one at a time.' };
       } else {
         const stop = blocked(zone, shownRef || 'That element');

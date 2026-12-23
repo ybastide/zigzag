@@ -81,7 +81,7 @@ enum SiteUserAgents {
 
     static var safariLatestTitle: String { String(localized: "user-agent.safari-latest", defaultValue: "Safari (Latest)", comment: "Choice in the User agent dropdown of the site panel and Settings › Privacy › Sites: the site is told it's in Safari's newest version, or the installed one when that's newer.") }
 
-    static var ownTitle: String { String(localized: "user-agent.own", defaultValue: "Zigzag’s Own", comment: "Choice in the User agent dropdown of the site panel and Settings › Privacy › Sites, on a site Zigzag sends another browser's user agent to by itself (Slack): the site gets Zigzag's own user agent instead.") }
+    static var ownTitle: String { String(localized: "user-agent.own", defaultValue: "Lacet’s Own", comment: "Choice in the User agent dropdown of the site panel and Settings › Privacy › Sites, on a site Zigzag sends another browser's user agent to by itself (Slack): the site gets Zigzag's own user agent instead.") }
 
     static func recommendedTitle(_ name: String) -> String {
         String(localized: "Recommended for \(name)", comment: "First choice in the User agent dropdown of the site panel and Settings › Privacy › Sites, on a site Zigzag sends another browser's user agent to by itself. The placeholder is the site's name, like Slack.")

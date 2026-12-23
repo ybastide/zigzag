@@ -416,7 +416,7 @@ enum LocalReceiverShim {
         }
         return { text: String(data) };
       };
-      // Zigzag hands each socket's events here (PageCalls), which also marks that the script has run.
+      // Lacet hands each socket's events here (PageCalls), which also marks that the script has run.
       calls.offer('localReceivers', (id, event) => {
         const socket = sockets[id];
         if (socket) socket.dispatch(event);

@@ -445,7 +445,7 @@ struct MiniPlayerDockShots {
             settings.layoutSubtreeIfNeeded()
             pump(0.2)
             let all = rows(in: settings)
-            let video = ["Show a mini player when you switch tabs", "Show a mini player when you leave Zigzag", "Mini player", "Full screen videos fill"]
+            let video = ["Show a mini player when you switch tabs", "Show a mini player when you leave Lacet", "Mini player", "Full screen videos fill"]
             let found = try video.map { name in try #require(all.first { $0.debugTitle == name }, "\(name)") }
             let frames = found.map { settings.convert($0.bounds, from: $0) }
             print("MiniPlayerDockShots settings rows " + zip(video, frames).map { "\($0) \(NSStringFromRect($1))" }.joined(separator: ", "))

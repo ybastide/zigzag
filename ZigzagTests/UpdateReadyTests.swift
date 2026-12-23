@@ -284,7 +284,7 @@ struct UpdateReadyTests {
     private func feed(_ items: String) -> Data {
         Data("""
         <?xml version="1.0" standalone="yes"?>
-        <rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>Zigzag</title>
+        <rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0"><channel><title>Lacet</title>
         \(items)
         </channel></rss>
         """.utf8)
@@ -297,7 +297,7 @@ struct UpdateReadyTests {
         \(minimum.map { "<sparkle:minimumSystemVersion>\($0)</sparkle:minimumSystemVersion>" } ?? "")
         \(channel.map { "<sparkle:channel>\($0)</sparkle:channel>" } ?? "")
         <description><![CDATA[<h3>New</h3><ul><li>sparkle:version 999</li></ul>]]></description>
-        \(enclosure ? "<enclosure url=\"https://example.com/Zigzag-\(version).zip\" length=\"1\" type=\"application/octet-stream\" sparkle:edSignature=\"x\"/>" : "")
+        \(enclosure ? "<enclosure url=\"https://example.com/Lacet-\(version).zip\" length=\"1\" type=\"application/octet-stream\" sparkle:edSignature=\"x\"/>" : "")
         </item>
         """
     }

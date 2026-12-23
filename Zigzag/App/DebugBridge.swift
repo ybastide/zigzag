@@ -731,7 +731,7 @@ enum DebugBridge {
 
     /// Logs what the developer tools changed on a tab's page, for `devjs` and `devpage`.
     static func logDeveloperPage(of tab: Tab) {
-        let script = "[navigator.userAgent.includes('iPhone') ? 'iPhone' : navigator.userAgent.includes('iPad') ? 'iPad' : navigator.userAgent.includes('Chrome') ? 'Chrome' : navigator.userAgent.includes('Firefox') ? 'Firefox' : 'Zigzag', document.title, !!document.getElementById('\(PageOutlines.styleID)'), 'img=' + (document.images[0] ? document.images[0].naturalWidth : '-'), 'sheets=' + document.styleSheets.length].join(' | ')"
+        let script = "[navigator.userAgent.includes('iPhone') ? 'iPhone' : navigator.userAgent.includes('iPad') ? 'iPad' : navigator.userAgent.includes('Chrome') ? 'Chrome' : navigator.userAgent.includes('Firefox') ? 'Firefox' : 'Lacet', document.title, !!document.getElementById('\(PageOutlines.styleID)'), 'img=' + (document.images[0] ? document.images[0].naturalWidth : '-'), 'sheets=' + document.styleSheets.length].join(' | ')"
         let preferences = tab.webView.map { webView in
             "styles=\(webView.configuration.preferences.value(forKey: PageStyles.key) as? Bool ?? true) imagesWanted=\(PageImages.isOff(in: webView)) imageRule=\(PageImages.isOn(in: webView))"
         } ?? "-"
@@ -5038,7 +5038,7 @@ enum RedrawCounter {
             name = named
             // The first frames of the app's own code above this call.
             let caller = Thread.callStackSymbols.dropFirst(2).map { $0.split(separator: " ", omittingEmptySubsequences: true) }
-                .filter { $0.count > 3 && $0[1].hasPrefix("Zigzag") && !$0[3].contains("zz_") && !$0[3].contains("RedrawCounter") }
+                .filter { $0.count > 3 && $0[1].hasPrefix("Lacet") && !$0[3].contains("zz_") && !$0[3].contains("RedrawCounter") }
                 .prefix(8).map { String($0[3]) }
             counts["\(kind) \(name) <- \(caller.joined(separator: " | "))", default: 0] += 1
         }

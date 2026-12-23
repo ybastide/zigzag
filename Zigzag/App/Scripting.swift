@@ -236,7 +236,7 @@ extension NSApplication {
         scriptingWindows.first { $0.windowNumber == id.intValue }
     }
 
-    @objc var scriptingName: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "Zigzag" }
+    @objc var scriptingName: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "Lacet" }
     @objc var scriptingVersion: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "" }
 }
 

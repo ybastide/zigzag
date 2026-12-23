@@ -5,7 +5,7 @@ import Testing
 /// These read the app's own source, so a new button or menu item that slips gets caught here rather than by a friend.
 struct CapitalizationTests {
     private static let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-        .appendingPathComponent("Zigzag")
+        .appendingPathComponent("Lacet")
 
     private static var sources: [(path: String, lines: [String])] {
         let files = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)?.compactMap { $0 as? URL } ?? []
@@ -35,7 +35,7 @@ struct CapitalizationTests {
     @Test func ruleReadsTitles() {
         #expect(Self.lowercaseWord(in: "Open in New Tab") == nil)
         #expect(Self.lowercaseWord(in: "Close \\(count) Tabs") == nil)
-        #expect(Self.lowercaseWord(in: "Remove from Zigzag…") == nil)
+        #expect(Self.lowercaseWord(in: "Remove from Lacet…") == nil)
         #expect(Self.lowercaseWord(in: "Open zigzagbrowser.com") == nil)
         #expect(Self.lowercaseWord(in: "Copy link") == "link")
         #expect(Self.lowercaseWord(in: "in Folder") == "in")

@@ -8,7 +8,7 @@ struct ZigzagBackup {
     nonisolated static let formatName = "Zigzag Backup"
     nonisolated static let currentVersion = 1
     static let fileExtension = "zigzagbackup"
-    static let contentType = UTType(exportedAs: "wang.zigao.zigzag.backup", conformingTo: .json)
+    static let contentType = UTType(exportedAs: "com.github.ybastide.lacet.backup", conformingTo: .json)
 
     /// The most visits one profile's History carries: the newest ones, as many as a backup always took.
     nonisolated static let historyLimit = 5_000_000

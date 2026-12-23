@@ -6,6 +6,7 @@ Das sind die Versionshinweise von Zigzag auf Deutsch, übersetzt aus CHANGELOG.m
 
 ### Neu
 - Eine nicht geladene Seite eines Live-Ordners hat jetzt eine Taste, mit der du sie aus dem Ordner nimmst: Klicke einmal auf das × einer Seite, um sie zu entladen, und noch einmal, um sie zu entfernen. Eine entfernte Seite bleibt draußen, wenn der Ordner das nächste Mal aktualisiert wird.
+- Dieser Fork heißt jetzt Lacet und hat ein eigenes Symbol, wie es die Markenrichtlinie von Zigzag für Forks verlangt. Einstellungen und Daten liegen in einem eigenen Ordner, getrennt von denen von Zigzag.
 
 ### Behoben
 - KI-Apps können mehr der Dateien, die deine Geheimnisse enthalten, nicht mehr hochladen, selbst wenn du es erlauben würdest: `.env`-Dateien, private Schlüssel, Shell-Verlauf, Ordner mit Zugangsdaten wie `~/.aws` und `~/.config`, Daten von Passwortmanagern, Mail, Nachrichten und private Daten anderer Apps. Bisher wurden nur Schlüsselbunde, SSH- und GPG-Schlüssel, Zigzags Daten und die Profile anderer Browser zurückgehalten. Wenn eine App eine einzelne Datei hochladen möchte, zeigt die Frage jetzt auch, wo sie liegt, nicht nur ihren Namen.

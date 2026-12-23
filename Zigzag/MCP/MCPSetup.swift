@@ -4,7 +4,7 @@ import Foundation
 /// short prompt to paste into an app's chat instead. Plain text from the address and key, so it's tested on its own.
 nonisolated enum MCPSetup {
     /// The server's name in the setup, as the app lists it.
-    static let serverName = "zigzag"
+    static let serverName = "lacet"
 
     /// `{"mcpServers": {"zigzag": {"type": "http", "url": …, "headers": {"Authorization": "Bearer …"}}}}`, indented
     /// as people paste it into a settings file. Written by JSONSerialization, so any character comes out escaped.

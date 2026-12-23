@@ -18,7 +18,7 @@ nonisolated enum MainThreadStack {
         var text: String { symbol.map { isApp ? $0 : "\($0) (\(image))" } ?? "\(image)+0x\(String(offset, radix: 16))" }
     }
 
-    static let appImage = (Bundle.main.executableURL?.lastPathComponent).flatMap { $0.isEmpty ? nil : $0 } ?? "Zigzag"
+    static let appImage = (Bundle.main.executableURL?.lastPathComponent).flatMap { $0.isEmpty ? nil : $0 } ?? "Lacet"
 
     private static let deepest = 96
 

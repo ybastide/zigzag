@@ -34,7 +34,7 @@ struct ExtensionCORSTests {
     @Test func aPreflightGoesFirstOnlyWhereTheStandardAsks() {
         #expect(!ExtensionCORS.needsPreflight(method: "GET", headers: [["Accept", "application/json"]]))
         #expect(!ExtensionCORS.needsPreflight(method: "POST", headers: [["Content-Type", "text/plain;charset=UTF-8"]]))
-        #expect(!ExtensionCORS.needsPreflight(method: "GET", headers: [["User-Agent", "Zigzag"]]))
+        #expect(!ExtensionCORS.needsPreflight(method: "GET", headers: [["User-Agent", "Lacet"]]))
         #expect(ExtensionCORS.needsPreflight(method: "PUT", headers: []))
         #expect(ExtensionCORS.needsPreflight(method: "POST", headers: [["Content-Type", "application/json"]]))
         #expect(ExtensionCORS.needsPreflight(method: "GET", headers: [["Authorization", "Bearer x"]]))

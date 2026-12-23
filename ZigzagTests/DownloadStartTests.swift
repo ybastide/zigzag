@@ -275,13 +275,13 @@ struct DownloadStartTests {
         try #require(sheet.asked, "the save sheet was never asked for")
         #expect(sheet.window === window)
         try await Task.sleep(for: .seconds(1))
-        #expect(window.isVisible, "Zigzag Mini closed with its save sheet still up")
+        #expect(window.isVisible, "Lacet Mini closed with its save sheet still up")
         #expect(MiniWindowController.all.contains { $0 === mini })
         sheet.answer(setup.folder.appendingPathComponent("chosen.bin"))
         try await setup.waitForFinished(1)
         #expect(setup.savedNames == ["chosen.bin"])
         for _ in 0..<60 where MiniWindowController.all.contains(where: { $0 === mini }) { try await Task.sleep(for: .milliseconds(50)) }
-        #expect(!MiniWindowController.all.contains { $0 === mini }, "Zigzag Mini stayed after its sheet was answered")
+        #expect(!MiniWindowController.all.contains { $0 === mini }, "Lacet Mini stayed after its sheet was answered")
     }
 
     /// The window closed while its save sheet is up: the download is cancelled as if Cancel were pressed, never left

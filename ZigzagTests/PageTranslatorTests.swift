@@ -437,7 +437,7 @@ struct PageTranslatorTests {
     <li>最后vectorbt.Portfolio.plot().show()时，打开的网页显示在主窗口(增加了一个标签)，而不是弹出桌面小窗口</li></ol>
     <h3>What you'd like</h3>
     <p>当在其他应用需要授权登录的时候，希望弹出一个类似Little Arc的小窗口。这是一个非常实用的功能。</p>
-    <p>Thank you for setting Zigzag as the default browser! This is actually already available, it's just not turned on by default.</p>
+    <p>Thank you for setting Lacet as the default browser! This is actually already available, it's just not turned on by default.</p>
     </body></html>
     """
 

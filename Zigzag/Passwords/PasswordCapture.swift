@@ -521,7 +521,7 @@ final class PasswordCapture: NSObject, WKScriptMessageHandler {
       // A password typed again (after a failed try, often the same length) is a new login to report. Only typing a
       // person did counts: a page can fill in a password of its own, but mustn't get it offered for saving.
       document.addEventListener('input', (e) => { if (e.isTrusted && e.target && e.target.type === 'password') { typed.add(e.target); last = ''; } }, true);
-      // Typed here, or filled from Zigzag's own menu (which marks the fields it fills).
+      // Typed here, or filled from Lacet's own menu (which marks the fields it fills).
       const yours = (el) => typed.has(el) || !!(window.__zigzagFilled && window.__zigzagFilled.has(el));
       // A form sent just after a click or key press of yours, not one the page sends by itself.
       for (const kind of ['mousedown', 'keydown']) document.addEventListener(kind, (e) => { if (e.isTrusted) pressed = performance.now(); }, true);
@@ -557,7 +557,7 @@ final class PasswordCapture: NSObject, WKScriptMessageHandler {
         const button = e.target && e.target.closest ? e.target.closest('button, input[type=submit], [role=button]') : null;
         if (button && sends(button)) capture(button.form || button.closest('form') || document);
       }, true);
-      // A press that may send the form a strong password was filled into (Zigzag marks those fields), for pages that
+      // A press that may send the form a strong password was filled into (Lacet marks those fields), for pages that
       // send it by script: a button, or a link that goes nowhere, in its form if it has one, but not one to cancel,
       // go back, show the password or follow a link; or Return in one of its fields.
       const generatedForm = () => {

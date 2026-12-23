@@ -1520,7 +1520,7 @@ enum ExtensionShims {
       const noop = () => {};
       const event = () => ({ addListener: noop, removeListener: noop, hasListener: () => false, hasListeners: () => false });
       const done = (value) => (...args) => { const cb = typeof args[args.length - 1] === 'function' ? args[args.length - 1] : null; if (cb) { setTimeout(() => cb(value), 0); return; } return Promise.resolve(value); };
-      const no = (what) => (...args) => { const cb = typeof args[args.length - 1] === 'function' ? args[args.length - 1] : null; const e = new Error(what + " isn't available in Zigzag"); if (cb) { setTimeout(() => cb(undefined), 0); return; } return Promise.reject(e); };
+      const no = (what) => (...args) => { const cb = typeof args[args.length - 1] === 'function' ? args[args.length - 1] : null; const e = new Error(what + " isn't available in Lacet"); if (cb) { setTimeout(() => cb(undefined), 0); return; } return Promise.reject(e); };
       let manifest = {};
       try { manifest = api.runtime.getManifest() || {}; } catch (e) {}
       const asked = new Set([...(manifest.permissions || []), ...(manifest.optional_permissions || [])]);
@@ -2101,12 +2101,12 @@ function useIframeNavigation(e) {
     };
     addTo('scripting', { ExecutionWorld: { ISOLATED: 'ISOLATED', MAIN: 'MAIN' } });
     addTo('runtime', { getContexts: async () => [], ContextType: { BACKGROUND: 'BACKGROUND', OFFSCREEN_DOCUMENT: 'OFFSCREEN_DOCUMENT', POPUP: 'POPUP', SIDE_PANEL: 'SIDE_PANEL', TAB: 'TAB' } });
-    add('offscreen', { createDocument: async () => { throw new Error("Offscreen documents aren't available in Zigzag"); }, closeDocument: async () => {}, hasDocument: async () => false, Reason: { CLIPBOARD: 'CLIPBOARD', LOCAL_STORAGE: 'LOCAL_STORAGE' } });
+    add('offscreen', { createDocument: async () => { throw new Error("Offscreen documents aren't available in Lacet"); }, closeDocument: async () => {}, hasDocument: async () => false, Reason: { CLIPBOARD: 'CLIPBOARD', LOCAL_STORAGE: 'LOCAL_STORAGE' } });
     add('idle', { queryState: async () => 'active', setDetectionInterval: noop, onStateChanged: event() });
     addTo('storage', { managed: { get: async () => ({}), getBytesInUse: async () => 0, onChanged: event() } });
     // Without a notifications API it swaps in a service that throws at startup and takes the rest of the
     // background down with it. With this one, its notification requests are refused one at a time instead.
-    add('notifications', { create: async () => { throw new Error("Notifications aren't available in Zigzag"); }, update: async () => false, clear: async () => false, getAll: async () => ({}), onClicked: event(), onClosed: event(), onButtonClicked: event() });
+    add('notifications', { create: async () => { throw new Error("Notifications aren't available in Lacet"); }, update: async () => false, clear: async () => false, getAll: async () => ({}), onClicked: event(), onClosed: event(), onButtonClicked: event() });
 
     """
 
@@ -2118,7 +2118,7 @@ function useIframeNavigation(e) {
     const api = globalThis.browser || globalThis.chrome;
     const noop = () => {};
     const event = () => ({ addListener: noop, removeListener: noop, hasListener: () => false });
-    const unavailable = (what) => async () => { throw new Error(what + " isn't available in Zigzag"); };
+    const unavailable = (what) => async () => { throw new Error(what + " isn't available in Lacet"); };
     // API objects are cached weakly; holding each one here keeps what we add to it.
     const held = {};
     const namespace = (name) => (held[name] = held[name] || api[name]);

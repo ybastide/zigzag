@@ -203,7 +203,7 @@ nonisolated enum SidebarItem: Hashable {
 /// reads in Instruments as those two intervals. A debug build also keeps the worst of each, for `dragmeasure` to say.
 @MainActor
 enum SidebarDragTiming {
-    private static let signposter = OSSignposter(subsystem: "wang.zigao.zigzag", category: "sidebar-drag")
+    private static let signposter = OSSignposter(subsystem: "com.github.ybastide.lacet", category: "sidebar-drag")
 
     struct Interval {
         fileprivate let name: StaticString

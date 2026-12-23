@@ -24,7 +24,7 @@ struct MCPUploadFilesTests {
     }
 
     private func error(_ paths: [String], home: URL) -> String? {
-        let folders = MCPUploadFiles.guardedFolders(home: home, support: home.appendingPathComponent("Library/Application Support/Zigzag"))
+        let folders = MCPUploadFiles.guardedFolders(home: home, support: home.appendingPathComponent("Library/Application Support/Lacet"))
         if case .failure(let error) = MCPUploadFiles.check(paths, home: home, folders: folders) { return error.message }
         return nil
     }
@@ -37,7 +37,7 @@ struct MCPUploadFilesTests {
                          documents + "/keys/id_ed25519", home.path + "/Library/Keychains/login.keychain-db",
                          home.path + "/Library/Application Support/Google/Chrome/Default/Cookies",
                          home.path + "/Library/Application Support/Firefox/Profiles/x/key4.db",
-                         home.path + "/Library/Application Support/Zigzag/Library.json", home.path + "/.SSH/id_ed25519"] {
+                         home.path + "/Library/Application Support/Lacet/Library.json", home.path + "/.SSH/id_ed25519"] {
                 #expect(error([path], home: home)?.contains("never uploads from") == true, "\(path)")
             }
             #expect(error([documents + "/Folder"], home: home)?.contains("is a folder") == true)
@@ -48,7 +48,7 @@ struct MCPUploadFilesTests {
             #expect(error([documents + "/notes.txt", home.path + "/.ssh/id_ed25519"], home: home) != nil)
             // A plain file, by its full path, with ~/ or as a file address.
             for path in [documents + "/notes.txt", "~/Documents/notes.txt", URL(fileURLWithPath: documents + "/notes.txt").absoluteString] {
-                let folders = MCPUploadFiles.guardedFolders(home: home, support: home.appendingPathComponent("Library/Application Support/Zigzag"))
+                let folders = MCPUploadFiles.guardedFolders(home: home, support: home.appendingPathComponent("Library/Application Support/Lacet"))
                 let files = try MCPUploadFiles.check([path], home: home, folders: folders).get()
                 #expect(files.map(\.name) == ["notes.txt"] && files.first?.size == 5 && files.first?.type == "text/plain", "\(path)")
             }

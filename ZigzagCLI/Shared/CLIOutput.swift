@@ -37,17 +37,17 @@ nonisolated enum CLIOutput {
         let error = answer.body?["error"]
         let message = error?["message"]?.string
         guard answer.status == 200 else {
-            let said = message ?? "Zigzag answered \(answer.status)."
+            let said = message ?? "Lacet answered \(answer.status)."
             return CLIOutcome(stderr: said, exit: [401, 403].contains(answer.status) ? .refused : .failed)
         }
         if let message {
             // The tool isn't offered with the choice under AI apps can use.
             if message.hasPrefix("Unknown tool") {
-                return CLIOutcome(stderr: "Zigzag doesn't offer \(tool) with what Settings › Automation › AI apps can use is set to.", exit: .refused)
+                return CLIOutcome(stderr: "Lacet doesn't offer \(tool) with what Settings › Automation › AI apps can use is set to.", exit: .refused)
             }
             return CLIOutcome(stderr: message, exit: .failed)
         }
-        guard var result = answer.body?["result"]?.object else { return CLIOutcome(stderr: "Zigzag's answer couldn't be read.", exit: .failed) }
+        guard var result = answer.body?["result"]?.object else { return CLIOutcome(stderr: "Lacet's answer couldn't be read.", exit: .failed) }
         result["resultType"] = nil
         result["_meta"] = nil
         // The picture is in a file; its bytes would only fill the screen.

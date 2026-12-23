@@ -33,13 +33,13 @@ let version = info?["CFBundleShortVersionString"] as? String ?? "0"
 let tool: String, arguments: [String: JSON]
 switch invocation.action {
 case .help: print(CLIText.help); exit(0)
-case .version: print("zigzag \(version)"); exit(0)
+case .version: print("lacet \(version)"); exit(0)
 case .skill: print(CLIText.skill(version: version)); exit(0)
 case .tool(let name, let args): (tool, arguments) = (name, args)
 }
 
 guard app != nil, let bundleID else {
-    fail("zigzag runs from inside Zigzag.app, or a link to it. Install it with Zigzag › Install Command Line Tool….", .failed)
+    fail("lacet runs from inside Lacet.app, or a link to it. Install it with Lacet › Install Command Line Tool….", .failed)
 }
 
 var folder = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -52,9 +52,9 @@ let socketPath = folder.appendingPathComponent(CLIWire.socketName).path
 
 func notReachable() -> Never {
     if NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).isEmpty {
-        fail("Zigzag isn't open. Ask the person to open it, with Settings › Automation › Let AI apps use Zigzag on.", .unreachable)
+        fail("Lacet isn't open. Ask the person to open it, with Settings › Automation › Let AI apps use Lacet on.", .unreachable)
     }
-    fail("AI apps are off in Zigzag. Only the person can turn them on, in Settings › Automation › Let AI apps use Zigzag.", .unreachable)
+    fail("AI apps are off in Lacet. Only the person can turn them on, in Settings › Automation › Let AI apps use Lacet.", .unreachable)
 }
 
 let socketFD = socket(AF_UNIX, SOCK_STREAM, 0)
@@ -69,7 +69,7 @@ setsockopt(socketFD, SOL_SOCKET, SO_SNDTIMEO, &wait, socklen_t(MemoryLayout<time
 var address = sockaddr_un()
 address.sun_family = sa_family_t(AF_UNIX)
 let pathBytes = Array(socketPath.utf8)
-guard pathBytes.count < MemoryLayout.size(ofValue: address.sun_path) else { fail("Zigzag's folder is too deep for its socket: \(socketPath)", .failed) }
+guard pathBytes.count < MemoryLayout.size(ofValue: address.sun_path) else { fail("Lacet's folder is too deep for its socket: \(socketPath)", .failed) }
 withUnsafeMutableBytes(of: &address.sun_path) { raw in
     raw.copyBytes(from: pathBytes)
     raw[pathBytes.count] = 0
@@ -84,7 +84,7 @@ let request = CLIWire.request(tool: tool, arguments: arguments, version: version
 var sent = 0
 while sent < request.count {
     let wrote = request.withUnsafeBytes { write(socketFD, $0.baseAddress! + sent, request.count - sent) }
-    if wrote <= 0 { fail("Zigzag closed the connection before taking the command. It may have refused it.", .refused) }
+    if wrote <= 0 { fail("Lacet closed the connection before taking the command. It may have refused it.", .refused) }
     sent += wrote
 }
 
@@ -101,20 +101,20 @@ readLoop: while true {
         case .answer(let whole): answer = whole; break readLoop
         }
     }
-    if count < 0, errno == EAGAIN || errno == EWOULDBLOCK { fail("Zigzag didn't answer in time.", .failed) }
+    if count < 0, errno == EAGAIN || errno == EWOULDBLOCK { fail("Lacet didn't answer in time.", .failed) }
     break
 }
 close(socketFD)
 guard let answer else {
-    if received.isEmpty { fail("Zigzag closed the connection without an answer. Only Zigzag's own zigzag command may use it.", .refused) }
-    fail("Zigzag's answer couldn't be read.", .failed)
+    if received.isEmpty { fail("Lacet closed the connection without an answer. Only Lacet's own lacet command may use it.", .refused) }
+    fail("Lacet's answer couldn't be read.", .failed)
 }
 
 var picturePath: String?
 if let picture = CLIOutput.picture(in: answer) {
     let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
     let url = invocation.output.map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath) }
-        ?? FileManager.default.temporaryDirectory.appendingPathComponent("zigzag-screenshot-\(stamp).png")
+        ?? FileManager.default.temporaryDirectory.appendingPathComponent("lacet-screenshot-\(stamp).png")
     do { try picture.write(to: url) } catch { fail("Couldn't save the picture to \(url.path): \(error.localizedDescription)", .failed) }
     picturePath = url.standardizedFileURL.path
 }

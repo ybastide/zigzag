@@ -121,7 +121,7 @@ import Testing
     @Test func fileAndViewKeepTheirCoreAndGroupTheRest() throws {
         let main = MainMenu.build()
         let file = try #require(main.items[1].submenu), view = try #require(main.items[3].submenu)
-        #expect(outline(file) == ["New Tab", "New Window", "New Private Window", "New Zigzag Mini", "Open Location…", "Open File…", "-",
+        #expect(outline(file) == ["New Tab", "New Window", "New Private Window", "New Lacet Mini", "Open Location…", "Open File…", "-",
                                   "Pin Tab", "Pin Tab to Folder…", "Add to Favorites", WebAppInstallSheet.title, "-",
                                   "Close Tab", "Close Other Tabs", "Close Window", "-",
                                   "Share…", "Save Page As…", "Export as PDF…", "Capture…", "Print…", "-",

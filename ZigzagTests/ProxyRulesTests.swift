@@ -1162,8 +1162,8 @@ struct ProxyFailureTests {
         let route = ProxyCheck.route(for: url, in: work.profile.store)
         #expect(route == .refusedFromExtension(name: name))
         let failure = NSError(domain: NSURLErrorDomain, code: NSURLErrorTimedOut)
-        #expect(ErrorPage.describe(failure, url: url, proxy: route).1.contains("\(name) set a kind of proxy Zigzag can’t use yet"))
-        #expect(proxy.summary == "\(name) set one Zigzag can't use")
+        #expect(ErrorPage.describe(failure, url: url, proxy: route).1.contains("\(name) set a kind of proxy Lacet can’t use yet"))
+        #expect(proxy.summary == "\(name) set one Lacet can't use")
         try await work.set(port: 9)
         #expect(ProxyCheck.route(for: url, in: work.profile.store) == .fromExtension(name: name, server: "127.0.0.1:9"))
         await #expect(throws: BridgeError.self) { _ = try await proxy.call("settings.set", args: [["value": pac]], extensionID: work.id) }

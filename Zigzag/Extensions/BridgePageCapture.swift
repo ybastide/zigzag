@@ -101,7 +101,7 @@ nonisolated enum PageArchive {
         format.locale = Locale(identifier: "en_US_POSIX")
         format.timeZone = TimeZone(secondsFromGMT: 0)
         format.dateFormat = "EEE, dd MMM yyyy HH:mm:ss Z"
-        var text = "From: <Saved by Zigzag>\r\n"
+        var text = "From: <Saved by Lacet>\r\n"
         if let page { text += "Snapshot-Content-Location: \(headerSafe(page.url))\r\n" }
         text += "Subject: \(encodedWord(title))\r\n"
         text += "Date: \(format.string(from: date))\r\n"

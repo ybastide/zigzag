@@ -40,8 +40,8 @@ struct LocalizationTests {
         let plurals = Self.catalogPlurals()
         #expect(plurals.count > 25)
         for (key, forms) in plurals {
-            if let one = forms["one"] { #expect(count(key, 1) == String.localizedStringWithFormat(one, 1), "\(key) for 1") }
-            if let other = forms["other"] { #expect(count(key, 3) == String.localizedStringWithFormat(other, 3), "\(key) for 3") }
+            if let one = forms["one"] { #expect(count(key, 1) == ownName(String.localizedStringWithFormat(one, 1)), "\(key) for 1") }
+            if let other = forms["other"] { #expect(count(key, 3) == ownName(String.localizedStringWithFormat(other, 3)), "\(key) for 3") }
         }
     }
 

@@ -202,7 +202,7 @@ enum Passkeys {
           return encode(text).replace(/\\+/g, '-').replace(/\\//g, '_').replace(/=+$/, '');
         } catch (_) { return null; }
       };
-      // For Zigzag's fill menu: the site the waiting request is for, and the passkeys it allows (none: any).
+      // For Lacet's fill menu: the site the waiting request is for, and the passkeys it allows (none: any).
       const offered = () => {
         if (!offer) return null;
         try {
@@ -212,7 +212,7 @@ enum Passkeys {
           return { rpId, allow };
         } catch (_) { return null; }
       };
-      // The passkey picked in Zigzag's menu: the waiting request makes way for a request for that one alone, which
+      // The passkey picked in Lacet's menu: the waiting request makes way for a request for that one alone, which
       // answers the site's waiting one.
       const choose = (id) => {
         const current = offer;

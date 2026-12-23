@@ -45,7 +45,7 @@ nonisolated final class SystemAudioTap: @unchecked Sendable {
         var description: String {
             switch self {
             case .noAudioProcess: return "WebKit's audio isn't playing"
-            case .denied: return "macOS doesn't let Zigzag record the sound it plays"
+            case .denied: return "macOS doesn't let Lacet record the sound it plays"
             case let .status(step, code): return "\(step) failed (\(code))"
             }
         }
@@ -100,7 +100,7 @@ nonisolated final class SystemAudioTap: @unchecked Sendable {
         let processes = pids.compactMap { try? Self.audioObject(for: $0) }
         guard !processes.isEmpty else { throw Failure.noAudioProcess }
         let description = CATapDescription(stereoMixdownOfProcesses: processes)
-        description.name = "Zigzag tab capture"
+        description.name = "Lacet tab capture"
         description.isPrivate = true
         description.muteBehavior = muting ? .mutedWhenTapped : .unmuted
         var status = AudioHardwareCreateProcessTap(description, &tapID)
@@ -113,7 +113,7 @@ nonisolated final class SystemAudioTap: @unchecked Sendable {
         guard status == noErr else { stop(); throw Failure.status("Reading the tap's format", status) }
 
         let aggregate: [String: Any] = [
-            kAudioAggregateDeviceNameKey: "Zigzag Tab Capture",
+            kAudioAggregateDeviceNameKey: "Lacet Tab Capture",
             kAudioAggregateDeviceUIDKey: UUID().uuidString,
             kAudioAggregateDeviceIsPrivateKey: true,
             kAudioAggregateDeviceIsStackedKey: false,

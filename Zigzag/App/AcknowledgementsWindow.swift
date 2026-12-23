@@ -70,7 +70,7 @@ enum Acknowledgements {
                                           comment: "First paragraph of the Acknowledgments window. “Apache License, Version 2.0” is the license's name.")))
 
         // What NOTICE and TRADEMARKS.md say, in a sentence each.
-        out.append(style.heading("Zigzag", level: 2))
+        out.append(style.heading("Lacet", level: 2))
         let year = String(Calendar.current.component(.year, from: Date()))
         out.append(style.paragraph(String(localized: "Copyright \(year) Zigao Wang. The code is licensed under the Apache License, Version 2.0, in full at the end.",
                                           comment: "In the Acknowledgments window, under Zigzag. “Apache License, Version 2.0” is the license's name.")))

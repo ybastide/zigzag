@@ -27,7 +27,7 @@ struct AdFiltersTests {
     private static let unbreak = list("Test unbreak", "example.org#@#+js(set-flag, zigzagFlag, fixed)", expires: "5 days")
 
     /// Zigzag's own list as the website might serve it, in place of the one in the app.
-    private static let zigzagFixes = list("Test Zigzag fixes", "example.net##+js(set-flag, zigzagFlag, ours)")
+    private static let zigzagFixes = list("Test Lacet fixes", "example.net##+js(set-flag, zigzagFlag, ours)")
 
     /// Fifty scriptlets, as the engine's resources are shaped: one that sets a value on the page, one that runs apart
     /// from the page's scripts, two that note what they were asked to stop under the names of uBlock Origin's, and
@@ -123,7 +123,7 @@ struct AdFiltersTests {
         let headers = AdEngine.makeConfiguration().httpAdditionalHeaders as? [String: String]
         #expect(headers?["User-Agent"] == WebKitSetup.userAgent)
         #expect(WebKitSetup.pageLikeRequest(URL(string: "https://example.com/")!).value(forHTTPHeaderField: "User-Agent") == WebKitSetup.userAgent)
-        #expect(!WebKitSetup.userAgent.contains("Zigzag"))
+        #expect(!WebKitSetup.userAgent.contains("Lacet"))
     }
 
     @Test func aListIsTextThatStartsWithItsTitle() {
@@ -664,7 +664,7 @@ struct AdFiltersTests {
             #expect(!line.hasPrefix("#") && line.contains("#"), "\(line)")
         }
         // A cut-off copy, or an error page, isn't taken for it.
-        #expect(!AdFilterSources.isList(Data("! Title: Zigzag fixes\n".utf8), minimumSize: AdFilterSources.zigzagFixes.minimumSize))
+        #expect(!AdFilterSources.isList(Data("! Title: Lacet fixes\n".utf8), minimumSize: AdFilterSources.zigzagFixes.minimumSize))
         #expect(!AdFilterSources.isList(Data(("<html>" + String(repeating: "Not found. ", count: 40)).utf8), minimumSize: AdFilterSources.zigzagFixes.minimumSize))
     }
 

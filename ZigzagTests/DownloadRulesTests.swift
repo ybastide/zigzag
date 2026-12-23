@@ -123,7 +123,7 @@ struct DownloadRuleTests {
     @Test func zigzagsOwnURLsAreNotHandoffs() {
         #expect(!DownloadHandoff.isHandoffable(URL(string: "zigzag-proceed://example.com")!))
         #expect(!DownloadHandoff.isHandoffable(URL(string: "zigzag://history")!))
-        #expect(!DownloadHandoff.isHandoffable(URL(string: "zigzag-webapp://notes")!))
+        #expect(!DownloadHandoff.isHandoffable(URL(string: "lacet-webapp://notes")!))
         #expect(!DownloadHandoff.isHandoffable(URL(string: "file:///Users/me/x")!))
         #expect(!DownloadHandoff.isHandoffable(URL(string: "chrome-extension://abc/page")!))
         #expect(DownloadHandoff.isHandoffable(URL(string: "https://example.com/file")!))

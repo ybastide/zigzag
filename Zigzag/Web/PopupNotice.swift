@@ -190,7 +190,7 @@ enum PopupNotice {
     /// The diagnostics line for a pop-up WebKit saw no click for: where it was, and how long since your last click or
     /// key in a page, if that was in the last 5 seconds.
     nonisolated static func unclickedNote(inMini: Bool, sinceInput: TimeInterval) -> String {
-        let place = inMini ? "in Zigzag Mini" : "in a window"
+        let place = inMini ? "in Lacet Mini" : "in a window"
         guard sinceInput >= 0, sinceInput < 5 else { return "\(place), no click or key in a page for 5 s" }
         return "\(place), a click or key in a page \(String(format: "%.1f", sinceInput)) s before"
     }

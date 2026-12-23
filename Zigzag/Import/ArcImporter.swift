@@ -18,7 +18,7 @@ enum ArcImporter {
         var problems: [ImportProblem] = []
     }
 
-    private static let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "Zigzag", category: "import")
+    private static let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "Lacet", category: "import")
 
     /// What of Arc's couldn't be read.
     private enum Part: String { case history, sidebar = "spaces and pinned tabs" }
@@ -326,7 +326,7 @@ enum ArcImporter {
     // MARK: Sidebar
 
     nonisolated struct FormatError: LocalizedError {
-        var errorDescription: String? { "its sidebar file is in a format Zigzag doesn’t know yet" }
+        var errorDescription: String? { "its sidebar file is in a format Lacet doesn’t know yet" }
     }
 
     /// A page open in one of Arc's spaces. `customTitle`: the name it was given there, if it was renamed.

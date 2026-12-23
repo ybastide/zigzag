@@ -10,7 +10,7 @@ import PDFKit
 /// One PDF, and the answers about it.
 final class Renderer: NSObject, PDFRendering, @unchecked Sendable {
     /// One request at a time for each PDF, in the order asked: PDFKit's document isn't shared between threads here.
-    private let queue = DispatchQueue(label: "wang.zigao.zigzag.pdfrenderer.document", qos: .userInitiated)
+    private let queue = DispatchQueue(label: "com.github.ybastide.lacet.pdfrenderer.document", qos: .userInitiated)
     private var document: PDFDocument?
     /// Each page's shown size, as `open` measured it.
     private var sizes: [CGSize] = []

@@ -11,7 +11,7 @@ nonisolated enum CLIWire {
 
     /// Zigzag's folder for an app with this bundle id: the dev build keeps its own, as Paths does.
     static func supportFolderName(bundleID: String?) -> String {
-        (bundleID ?? "").hasSuffix(".dev") ? "Zigzag Dev" : "Zigzag"
+        (bundleID ?? "").hasSuffix(".dev") ? "Lacet Dev" : "Lacet"
     }
 
     /// The app a `zigzag` binary at this (link-resolved) path belongs to: …/Zigzag.app/Contents/Helpers/zigzag.
@@ -27,7 +27,7 @@ nonisolated enum CLIWire {
     /// One tools/call, as an HTTP request.
     static func request(tool: String, arguments: [String: JSON], version: String) -> Data {
         let meta: JSON = ["io.modelcontextprotocol/protocolVersion": .string(protocolVersion),
-                          "io.modelcontextprotocol/clientInfo": ["name": "zigzag", "version": .string(version)],
+                          "io.modelcontextprotocol/clientInfo": ["name": "lacet", "version": .string(version)],
                           "io.modelcontextprotocol/clientCapabilities": [:]]
         let body: JSON = ["jsonrpc": "2.0", "id": 1, "method": "tools/call",
                           "params": ["name": .string(tool), "arguments": .object(arguments), "_meta": meta]]
