@@ -5,11 +5,15 @@ Bunlar Zigzag’in CHANGELOG.md’den çevrilen Türkçe sürüm notlarıdır. U
 ## [Unreleased]
 
 ### Yeni Özellikler
+- Bir canlı klasörün yüklenmemiş sayfasında artık onu klasörden çıkaran bir düğme var: bir sayfanın × düğmesini bir kez tıklayarak sayfayı bellekten çıkarın, bir kez daha tıklayarak kaldırın. Kaldırdığınız sayfa, klasör bir sonraki güncellendiğinde geri gelmez.
 - Ayarlar › Görünüm’de «Ekran kenarından kenar çubuğu» altında «Yalnızca penceresinin masaüstünde» var; siz açana kadar kapalı: açıkken kenar çubuğu yalnızca tarayıcı penceresinin bulunduğu macOS masaüstünde ve ekranda açılır. Birden fazla Zigzag penceresi varken kenar artık, varsa, bulunduğunuz masaüstü ve ekrandaki en son pencereyi açar. [datarip](https://github.com/datarip)’e teşekkürler. ([#1026](https://github.com/ZigaoWang/zigzag/issues/1026))
 
 ### Düzeltmeler
+- Yapay zekâ uygulamaları, izin verecek olsanız bile, sırlarınızı içeren dosyaların daha fazlasını artık yükleyemez: `.env` dosyaları, özel anahtarlar, kabuk geçmişi, `~/.aws` ve `~/.config` gibi kimlik bilgisi klasörleri, parola yöneticilerinin verileri, Mail, Mesajlar ve diğer uygulamaların özel verileri. Önceden yalnızca anahtar zincirleri, SSH ve GPG anahtarları, Zigzag’in verileri ve diğer tarayıcıların profilleri tutuluyordu. Bir uygulama tek bir dosya yüklemek istediğinde, soru artık yalnızca adını değil, nerede olduğunu da gösteriyor.
 - Instagram'da akıştan açılan bir reels videosunu duraklatıp oynatmak artık tıklamalarınızın gerisinde kalmıyor. Bir videoyu duraklatmak Zigzag'in sayfanın kare hızını değiştirmesine yol açabiliyordu; bunun için sayfayı tam yeniden tıkladığınız anda kısa bir süre gizliyordu. Video veya ses oynatılmış bir sayfa, video sayfanın neresinde olursa olsun, artık siz sekmeden ayrılana ya da sayfa yeniden yüklenene kadar kare hızını koruyor. ([#1019](https://github.com/ZigaoWang/zigzag/issues/1019))
 - «Bölümü Zigzag Mini’de Aç» artık yalnızca seçtiğiniz bölümü, sayfadaki düzeniyle gösterir. Mini’yi yakınlaştırmak veya yeniden boyutlandırmak bölümü biçimini bozmadan ölçekler, kaydırma bölümün içinde kalır ve kenar çubuğunun bölümleri de seçilebilir. [Lakeland97](https://github.com/Lakeland97)’e teşekkürler. ([#998](https://github.com/ZigaoWang/zigzag/issues/998))
+- Bir genişletmenin arka planı artık izin olmadan bu Mac’teki herhangi bir programa WebSocket açamaz. Önceden `ws://localhost` her zaman bağlanıyordu; şimdi, isteklerinde olduğu gibi, genişletmenin o adrese erişimi olması ya da hem Ayarlar › Gizlilik › “Web sitelerinin bu Mac’teki uygulamalara erişmesine izin ver” hem de Ayarlar › Genişletmeler’deki kendi “Bu Mac’teki Uygulamalar” anahtarının açık olması gerekir. Soketleri de artık, Chrome’da olduğu gibi, başka bir adrese yönlendirmeyi izlemez.
+- Reklam engelleme kapalıyken Zigzag artık reklam filtresi listelerini indirmiyor. Önceden her durumda alıp güncelliyordu; şimdi reklam engellemeyi açtığınızda indiriliyor, kapattığınızda güncellenmeleri duruyor.
 
 ## [1.1.0] - 2026-12-18
 

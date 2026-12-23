@@ -5,11 +5,15 @@ To informacje o wersjach Zigzag po polsku, przetłumaczone z CHANGELOG.md. Aplik
 ## [Unreleased]
 
 ### Nowe
+- Niewczytana strona folderu na żywo ma teraz przycisk, który usuwa ją z folderu: kliknij × strony raz, aby ją zwolnić, i jeszcze raz, aby ją usunąć. Usunięta strona nie wraca przy następnej aktualizacji folderu.
 - Ustawienia › Wygląd mają pod „Pasek boczny od krawędzi ekranu” opcję „Tylko na pulpicie jego okna”, wyłączoną, dopóki jej nie włączysz: wtedy pasek boczny wysuwa się tylko na pulpicie macOS i ekranie, na którym jest jego okno przeglądarki. Przy kilku oknach Zigzaga krawędź wysuwa teraz najnowsze okno z pulpitu i ekranu, na którym jesteś, jeśli jakieś tam jest. Dziękujemy [datarip](https://github.com/datarip). ([#1026](https://github.com/ZigaoWang/zigzag/issues/1026))
 
 ### Naprawiono
+- Aplikacje AI nie mogą już wysyłać kolejnych plików zawierających Twoje sekrety, nawet gdybyś na to zezwolił: plików `.env`, kluczy prywatnych, historii powłoki, folderów z danymi logowania, takich jak `~/.aws` i `~/.config`, danych menedżerów haseł, aplikacji Mail i Wiadomości oraz prywatnych danych innych aplikacji. Wcześniej zatrzymywane były tylko pęki kluczy, klucze SSH i GPG, dane Zigzaga oraz profile innych przeglądarek. Gdy aplikacja prosi o wysłanie jednego pliku, pytanie pokazuje teraz także jego położenie, a nie tylko nazwę.
 - Na Instagramie wstrzymywanie i wznawianie rolki otwartej z kanału nie reaguje już z opóźnieniem na kliknięcia. Wstrzymanie wideo pozwalało Zigzagowi zmienić liczbę klatek strony, a w tym celu na moment ją ukrywał, akurat gdy klikałeś ponownie. Strona, na której odtwarzano wideo lub dźwięk, zachowuje teraz swoją liczbę klatek, dopóki nie opuścisz karty lub strona się nie przeładuje, niezależnie od tego, gdzie strona umieszcza wideo. ([#1019](https://github.com/ZigaoWang/zigzag/issues/1019))
 - „Otwórz sekcję w Zigzag Mini” pokazuje teraz tylko wybraną część, ułożoną tak jak na stronie. Powiększanie lub zmiana rozmiaru Mini skaluje ją bez zmiany kształtu, przewijanie zostaje w jej obrębie, a wybrać można też części paska bocznego. Dziękujemy [Lakeland97](https://github.com/Lakeland97). ([#998](https://github.com/ZigaoWang/zigzag/issues/998))
+- Tło rozszerzenia nie może już bez zezwolenia otworzyć połączenia WebSocket z dowolnym programem na tym Macu. Wcześniej `ws://localhost` łączyło się zawsze; teraz, tak jak w przypadku żądań, rozszerzenie potrzebuje dostępu do tego adresu albo zarówno opcji Ustawienia › Prywatność › „Zezwalaj witrynom na dostęp do aplikacji na tym Macu”, jak i własnego przełącznika „Aplikacje na tym Macu” w Ustawienia › Rozszerzenia. Jego gniazda nie podążają już też za przekierowaniem pod inny adres, tak jak w Chrome.
+- Gdy blokowanie reklam jest wyłączone, Zigzag nie pobiera już list filtrów reklam. Wcześniej pobierał je i aktualizował w każdym przypadku; teraz są pobierane po włączeniu blokowania reklam i przestają być aktualizowane po jego wyłączeniu.
 
 ## [1.1.0] - 2026-12-18
 
