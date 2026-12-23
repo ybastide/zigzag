@@ -969,9 +969,11 @@ final class ExtensionHost: NSObject {
     }
 
     private func forgetRemoved(permissions: Set<String>, patterns: Set<String>, of context: WKWebExtensionContext?) {
-        guard let context, self.context(for: context.uniqueIdentifier) === context, let state = installs.state(context.uniqueIdentifier) else { return }
-        let forgotten = Self.removedGrants(permissions: permissions, patterns: patterns, recorded: state,
-                                           granted: (Set(context.grantedPermissions.keys.map(\.rawValue)), Set(context.grantedPermissionMatchPatterns.keys.map(\.string))))
+        guard let context, self.context(for: context.uniqueIdentifier) === context else { return }
+        let granted = (permissions: Set(context.grantedPermissions.keys.map(\.rawValue)), patterns: Set(context.grantedPermissionMatchPatterns.keys.map(\.string)))
+        if Self.stayRemoved(permissions: permissions, patterns: patterns, granted: granted) { refreshUserScriptsOnce() }
+        guard let state = installs.state(context.uniqueIdentifier) else { return }
+        let forgotten = Self.removedGrants(permissions: permissions, patterns: patterns, recorded: state, granted: granted)
         guard !forgotten.permissions.isEmpty || !forgotten.patterns.isEmpty else { return }
         installs.update(context.uniqueIdentifier) {
             $0.grantedPermissions = $0.grantedPermissions?.filter { !forgotten.permissions.contains($0) }
@@ -979,6 +981,23 @@ final class ExtensionHost: NSObject {
             let requested = ($0.requestedMatchPatterns ?? []).filter { !forgotten.patterns.contains($0) }
             $0.requestedMatchPatterns = requested.isEmpty ? nil : requested
         }
+    }
+
+    /// One refresh for a run of removals: clearing site access is told of pattern by pattern.
+    private func refreshUserScriptsOnce() {
+        guard !userScriptsRefreshQueued else { return }
+        userScriptsRefreshQueued = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            userScriptsRefreshQueued = false
+            guard !isGone else { return }
+            bridge.userScripts.refresh()
+        }
+    }
+
+    /// Whether anything removed is still not granted, recorded or not: Zigzag's own changes grant most of it again.
+    static func stayRemoved(permissions: Set<String>, patterns: Set<String>, granted: (permissions: Set<String>, patterns: Set<String>)) -> Bool {
+        !permissions.isSubset(of: granted.permissions) || !patterns.isSubset(of: granted.patterns)
     }
 
     /// What a removal takes from the record: permissions you're asked about, and sites allowed when it asked, that
@@ -1339,6 +1358,7 @@ final class ExtensionHost: NSObject {
     private var popupClosedAt: [PopupPlace: TimeInterval] = [:]
     private var popupOcclusionObserver: NSObjectProtocol?
     private var removedGrantObservers: [NSObjectProtocol] = []
+    private var userScriptsRefreshQueued = false
     /// A popup opened or closed.
     let popupsChanged = Signal<Void>()
     /// Watches each open popup closing, to end what it started (endCapturesWhenClosed).
@@ -1993,6 +2013,7 @@ extension ExtensionHost: WKWebExtensionControllerDelegate {
                 self.installs.update(id) {
                     $0.requestedMatchPatterns = Array(Set(($0.requestedMatchPatterns ?? []) + asked.map(\.string))).sorted()
                 }
+                self.bridge.userScripts.refresh()
             }
         }, onCancel: { completionHandler(within, nil) })
     }

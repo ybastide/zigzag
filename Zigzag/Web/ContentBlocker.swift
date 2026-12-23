@@ -50,6 +50,15 @@ enum ContentBlocker {
         allowedSites = sites
     }
 
+    // MARK: Engine
+
+    private static var engineToken: SignalToken?
+
+    /// Runs the site filters' engine, and its downloads, only while blocking is on.
+    static func runEngine(_ engine: AdEngine = .shared) {
+        if isEnabled { engine.start() } else { engine.stop() }
+    }
+
     // MARK: Compiling
 
     private static let identifierPrefix = "zigzag-blocklist-"
@@ -57,7 +66,8 @@ enum ContentBlocker {
     /// Looks up the compiled lists, compiling the bundled ones if this version hasn't been compiled yet.
     static func prepare() {
         AdEngine.shared.onChange = { DispatchQueue.main.async { changed.send() } }
-        AdEngine.shared.start()
+        engineToken = changed.observe { runEngine() }
+        runEngine()
         let store = WKContentRuleListStore.default()!
         // The small built-in list, until the full one is ready: compiled once per version, then looked up. Compiling
         // it on every launch held the main thread for a few hundred milliseconds as Zigzag started (#89).

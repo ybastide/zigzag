@@ -359,6 +359,69 @@ struct AdFiltersTests {
         #expect(!network.watching)
     }
 
+    // MARK: Only while blocking is on
+
+    @Test func withBlockingOffNothingIsDownloaded() async throws {
+        Self.serveEverything()
+        let fake = FakeScriptlets()
+        fake.serve(Self.scriptlets, for: Self.pinned[0])
+        let (engine, directory) = makeEngine(fetchScriptlets: fake.fetch)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        // No await while the setting is changed: other suites read it.
+        func run(blocking: Bool) {
+            let key = "BlockAdsAndTrackers", before = UserDefaults.standard.object(forKey: key)
+            UserDefaults.standard.set(blocking, forKey: key)
+            ContentBlocker.runEngine(engine)
+            UserDefaults.standard.set(before, forKey: key)
+        }
+        run(blocking: false)
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(Server.asked.isEmpty)
+        #expect(fake.asked.isEmpty)
+        run(blocking: true)
+        defer { engine.stop() }
+        try await waitUntilReady(engine)
+        #expect(!Server.asked.isEmpty)
+        #expect(!fake.asked.isEmpty)
+    }
+
+    @Test func stoppingEndsTheDownloadsAndStartingAgainKeepsTheLists() async throws {
+        Self.serveEverything()
+        let (engine, directory) = makeEngine()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let youTube = URL(string: "https://www.youtube.com/")!
+        engine.start()
+        try await waitUntilEverythingIsIn(engine, for: youTube)
+        engine.stop()
+        engine.start()
+        defer { engine.stop() }
+        // Queued behind the second start.
+        let injection = await engine.injection(for: youTube)
+        #expect(injection.page.count == 1)
+        #expect(injection.styles.contains(".ad-box"))
+    }
+
+    @Test func stoppingEndsTheScriptletRetries() async throws {
+        Self.serveEverything()
+        let fake = FakeScriptlets(), network = FakeNetwork()
+        let (engine, directory) = makeEngine(fetchScriptlets: fake.fetch, watchNetwork: network.watch, retryDelays: [0.05])
+        defer { try? FileManager.default.removeItem(at: directory) }
+        engine.start()
+        try await until { fake.asked.count >= 3 && network.watching }
+        #expect(network.watching)
+        engine.stop()
+        // One already under way may still finish.
+        try await Task.sleep(for: .milliseconds(100))
+        let asked = fake.asked.count
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(fake.asked.count == asked)
+        #expect(!network.watching)
+        engine.start()
+        defer { engine.stop() }
+        try await until { fake.asked.count > asked }
+        #expect(fake.asked.count > asked)
+    }
+
     /// A release that moves the pin keeps the one before in its list: the copy of it here runs until the new one
     /// comes, and stays on disk after.
     @Test func thePinBeforeRunsUntilTheNewOneComes() async throws {
@@ -483,6 +546,33 @@ struct AdFiltersTests {
         #expect(!styles.contains("@import"))
         #expect(!styles.contains("a;b"))
         #expect(styles.filter { $0 == "{" }.count == 1)
+    }
+
+    /// A rule's own style may hide or restyle, but one that could load an address or run past its rule is left out.
+    @Test func aStyleThatLoadsOrEscapesIsLeftOut() async throws {
+        Self.serveEverything(filters: Self.list("Test filters", """
+            www.youtube.com##.bad-url:style(background: url(https://evil.example/a.png) !important)
+            www.youtube.com##.bad-case:style(background: URL(//evil.example/a.png))
+            www.youtube.com##.bad-escape:style(background: u\\72l(//evil.example/a.png))
+            www.youtube.com##.bad-set:style(background: image-set("https://evil.example/a.png" 1x))
+            www.youtube.com##.bad-webkit-set:style(background: -webkit-image-set("https://evil.example/a.png" 1x))
+            www.youtube.com##.bad-paren:style(color: ()
+            www.youtube.com##.bad-quote:style(content: ")
+            www.youtube.com##.bad-comment:style(color: red /*)
+            www.youtube.com##.good-visibility:style(visibility: hidden !important)
+            www.youtube.com##.good-size:style(height: 0 !important; opacity: 0.5 !important)
+            www.youtube.com##.ad-box
+            """))
+        let (engine, directory) = makeEngine()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        engine.start()
+        try await waitUntilReady(engine)
+        let styles = await engine.injection(for: URL(string: "https://www.youtube.com/")!).styles
+        #expect(!styles.contains(".bad-"))
+        #expect(!styles.contains("evil.example"))
+        #expect(styles.contains(".good-visibility { visibility: hidden !important }"))
+        #expect(styles.contains(".good-size { height: 0 !important; opacity: 0.5 !important }"))
+        #expect(styles.contains(".ad-box { display: none !important; }"))
     }
 
     // MARK: Pages

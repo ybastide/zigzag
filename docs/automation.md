@@ -274,7 +274,9 @@ needs none.
 - Reach **your windows and tabs while they run in the background**: only their own window, on the AI Apps profile.
 - Reach **tabs you didn't give them** with Only Tabs You Give Them: they aren't listed, and any other id gets the
   same answer as a tab that's closed.
-- Upload a file **without your OK**, or from your keychains, SSH keys, Zigzag's data or other browsers' profiles.
+- Upload a file **without your OK**, or ever upload your keychains, keys, credentials (`.env` files, `~/.aws`,
+  `~/.config` and the like), shell history, Mail, Messages, other apps' private data, Zigzag's data or other
+  browsers' profiles.
 - See **cookies**. `request_sign_in` copies a site's cookies only when you allow it, and no tool ever gives back a
   cookie's name or value.
 - See or use **Zigzag's own pages** (Settings, History), **extension pages** or **files** you open in Zigzag. They

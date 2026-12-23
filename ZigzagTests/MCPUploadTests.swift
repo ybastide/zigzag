@@ -63,6 +63,66 @@ struct MCPUploadFilesTests {
         #expect(guarded.contains(Paths.support.path))
     }
 
+    /// Credentials, keys, history and messages: by folder or by name, in any case, or through a link.
+    @Test func credentialsRefused() throws {
+        try scratch { home in
+            let documents = home.appendingPathComponent("Documents")
+            try FileManager.default.createDirectory(at: home.appendingPathComponent(".aws"), withIntermediateDirectories: true)
+            for name in [".aws/credentials", "Documents/.env", "Documents/server.key"] {
+                try Data("made up".utf8).write(to: home.appendingPathComponent(name))
+            }
+            for (link, target) in [("cloud.txt", ".aws/credentials"), ("settings.txt", "Documents/.env"), ("talk.txt", "Documents/server.key")] {
+                try FileManager.default.createSymbolicLink(at: documents.appendingPathComponent(link), withDestinationURL: home.appendingPathComponent(target))
+            }
+            try FileManager.default.createSymbolicLink(at: documents.appendingPathComponent("cloud"), withDestinationURL: home.appendingPathComponent(".aws"))
+            for path in [".aws/credentials", ".azure/msal_token_cache.json", ".config/gcloud/credentials.db", ".config/gh/hosts.yml",
+                         ".docker/config.json", ".kube/config", ".terraform.d/credentials.tfrc.json", ".password-store/site.gpg",
+                         ".vault-token", ".zsh_sessions/x.history", "Library/Mail/V10/x.emlx", "Library/Messages/chat.db",
+                         "Library/Containers/com.example.app/Data/x", "Library/Group Containers/example.app/x",
+                         "Library/Application Support/1Password/x", "Library/Application Support/Bitwarden/data.json",
+                         "Library/Application Support/KeePassXC/x",
+                         // By name, in any folder.
+                         "Documents/.env", "Documents/.env.local", "Documents/prod.env", "Documents/.envrc", ".netrc", ".npmrc", ".pypirc",
+                         ".pgpass", ".git-credentials", ".zsh_history", ".bash_history", ".local/share/fish/fish_history",
+                         "Documents/server.pem", "Documents/server.p12", "Documents/server.pfx", "Documents/server.key",
+                         "Documents/AuthKey.p8", "Documents/server.ppk", "Documents/vault.kdbx", "Documents/id_rsa", "Documents/id_ed25519_work",
+                         // In another case.
+                         ".AWS/Credentials", ".Config/gh/hosts.yml", "library/messages/chat.db", "Documents/.ENV", "Documents/SERVER.PEM",
+                         "Documents/ID_RSA", "Documents/SERVER.KEY",
+                         // Through a link.
+                         "Documents/cloud.txt", "Documents/cloud/credentials", "Documents/settings.txt", "Documents/talk.txt"] {
+                // A .key is told from Keynote by its contents, so it has to be there: only on a disk that ignores case.
+                if path == "Documents/SERVER.KEY", !FileManager.default.fileExists(atPath: home.path + "/" + path) { continue }
+                #expect(error([home.path + "/" + path], home: home)?.contains("never uploads from") == true, "\(path)")
+            }
+            // macOS's own prefix for a path without links, as given or behind a link.
+            let real = realpath(home.appendingPathComponent(".aws/credentials").path, nil)
+            let resolved = try #require(real)
+            let hidden = "/.nofollow" + String(cString: resolved)
+            free(resolved)
+            try FileManager.default.createSymbolicLink(atPath: documents.path + "/hidden.txt", withDestinationPath: hidden)
+            for path in [hidden, documents.path + "/hidden.txt"] {
+                #expect(error([path], home: home)?.contains("never uploads from") == true, "\(path)")
+            }
+        }
+    }
+
+    /// Names close to a secret's, public keys, Keynote presentations and iCloud Drive still go.
+    @Test func ordinaryFilesPass() throws {
+        try scratch { home in
+            let drive = "Library/Mobile Documents/com~apple~CloudDocs"
+            try FileManager.default.createDirectory(at: home.appendingPathComponent(drive), withIntermediateDirectories: true)
+            for name in ["Documents/id_ed25519.pub", "Documents/environment.txt", "Documents/env.txt", "Documents/browser_history.csv",
+                         "Documents/keys.txt", drive + "/notes.txt"] {
+                try Data("made up".utf8).write(to: home.appendingPathComponent(name))
+                #expect(error([home.path + "/" + name], home: home) == nil, "\(name)")
+            }
+            let talk = home.appendingPathComponent("Documents/talk.key")
+            try Data([0x50, 0x4B, 0x03, 0x04, 0x00]).write(to: talk)
+            #expect(error([talk.path], home: home) == nil)
+        }
+    }
+
     @Test func sizeLimit() throws {
         try scratch { home in
             let big = home.appendingPathComponent("Documents/big.bin")
@@ -317,12 +377,29 @@ struct MCPUploadTests {
         }
     }
 
+    private func file(_ path: String, name: String? = nil) -> MCPUploadFiles.File {
+        let url = URL(fileURLWithPath: path)
+        return MCPUploadFiles.File(url: url, name: name ?? url.lastPathComponent, size: 5, type: "text/plain")
+    }
+
+    /// The same question about other files isn't answered by the first one's card.
+    @Test func differentFilesAskApart() {
+        let key = MCPUpload.answerKey(origin: "https://example.com", files: [file("/x/a/report.pdf")])
+        #expect(key == MCPUpload.answerKey(origin: "https://example.com", files: [file("/x/a/report.pdf")]))
+        #expect(key != MCPUpload.answerKey(origin: "https://example.com", files: [file("/x/b/report.pdf")]))
+        #expect(key != MCPUpload.answerKey(origin: "https://example.org", files: [file("/x/a/report.pdf")]))
+    }
+
     /// The card: the app, the site and the files in its words; no default answer, and Allow waits a second.
     @Test func theCardNamesTheAppSiteAndFiles() {
         #expect(MCPUploadWords.question(app: "Test App", site: "example.com", files: ["report.pdf"]) == "Let Test App upload “report.pdf” to example.com")
         #expect(MCPUploadWords.question(app: nil, site: "example.com", files: ["a.png", "b.png"]) == "Let an AI app upload these files to example.com")
-        #expect(MCPUploadWords.detail(files: ["a.png", "b.png"]) == "a.png, b.png")
-        #expect(MCPUploadWords.detail(files: ["a.png"]) == nil)
+        #expect(MCPUploadWords.detail(site: "example.com", files: [file("/x/a.png"), file("/x/b.png")]) == "a.png, b.png")
+        // One file: the site and where the file really is, not the link's name, with ~ for the home folder.
+        #expect(MCPUploadWords.detail(site: "example.com", files: [file("/x/real.txt", name: "link.txt")]) == "example.com\n/x/real.txt")
+        #expect(MCPUploadWords.detail(site: "example.com", files: [file(NSHomeDirectory() + "/Documents/report.pdf")]) == "example.com\n~/Documents/report.pdf")
+        let long = MCPUploadWords.location("/start/" + String(repeating: "folder/", count: 40) + "report.pdf")
+        #expect(long.count == 70 && long.hasPrefix("/start/") && long.contains("…") && long.hasSuffix("/report.pdf"))
         #expect(SignInCard.allowDelay == 1)
         // Escape is Don't Allow (nothing answered is no); Return answers only on a card with a default.
         #expect(PermissionPrompt.keyAction(keyCode: 53, modified: false, focused: false) == .cancel)
