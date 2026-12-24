@@ -31,7 +31,7 @@ struct ExtensionMenuItemsTests {
     @Test func anItemWebKitAddedIsNotAddedAgain() {
         let existing = webKitMenu()
         let ours = item("Bitwarden", under: ["Autofill login", "Copy username", "Generate password"])
-        let plan = ExtensionMenuItems.plan(existing: existing, extensions: [("bitwarden", [ours])], isPrivate: false)
+        let plan = ExtensionMenuItems.plan(existing: existing, extensions: [("bitwarden", "Bitwarden", [ours])], isPrivate: false)
         #expect(plan.added.isEmpty)
         #expect(plan.adopted.count == 1)
         #expect(plan.adopted.first?.item === existing.last)
@@ -41,8 +41,8 @@ struct ExtensionMenuItemsTests {
 
     @Test func anItemWebKitLeftOutIsAdded() {
         let ours = item("Translate this page")
-        let plan = ExtensionMenuItems.plan(existing: webKitMenu(), extensions: [("bitwarden", [item("Bitwarden", under: ["Autofill login", "Copy username", "Generate password"])]),
-                                                                              ("translate", [ours])], isPrivate: false)
+        let plan = ExtensionMenuItems.plan(existing: webKitMenu(), extensions: [("bitwarden", "Bitwarden", [item("Bitwarden", under: ["Autofill login", "Copy username", "Generate password"])]),
+                                                                              ("translate", "Translate", [ours])], isPrivate: false)
         #expect(plan.added.map(\.id) == ["translate"])
         #expect(plan.added.first?.item === ours)
         #expect(plan.adopted.map(\.id) == ["bitwarden"])
@@ -50,27 +50,41 @@ struct ExtensionMenuItemsTests {
 
     @Test func theSameItemTwiceGoesInOnce() {
         let plan = ExtensionMenuItems.plan(existing: [pageItem("Reload", "WKMenuItemIdentifierReload")],
-                                           extensions: [("fixture", [item("Menu Fixture Item"), item("Menu Fixture Item")])], isPrivate: false)
+                                           extensions: [("fixture", "Menu Fixture", [item("Menu Fixture Item"), item("Menu Fixture Item")])], isPrivate: false)
         #expect(plan.added.count == 1)
     }
 
     @Test func twoExtensionsWithTheSameTitleEachKeepTheirs() {
         let existing = [pageItem("Reload", "WKMenuItemIdentifierReload"), .separator(), item("Translate"), item("Translate")]
-        let plan = ExtensionMenuItems.plan(existing: existing, extensions: [("one", [item("Translate")]), ("two", [item("Translate")])], isPrivate: false)
+        let plan = ExtensionMenuItems.plan(existing: existing, extensions: [("one", "One", [item("Translate")]), ("two", "Two", [item("Translate")])], isPrivate: false)
         #expect(plan.added.isEmpty)
         #expect(plan.adopted.map(\.id) == ["one", "two"])
         #expect(plan.adopted[0].item !== plan.adopted[1].item)
     }
 
-    @Test func aDifferentSubmenuIsADifferentItem() {
-        let plan = ExtensionMenuItems.plan(existing: webKitMenu(), extensions: [("other", [item("Bitwarden", under: ["Something else"])])], isPrivate: false)
+    /// 1Password has an item for pages that isn't for tabs, so the menu WebKit makes for the page has one more than the
+    /// tab's. Locked, it has only Help for tabs, which WebKit gives by itself, not in a menu.
+    @Test(arguments: [true, false], [true, false])
+    func aMenuWithItemsOnlyForThePageIsNotAddedAgain(isLocked: Bool, isPrivate: Bool) {
+        let forTabs = isLocked ? ["Help"] : ["Lock", "Save", "Help"]
+        let existing = [pageItem("Reload", "WKMenuItemIdentifierReload"), .separator(), item("1Password", under: forTabs + ["Hide on this page"])]
+        let ours = isLocked ? item("Help") : item("1Password", under: forTabs)
+        let plan = ExtensionMenuItems.plan(existing: existing, extensions: [("1password", "1Password", [ours])], isPrivate: isPrivate)
+        #expect(plan.added.isEmpty)
+        #expect(plan.adopted.map(\.id) == ["1password"])
+        #expect(plan.adopted.first?.item === existing.last)
+        #expect(plan.removed.isEmpty)
+    }
+
+    @Test func anItemIsNotTakenForAMenuWithItsTitle() {
+        let plan = ExtensionMenuItems.plan(existing: webKitMenu(), extensions: [("other", "Other", [item("Bitwarden")])], isPrivate: false)
         #expect(plan.added.count == 1)
         #expect(plan.adopted.isEmpty)
     }
 
     @Test func thePagesOwnItemsAreNeverTakenForAnExtensions() {
         let existing = [pageItem("Reload", "WKMenuItemIdentifierReload")]
-        let plan = ExtensionMenuItems.plan(existing: existing, extensions: [("named", [item("Reload")])], isPrivate: false)
+        let plan = ExtensionMenuItems.plan(existing: existing, extensions: [("named", "Named", [item("Reload")])], isPrivate: false)
         #expect(plan.adopted.isEmpty)
         #expect(plan.added.count == 1)
     }
@@ -86,7 +100,7 @@ struct ExtensionMenuItemsTests {
     /// In a private tab only extensions allowed there are listed: theirs stay, anyone else's WebKit put in go (#353).
     @Test func aPrivateTabShowsOnlyAllowedExtensions() {
         let existing = webKitMenu() + [item("Translate this page")]
-        let plan = ExtensionMenuItems.plan(existing: existing, extensions: [("bitwarden", [item("Bitwarden", under: ["Autofill login", "Copy username", "Generate password"])])],
+        let plan = ExtensionMenuItems.plan(existing: existing, extensions: [("bitwarden", "Bitwarden", [item("Bitwarden", under: ["Autofill login", "Copy username", "Generate password"])])],
                                            isPrivate: true)
         #expect(plan.adopted.map(\.id) == ["bitwarden"])
         #expect(plan.removed.count == 1)

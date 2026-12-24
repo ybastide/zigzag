@@ -70,13 +70,19 @@ enum ExtensionMenuItems {
         return left.count == right.count && zip(left, right).allSatisfy(isSame)
     }
 
+    /// The menu WebKit makes for an extension with several items for what was clicked, titled with its short name.
+    /// `menuItems(for:)` gives only the items for tabs, so what it gives can differ, or be one item without a menu.
+    static func isMenu(_ item: NSMenuItem, of name: String?) -> Bool {
+        item.submenu != nil && item.title == name
+    }
+
     /// What to do with each extension's items, given what's in the menu already.
-    static func plan(existing: [NSMenuItem], extensions: [(id: String, items: [NSMenuItem])], isPrivate: Bool) -> Plan {
+    static func plan(existing: [NSMenuItem], extensions: [(id: String, name: String?, items: [NSMenuItem])], isPrivate: Bool) -> Plan {
         var plan = Plan()
         var candidates = existing.filter(isExtensionItem)
-        for (id, items) in extensions {
+        for (id, name, items) in extensions {
             for item in items {
-                if let index = candidates.firstIndex(where: { isSame($0, item) }) {
+                if let index = candidates.firstIndex(where: { isSame($0, item) }) ?? candidates.firstIndex(where: { isMenu($0, of: name) }) {
                     plan.adopted.append((id, candidates.remove(at: index)))
                 } else if !plan.added.contains(where: { $0.id == id && isSame($0.item, item) }) {
                     plan.added.append((id, item))
@@ -1289,7 +1295,7 @@ final class ExtensionHost: NSObject {
     /// page's menu itself, so an item already there is kept (and noted as the extension's) rather than added again:
     /// adding every extension's items a second time showed Bitwarden's twice (#186).
     func addMenuItems(for tab: Tab, to menu: NSMenu) {
-        let ours = running(in: tab).map { (id: $0.uniqueIdentifier, items: $0.menuItems(for: tab)) }
+        let ours = running(in: tab).map { (id: $0.uniqueIdentifier, name: $0.webExtension.displayShortName, items: $0.menuItems(for: tab)) }
         let plan = ExtensionMenuItems.plan(existing: menu.items, extensions: ours, isPrivate: tab.isPrivate)
         plan.removed.forEach(menu.removeItem)
         for (id, item) in plan.adopted + plan.added {
