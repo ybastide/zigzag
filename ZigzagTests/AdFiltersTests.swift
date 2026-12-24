@@ -106,6 +106,13 @@ struct AdFiltersTests {
         #expect(engine.status.generation >= generation)
     }
 
+    /// Waits for the build that has the scriptlets: when they come after the lists, one without them is ready first.
+    private func waitUntilScriptletsAreIn(_ engine: AdEngine) async throws {
+        try await waitUntilReady(engine)
+        for _ in 0..<200 where engine.status.scriptlets == 0 { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(engine.status.scriptlets > 0)
+    }
+
     /// Waits for the build with both the lists and the scriptlets: one with only one of them can come first, and
     /// the next build replaces it (a new generation clears what pages had).
     private func waitUntilEverythingIsIn(_ engine: AdEngine, for url: URL) async throws {
@@ -157,7 +164,7 @@ struct AdFiltersTests {
         let (engine, directory) = makeEngine()
         defer { try? FileManager.default.removeItem(at: directory) }
         engine.start()
-        try await waitUntilReady(engine)
+        try await waitUntilScriptletsAreIn(engine)
         #expect(engine.status.scriptlets == 54)
 
         let youTube = await engine.injection(for: URL(string: "https://www.youtube.com/watch?v=x")!)
@@ -460,7 +467,7 @@ struct AdFiltersTests {
         let (engine, directory) = makeEngine()
         defer { try? FileManager.default.removeItem(at: directory) }
         engine.start()
-        try await waitUntilReady(engine)
+        try await waitUntilScriptletsAreIn(engine)
         let expected = ["https://www.youtube.com/": "a`);window.zigzagRan=1;(`", "https://example.org/": "$'$`$&", "https://example.net/": "${window.zigzagRan=2}"]
         for (address, value) in expected {
             let script = try #require(await engine.injection(for: URL(string: address)!).page.first, "\(address)")
@@ -495,7 +502,7 @@ struct AdFiltersTests {
         let (engine, directory) = makeEngine()
         defer { try? FileManager.default.removeItem(at: directory) }
         engine.start()
-        try await waitUntilReady(engine)
+        try await waitUntilScriptletsAreIn(engine)
 
         let youTube = await engine.injection(for: URL(string: "https://www.youtube.com/")!)
         #expect(youTube.page.count == 1)
@@ -520,7 +527,7 @@ struct AdFiltersTests {
         let (engine, directory) = makeEngine()
         defer { try? FileManager.default.removeItem(at: directory) }
         engine.start()
-        try await waitUntilReady(engine)
+        try await waitUntilScriptletsAreIn(engine)
         let youTube = await engine.injection(for: URL(string: "https://www.youtube.com/")!)
         #expect(youTube.page.count == 2)
         #expect(youTube.page.filter { $0.contains("zigzagFlag") }.count == 1)
@@ -744,7 +751,7 @@ struct AdFiltersTests {
         let (engine, directory) = makeEngine()
         defer { try? FileManager.default.removeItem(at: directory) }
         engine.start()
-        try await waitUntilReady(engine)
+        try await waitUntilScriptletsAreIn(engine)
 
         func page(at address: String, filters: Bool = true) async throws -> WKWebView {
             let configuration = WKWebViewConfiguration()
