@@ -21,8 +21,10 @@ final class Updater {
         get { UserDefaults.standard.object(forKey: betaKey) as? Bool ?? isBeta }
         set {
             UserDefaults.standard.set(newValue, forKey: betaKey)
-            // Look again at once, on the feed just chosen.
-            if newValue, let updater = shared.updater, !updater.sessionInProgress { updater.checkForUpdatesInBackground() }
+            // Look again at once, on the feed just chosen. Turned off, the check drops a beta waiting to install (`found`).
+            shared.fetchesAfterCycle = true
+            shared.feedChanged = true
+            shared.whenSparkleIsFree({ shared.fetchAgain() }, tries: .max)
         }
     }
 
@@ -39,7 +41,7 @@ final class Updater {
     }
 
     /// This copy of Zigzag is a beta (0.5.0-beta.1).
-    static var isBeta: Bool { (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "").contains("-beta") }
+    static var isBeta: Bool { VersionName.isBeta(VersionName.running) }
 
     /// Only signed release builds with a feed key can update; debug builds stay put.
     private var isConfigured: Bool {
@@ -58,7 +60,7 @@ final class Updater {
         didSet { if activity?.differsVisibly(from: oldValue) ?? (oldValue != nil) { Self.changed.send() } }
     }
 
-    /// Found with automatic installs off, not downloaded yet.
+    /// Found with automatic installs off, or downloaded but only installable with an administrator's password.
     private(set) var offer = UpdateOffer() {
         didSet { if offer.available != oldValue.available { Self.changed.send() } }
     }
@@ -92,12 +94,15 @@ final class Updater {
     private enum Restart { case none, waiting, running }
     private var restart = Restart.none
     /// A manual check answers in toasts.
-    private var manualCheck = false
+    private(set) var manualCheck = false
     /// The window showing "Checking…", cleared if the check ends silently.
     private weak var workingToast: BrowserWindowController?
-    /// The staged update was dropped for a newer one, to fetch once Sparkle's done.
+    /// Another background check once Sparkle's done: the staged update was dropped, or the feed changed meanwhile.
     private var fetchesAfterCycle = false
-    /// Sparkle's last found update, staged once ready.
+    /// That check follows a change of Beta updates: a version dropped before it may be wanted again.
+    private var feedChanged = false
+    private var skipRecord = SkipRecord()
+    /// The update this check found, staged once ready.
     private var found: UpdateReadiness.Staged?
     private var clock: Timer?
     private var wakeObserver: NSObjectProtocol?
@@ -182,7 +187,7 @@ final class Updater {
         }
     }
 
-    /// Update on the card while automatic installs are off: downloads it, then restarts into it.
+    /// Update on the card: downloads what's on offer, then restarts into it.
     func getUpdate() {
         #if DEBUG
         if offeredForDebug, let offered = offer.available {
@@ -254,14 +259,47 @@ final class Updater {
 
     // MARK: What Sparkle says
 
-    /// An already staged update installs now for Restart; from a background check it's compared with the feed and
-    /// dropped if outdated. Anything else downloads, in the background unless manual.
+    /// An already staged or downloaded update found by a background check is compared with the feed and dropped if
+    /// outdated, or if it's a beta and betas are off: Sparkle doesn't read the feed again while it holds one.
     fileprivate func found(_ item: SUAppcastItem, state: SPUUserUpdateState, reply: @escaping (SPUUserUpdateChoice) -> Void) {
         let update = UpdateReadiness.Staged(version: item.displayVersionString, build: item.versionString)
         found = update
         if item.isInformationOnlyUpdate { reply(.dismiss); return }
+        guard state.stage != .notDownloaded, !state.userInitiated, restart != .running else {
+            take(update, state: state, reply: reply)
+            return
+        }
+        if UpdateReadiness.isUnwanted(update, getsBetas: Self.getsBetas) { dropBeta(update, reply: reply); return }
+        newestOnFeed { [weak self] newest in
+            guard let self else { return }
+            if let newest, UpdateReadiness.isNewer(newest.build, than: update.build) {
+                // Outdated: Sparkle drops it, then downloads the newer one.
+                self.readiness.clear()
+                self.fetchesAfterCycle = true
+                self.skipRecord.dropping(update.build)
+                reply(.skip)
+            } else {
+                self.take(update, state: state, reply: reply)
+            }
+        }
+    }
+
+    /// Betas were turned off: this one goes, and the stable feed is read next.
+    private func dropBeta(_ beta: UpdateReadiness.Staged, reply: (SPUUserUpdateChoice) -> Void) {
+        readiness.clear()
+        offer.clear()
+        fetchesAfterCycle = true
+        feedChanged = true
+        skipRecord.dropping(beta.build)
+        reply(.skip)
+    }
+
+    /// A staged update installs now for Restart and otherwise waits. Anything else downloads, in the background unless
+    /// manual, or is offered on the card.
+    private func take(_ update: UpdateReadiness.Staged, state: SPUUserUpdateState, reply: @escaping (SPUUserUpdateChoice) -> Void) {
         guard state.stage == .installing else {
-            switch offer.found(update, automatic: Self.installsAutomatically, getting: restart == .running, background: !state.userInitiated) {
+            switch offer.found(update, automatic: Self.installsAutomatically, getting: restart == .running, background: !state.userInitiated,
+                               downloaded: state.stage == .downloaded) {
             case .install:
                 // Manual, or Restart or Update fetching it: the card replaces the toast.
                 if manualCheck || restart == .running {
@@ -277,19 +315,8 @@ final class Updater {
             return
         }
         if restart == .running { reply(.install); return }
-        if state.userInitiated { stage(update); reply(.dismiss); return }
-        newestOnFeed { [weak self] newest in
-            guard let self else { return }
-            if let newest, UpdateReadiness.isNewer(newest.build, than: update.build) {
-                // Outdated: Sparkle drops it, then downloads the newer one.
-                self.readiness.clear()
-                self.fetchesAfterCycle = true
-                reply(.skip)
-            } else {
-                self.stage(update)
-                reply(.dismiss)
-            }
-        }
+        stage(update)
+        reply(.dismiss)
     }
 
     /// Ready to install: staged until Restart or quit.
@@ -320,24 +347,42 @@ final class Updater {
     fileprivate func failed(insecureFeed: Bool = false) {
         activity = nil
         guard manualCheck || restart != .none else { return }
-        let said = insecureFeed
-            ? String(localized: "Couldn’t check for updates. Zigzag’s update feed must use https.",
-                     comment: "Toast when Check for Updates… finds that the update feed’s address isn’t https.")
-            : String(localized: "Couldn’t check for updates. Try again later.", comment: "Toast when Check for Updates… or Restart to Update can't reach the update feed.")
-        say(said, symbol: "exclamationmark.triangle")
+        say(Self.failure(of: found, insecureFeed: insecureFeed), symbol: "exclamationmark.triangle")
     }
 
-    fileprivate func cycleFinished() {
+    /// What the toast says: the check failed, or the download or install of the update it found.
+    static func failure(of update: UpdateReadiness.Staged?, insecureFeed: Bool) -> String {
+        if insecureFeed {
+            return String(localized: "Couldn’t check for updates. Zigzag’s update feed must use https.",
+                          comment: "Toast when Check for Updates… finds that the update feed’s address isn’t https.")
+        }
+        if update != nil {
+            return String(localized: "Couldn’t update Zigzag. Try again later.", comment: "Toast when an update was found but its download or install failed.")
+        }
+        return String(localized: "Couldn’t check for updates. Try again later.", comment: "Toast when Check for Updates… or Restart to Update can't reach the update feed.")
+    }
+
+    /// `manual`: a check you asked for. One still waiting behind a background check goes on to answer.
+    func cycleFinished(manual: Bool) {
         // A running restart that got here failed; a waiting one continues.
         if restart == .running { restart = .none }
-        hideWorkingToast()
-        manualCheck = false
+        if manual {
+            hideWorkingToast()
+            manualCheck = false
+        }
         // Download ended without an update.
         activity = nil
-        if fetchesAfterCycle {
-            fetchesAfterCycle = false
-            whenSparkleIsFree { [weak self] in self?.updater?.checkForUpdatesInBackground() }
-        }
+        found = nil
+        whenSparkleIsFree { [weak self] in self?.fetchAgain() }
+    }
+
+    /// The check `fetchesAfterCycle` asks for.
+    private func fetchAgain() {
+        guard fetchesAfterCycle else { return }
+        fetchesAfterCycle = false
+        if feedChanged { skipRecord.putBack() }
+        feedChanged = false
+        updater?.checkForUpdatesInBackground()
     }
 
     private func stage(_ update: UpdateReadiness.Staged) {
@@ -454,6 +499,7 @@ final class Updater {
     #if DEBUG
     /// `updateready <version>`: a pretend staged update; `off` removes it.
     func debugStage(_ version: String?) {
+        simulation += 1
         stagedForDebug = version != nil
         var shown = UpdateReadiness()
         if let version { shown.stage(version: version, build: version) }
@@ -476,15 +522,14 @@ final class Updater {
         }
     }
 
-    /// Bumped per `updatesim` run so a new one cancels the last.
+    /// Bumped by `updateready` and each `updatesim` run, to cancel the last run.
     private var simulation = 0
 
     /// `updatesim <version> [share|preparing]`: a pretend manual update through Sparkle's steps, held at that download
     /// share (0.3) or at preparing.
     func debugSimulate(_ version: String, holdAt hold: String?) {
-        simulation += 1
-        let run = simulation
         debugStage(nil)
+        let run = simulation
         manualCheck = true
         sayWorking(String(localized: "Checking for updates…", comment: "Toast while Zigzag › Check for Updates… looks for a new version."))
         let size: UInt64 = 40_000_000, chunk: UInt64 = 400_000
@@ -502,7 +547,7 @@ final class Updater {
                 after(2) {
                     self.stagedForDebug = true
                     self.stage(.init(version: version, build: version))
-                    self.cycleFinished()
+                    self.cycleFinished(manual: true)
                 }
                 return
             }
@@ -548,7 +593,7 @@ private final class UpdaterDelegate: NSObject, SPUUpdaterDelegate {
     }
 
     func updater(_ updater: SPUUpdater, didFinishUpdateCycleFor updateCheck: SPUUpdateCheck, error: (any Error)?) {
-        Updater.shared.cycleFinished()
+        Updater.shared.cycleFinished(manual: updateCheck == .updates)
     }
 
     /// Restarting to finish an update isn't a quit to ask about, and everything open comes back after it: the
@@ -1081,9 +1126,8 @@ nonisolated enum PreviousApp {
 
     /// Background checks pass over `build` and older, as Skip This Version does; a newer version still installs.
     static func skip(build: String, defaults: UserDefaults = .standard) {
-        let key = "SUSkippedVersion"
-        if let skipped = defaults.string(forKey: key), !UpdateReadiness.isNewer(build, than: skipped) { return }
-        defaults.set(build, forKey: key)
+        if let skipped = defaults.string(forKey: SkipRecord.key), !UpdateReadiness.isNewer(build, than: skipped) { return }
+        defaults.set(build, forKey: SkipRecord.key)
     }
 
     /// Room left over after going back.

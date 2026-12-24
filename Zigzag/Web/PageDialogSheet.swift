@@ -15,10 +15,22 @@ final class PageDialogSheet: NSView {
     enum Result {
         case confirmed([String])
         case cancelled
+        /// Nobody answered: the page it was about went, or the load it was about was stopped.
+        case left
         /// Don't show this page's dialogs any more (until it loads something new).
         case blocked
         /// The picked index, and whether "always" was on.
         case chose(index: Int, remember: Bool)
+    }
+
+    /// What a question is about, and so when it goes unanswered.
+    enum Subject {
+        /// The page, until another is in its place.
+        case page
+        /// What the page is loading (a sign-in, a certificate), until that stops or another page is in its place.
+        case load
+        /// The proxy every page goes through, until it's answered or its page closes: others wait on it.
+        case proxy
     }
 
     /// An entry in a choice list (e.g. a certificate a site asks for).
@@ -53,6 +65,7 @@ final class PageDialogSheet: NSView {
     private var savedMenu: AutofillMenu?
     /// Says which question it answers, so another way of answering it (an extension) can close it.
     private var answers: String?
+    private var subject = Subject.page
     private var monitor: Any?
     private var closeObserver: Any?
     /// The page that asked, when a page did: the sheet sits on it, and goes when the page does.
@@ -148,30 +161,62 @@ final class PageDialogSheet: NSView {
 
     @MainActor
     static func ask(in window: NSWindow, title: String, message: String, fields: [Field] = [], confirmTitle: String = String(localized: "OK", comment: "Button that answers a page's JavaScript dialog sheet."),
-                    cancelTitle: String? = nil, showsCancel: Bool, offersBlock: Bool, page: WKWebView? = nil, savedLogins: SavedLogins? = nil, tag: String? = nil,
+                    cancelTitle: String? = nil, showsCancel: Bool, offersBlock: Bool, page: WKWebView? = nil, about subject: Subject = .page, savedLogins: SavedLogins? = nil, tag: String? = nil,
                     choices: [Choice] = [], remember: String? = nil) async -> Result {
         // Over the page that asked, so it stays with its tab; a dialog without a page covers the window.
         guard let host = page ?? window.contentView else { return .cancelled }
         // One at a time on a page: a second question (two sign-ins at once) waits for the first, never stacks on it.
         let key = ObjectIdentifier(host)
-        let before = queue[key]
-        let task = Task { @MainActor in
-            _ = await before?.value
-            return await present(in: window, host: host, title: title, message: message, fields: fields, confirmTitle: confirmTitle,
-                                 cancelTitle: cancelTitle, showsCancel: showsCancel, offersBlock: offersBlock, page: page, savedLogins: savedLogins, tag: tag,
-                                 choices: choices, remember: remember)
-        }
-        queue[key] = task
-        let result = await task.value
-        if queue[key] == task { queue[key] = nil }
-        return result
+        let turn = Turn(subject: subject, tag: tag)
+        queue[key, default: []].append(turn)
+        defer { end(turn, on: key) }
+        if queue[key]?.first !== turn { await withCheckedContinuation { turn.start = $0 } }
+        // What it was about went while it waited.
+        guard !turn.isOver else { return .left }
+        return await present(in: window, host: host, title: title, message: message, fields: fields, confirmTitle: confirmTitle,
+                             cancelTitle: cancelTitle, showsCancel: showsCancel, offersBlock: offersBlock, page: page, subject: subject,
+                             savedLogins: savedLogins, tag: tag, choices: choices, remember: remember)
     }
 
-    private static var queue: [ObjectIdentifier: Task<Result, Never>] = [:]
+    /// A question's place among its page's.
+    private final class Turn {
+        let subject: Subject
+        let tag: String?
+        /// Set while it waits.
+        var start: CheckedContinuation<Void, Never>?
+        var isOver = false
+        init(subject: Subject, tag: String?) {
+            self.subject = subject
+            self.tag = tag
+        }
+        func begin() {
+            start?.resume()
+            start = nil
+        }
+    }
+
+    /// Each page's questions, the one up first and then those waiting for it.
+    private static var queue: [ObjectIdentifier: [Turn]] = [:]
+
+    /// `turn` is done: the next on its page starts.
+    private static func end(_ turn: Turn, on key: ObjectIdentifier) {
+        let wasFirst = queue[key]?.first === turn
+        queue[key]?.removeAll { $0 === turn }
+        if wasFirst { queue[key]?.first?.begin() }
+        if queue[key]?.isEmpty == true { queue[key] = nil }
+    }
+
+    /// Those of `turns` that match go without being shown, answered at once.
+    private static func drop(_ turns: [Turn]?, where matches: (Turn) -> Bool) {
+        for turn in turns ?? [] where matches(turn) {
+            turn.isOver = true
+            turn.begin()
+        }
+    }
 
     @MainActor
     private static func present(in window: NSWindow, host: NSView, title: String, message: String, fields: [Field], confirmTitle: String,
-                                cancelTitle: String?, showsCancel: Bool, offersBlock: Bool, page: WKWebView?, savedLogins: SavedLogins?, tag: String?,
+                                cancelTitle: String?, showsCancel: Bool, offersBlock: Bool, page: WKWebView?, subject: Subject, savedLogins: SavedLogins?, tag: String?,
                                 choices: [Choice], remember: String?) async -> Result {
         return await withCheckedContinuation { continuation in
             let sheet = PageDialogSheet(title: title, message: message, fields: fields, confirmTitle: confirmTitle, cancelTitle: cancelTitle, showsCancel: showsCancel,
@@ -179,10 +224,12 @@ final class PageDialogSheet: NSView {
             sheet.page = page
             sheet.matchPage()
             // The page turned dark or light while it asks: the sheet turns with it.
-            sheet.pageToken = (page?.uiDelegate as? Tab)?.changed.observe { [weak sheet] change in
+            sheet.pageToken = sheet.pageTab?.changed.observe { [weak sheet] change in
                 if [.themeColor, .darkPage, .pdf, .settings, .webView].contains(change) { sheet?.matchPage() }
+                if [.pdf, .settings, .reader].contains(change), let sheet, let page = sheet.page { sheet.place(over: page) }
             }
             sheet.answers = tag
+            sheet.subject = subject
             sheet.homeWindow = window
             open = open.filter { $0.sheet != nil } + [WeakBox(sheet: sheet)]
             // Closing the window doesn't take its views down with it: the page hears "cancel", not silence. Its tab
@@ -194,8 +241,6 @@ final class PageDialogSheet: NSView {
                     sheet.finish(.cancelled)
                 }
             }
-            sheet.frame = host.bounds
-            sheet.autoresizingMask = [.width, .height]
             sheet.layer?.backgroundColor = sheet.cgColor(Tokens.Color.scrim)
             // Return answers (the page asked, and is waiting); Escape cancels. Only while it's on screen, and only when
             // the keyboard is on its page: typing in the sidebar's address, or another pane, stays there.
@@ -224,11 +269,26 @@ final class PageDialogSheet: NSView {
             // A background tab's sheet waits until the tab is in front (`viewDidMoveToWindow` shows it). In front,
             // What's New makes way for it.
             WhatsNewSheet.makeRoom(in: host.window)
-            host.addSubview(sheet)
+            sheet.place(over: host)
         }
     }
 
+    /// Into `host`, or where it's seen while `host` isn't: in what covers the page (`Tab.pageCover`), or over a page not
+    /// shown yet, which is transparent with all in it (`Tab.hidePage`).
+    private func place(over host: NSView) {
+        let unseen = page?.alphaValue == 0 ? page?.superview : nil
+        let base = pageTab?.pageCover ?? unseen ?? host
+        guard superview !== base else { return }
+        frame = base === unseen ? host.frame : base.bounds
+        autoresizingMask = [.width, .height]
+        base.addSubview(self)
+        if liesOverPage { pageTab?.standInChanged() }
+    }
+
     private var pageToken: SignalToken?
+    private var pageTab: Tab? { page?.uiDelegate as? Tab }
+    /// Over a page not shown yet, rather than in it.
+    private var liesOverPage: Bool { superview != nil && superview === page?.superview }
 
     /// Light or dark as the page it covers, as the site's question card is (`PermissionPrompt.look`, #300): a light
     /// space's window doesn't put a light sheet on a dark page. Without a page, the window's.
@@ -248,13 +308,16 @@ final class PageDialogSheet: NSView {
         layer?.backgroundColor = cgColor(Tokens.Color.scrim)
     }
 
-    /// Whether the keyboard is with this dialog: in one of its fields, or on the page it covers.
+    /// Whether the keyboard is with this dialog: in one of its fields, or on the page or viewer it covers.
     private var ownsKeyboard: Bool {
         guard let responder = window?.firstResponder as? NSView else { return page == nil }
         if responder.isDescendant(of: self) { return true }
         guard let page else { return true }
-        return responder.isDescendant(of: page)
+        return responder.isDescendant(of: page) || pageTab?.pageCover.map { responder.isDescendant(of: $0) } == true
     }
+
+    /// Where typing goes once it's answered: the page, which hands it on to a viewer over it, or Reader's article.
+    private var typingPlace: NSView? { pageTab?.readerWebView ?? page }
 
     /// Answered another way (an extension gave the sign-in it asks for): the sheet tagged so goes, with these values.
     /// Whether one was up to answer.
@@ -264,6 +327,13 @@ final class PageDialogSheet: NSView {
         tagged.forEach { $0.finish(.confirmed(values)) }
         open = open.filter { $0.sheet?.isUp == true }
         return !tagged.isEmpty
+    }
+
+    /// Nothing is left to ask: the question tagged so goes unanswered, also while it waits its turn.
+    static func cancel(tag: String) {
+        for turns in queue.values { drop(turns) { $0.tag == tag } }
+        for box in open where box.sheet?.answers == tag && box.sheet?.isUp == true { box.sheet?.finish(.left) }
+        open = open.filter { $0.sheet?.isUp == true }
     }
 
     // MARK: Saved passwords
@@ -341,9 +411,16 @@ final class PageDialogSheet: NSView {
         return open.contains { $0.sheet?.isUp == true && $0.sheet?.window === window }
     }
 
-    /// The page closed (its tab, or a new process): its dialogs answer "cancel" and go.
-    static func cancel(for page: WKWebView) {
-        for box in open where box.sheet?.page === page { box.sheet?.finish(.cancelled) }
+    /// A dialog of this page's is up, also while its tab is out of sight.
+    static func isUp(on page: WKWebView) -> Bool {
+        open.contains { $0.sheet?.isUp == true && $0.sheet?.page === page }
+    }
+
+    /// The page closed (its tab, or a new process): its dialogs answer "cancel" and go, and those waiting their turn are
+    /// never shown. As `left`, what's about `subjects` goes unanswered.
+    static func cancel(for page: WKWebView, about subjects: Set<Subject> = [.page, .load, .proxy], as result: Result = .cancelled) {
+        drop(queue[ObjectIdentifier(page)]) { subjects.contains($0.subject) }
+        for sheet in open.compactMap(\.sheet) where sheet.page === page && subjects.contains(sheet.subject) { sheet.finish(result) }
         open = open.filter { $0.sheet?.isUp == true }
     }
 
@@ -352,20 +429,27 @@ final class PageDialogSheet: NSView {
         monitor = nil
         if let closeObserver { NotificationCenter.default.removeObserver(closeObserver) }
         closeObserver = nil
+        pageToken = nil
         // Typing goes back to the page, not nowhere.
         if let window, let responder = window.firstResponder as? NSView, responder.isDescendant(of: self) {
-            window.makeFirstResponder(page)
+            window.makeFirstResponder(typingPlace)
         }
         let completion = self.completion
         self.completion = { _ in }
+        let pageTab = liesOverPage ? self.pageTab : nil
+        // The loading card takes the place back once the sheet has faded: over it, it would cut the fade short.
+        let leave: @MainActor () -> Void = {
+            self.removeFromSuperview()
+            pageTab?.standInChanged()
+        }
         // Fades out faster than it appeared and passes clicks through at once; instantly when hidden (tab behind,
         // window closing).
         if window != nil {
             isLeaving = true
             panel.dismiss()
-            Tokens.Motion.fadeBackdrop(self, entering: false) { self.removeFromSuperview() }
+            Tokens.Motion.fadeBackdrop(self, entering: false, completion: leave)
         } else {
-            removeFromSuperview()
+            leave()
         }
         completion(result)
     }
@@ -403,9 +487,9 @@ final class PageDialogSheet: NSView {
             guard let self, self.window === window else { return }
             if let first = self.inputs.first {
                 window.makeFirstResponder(first.field)
-            } else if !(window.firstResponder is NSView), let page = self.page {
+            } else if !(window.firstResponder is NSView), let place = self.typingPlace {
                 // Nothing has the keyboard: the page does, so Return answers.
-                window.makeFirstResponder(page)
+                window.makeFirstResponder(place)
             }
         }
     }
@@ -419,7 +503,7 @@ final class PageDialogSheet: NSView {
     private var bodyHeight: CGFloat { ceil(body.sizeThatFits(NSSize(width: width - pad * 2 + Label.inset * 2, height: 600)).height) }
     /// The message's height as shown: whole, or cut to the lines that leave the buttons in view in a short pane.
     private var shownBodyHeight: CGFloat = 0
-    private let fieldHeight: CGFloat = 36
+    private let fieldHeight = Tokens.Metric.controlHeight
     /// Up to four visible; more scroll.
     private var choicesHeight: CGFloat {
         choiceRows.isEmpty ? 0 : CGFloat(min(choiceRows.count, 4)) * ChoiceRow.height + Tokens.Space.x2

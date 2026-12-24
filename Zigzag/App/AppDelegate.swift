@@ -283,6 +283,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if Headless.isBackgroundOnly { Headless.whenOpened = forYou } else { forYou() }
         Tokens.Contrast.start()
         ScreenLock.shared.start()
+        ComingForward.start()
         DebugBridge.start()
         // Only if you turned it on in Settings: otherwise nothing listens.
         MCPService.startIfOn()
@@ -314,8 +315,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let browsing = WindowManager.shared.controllers.contains { $0.window?.isVisible == true }
         guard !flag || !browsing else { return true }
         // Only minimized: the window comes back (the last one you used first), rather than another opening beside it.
-        let windows = ([WindowManager.shared.keyController] + WindowManager.shared.controllers.reversed()).compactMap { $0?.window }
-        if let minimized = windows.first(where: \.isMiniaturized) {
+        if let minimized = Self.browserWindows.first(where: \.isMiniaturized) {
             minimized.deminiaturize(nil)
         } else {
             WindowManager.shared.reopen()
@@ -325,6 +325,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 
+    /// Browser windows, the last one you used first.
+    private static var browserWindows: [NSWindow] {
+        ([WindowManager.shared.keyController] + WindowManager.shared.controllers.reversed()).compactMap { $0?.window }
+    }
+
+    /// Zigzag Minis, installed apps' windows and pop-ups, the one you're in first. Not a Mini over a page or beside the
+    /// edge sidebar, nor one fading away: a question there would go with it.
+    static var otherWindows: [NSWindow] {
+        let minis = MiniWindowController.all.filter { !$0.isDockedInPage && !$0.isLeavingDock }
+        let controllers: [[NSWindowController]] = [minis, WebAppWindowController.all, PopupWindowController.all]
+        let windows = controllers.joined().compactMap(\.window)
+        return windows.filter(\.isKeyWindow) + windows
+    }
+
     /// Set once quitting is decided (confirmed, or restarting for an update), so it isn't asked twice.
     static var quitConfirmed = false
 
@@ -332,12 +346,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private static var pagesAgreedToQuit = false
     private static var askingPagesToQuit = false
 
-    /// Every open page, once each: browser windows (sharing tabs or not), Zigzag Minis, installed sites and pop-ups.
-    private static var openPages: [any AsksToLeave] {
-        var seen = Set<ObjectIdentifier>()
-        let tabs = WindowManager.shared.controllers.flatMap(\.tabManager.allTabs) + MiniWindowController.all.map(\.tab) + WebAppWindowController.all.map(\.tab)
-        let pages: [any AsksToLeave] = tabs.filter { seen.insert(ObjectIdentifier($0)).inserted }
-        return pages + PopupWindowController.all
+    /// Every open page, once each: browser windows (sharing tabs or not), Zigzag Minis, installed sites and pop-ups. The
+    /// Minis over a page come first, as closing its window asks them (`BrowserWindowController.pagesClosing`).
+    static func openPages(in windows: [BrowserWindowController] = WindowManager.shared.controllers) -> [any AsksToLeave] {
+        let overPages = MiniWindowController.all.filter { $0.isDockedInPage && $0.isExtensionWindow }
+        var seen = Set(overPages.map { ObjectIdentifier($0.tab) })
+        let tabs = windows.flatMap(\.tabManager.allTabs) + MiniWindowController.all.map(\.tab) + WebAppWindowController.all.map(\.tab)
+        let pages: [any AsksToLeave] = overPages
+        return pages + tabs.filter { seen.insert(ObjectIdentifier($0)).inserted } + PopupWindowController.all
     }
 
     /// Asks before quitting, in the window, like Zigzag's other confirmations. Never when the Mac is logging out,
@@ -358,39 +374,62 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Quit Zigzag's shortcut as it is now, after Settings › Shortcuts; ⌘Q before the menu bar is built.
     static var quitCombo: Shortcuts.Combo {
-        Shortcuts.allItems.first { $0.action == #selector(quitFromMenu(_:)) }.map(Shortcuts.combo(of:))
+        Shortcuts.item(for: #selector(quitFromMenu(_:))).map(Shortcuts.combo(of:))
             ?? Shortcuts.Combo(key: "q", modifiers: NSEvent.ModifierFlags.command.rawValue)
     }
 
-    /// Whether the event is Quit's shortcut, the one quit the setting asks about.
+    /// Whether the event is Quit's shortcut, the one quit the setting asks about, or another item's `combo`.
     static func isQuitKey(_ event: NSEvent?, combo: Shortcuts.Combo = quitCombo) -> Bool {
         guard let event, event.type == .keyDown, !combo.key.isEmpty, let pressed = Shortcuts.combo(from: event) else { return false }
         let wanted = combo.flags.intersection([.command, .option, .control, .shift])
         // An uppercase key equivalent carries ⇧ by itself.
         let flags = combo.key.lowercased() != combo.key ? wanted.union(.shift) : wanted
         guard pressed.flags == flags else { return false }
-        if pressed.key == combo.key.lowercased() { return true }
-        // A layout without Latin letters (Russian, Greek, Hebrew) types its own letter there, and the menu still takes
-        // the key where the letter sits on a US keyboard: so does this.
-        guard !pressed.key.unicodeScalars.allSatisfy(\.isASCII), let code = ansiKeyCode(combo.key) else { return false }
-        return event.keyCode == code
+        // A layout without Latin letters (Russian, Greek, Hebrew) types its own character there, and the menu still
+        // takes the key: so does this.
+        return [pressed.key, Shortcuts.latinKey(of: event)].contains(combo.key.lowercased())
     }
 
-    /// Where a letter or digit sits on a US keyboard (the kVK_ANSI_ codes).
+    /// Letters and digits by where they sit on a US keyboard (the kVK_ANSI_ codes).
+    private static let ansiKeyCodes: [Character: UInt16] = [
+        "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9, "b": 11, "q": 12, "w": 13,
+        "e": 14, "r": 15, "y": 16, "t": 17, "1": 18, "2": 19, "3": 20, "4": 21, "6": 22, "5": 23, "9": 25, "7": 26,
+        "8": 28, "0": 29, "o": 31, "u": 32, "i": 34, "p": 35, "l": 37, "j": 38, "k": 40, "n": 45, "m": 46,
+    ]
+
+    /// Where a letter or digit sits on a US keyboard.
     static func ansiKeyCode(_ key: String) -> UInt16? {
-        let codes: [Character: UInt16] = [
-            "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9, "b": 11, "q": 12, "w": 13,
-            "e": 14, "r": 15, "y": 16, "t": 17, "1": 18, "2": 19, "3": 20, "4": 21, "6": 22, "5": 23, "9": 25, "7": 26,
-            "8": 28, "0": 29, "o": 31, "u": 32, "i": 34, "p": 35, "l": 37, "j": 38, "k": 40, "n": 45, "m": 46,
-        ]
         guard key.count == 1, let char = key.lowercased().first else { return nil }
-        return codes[char]
+        return ansiKeyCodes[char]
     }
 
-    @objc func quitFromMenu(_ sender: Any?) {
-        Self.quittingFromKey = Self.isQuitKey(NSApp.currentEvent)
-        defer { Self.quittingFromKey = false }
-        NSApp.terminate(sender)
+    /// The letter or digit a key has on a US keyboard.
+    static func ansiKey(at code: UInt16) -> String? { ansiKeyCodes.first { $0.value == code }.map { String($0.key) } }
+
+    @objc func quitFromMenu(_ sender: Any?) { Self.quit(fromKey: Self.isQuitKey(NSApp.currentEvent)) }
+
+    private static func quit(fromKey: Bool) {
+        quittingFromKey = fromKey
+        defer { quittingFromKey = false }
+        NSApp.terminate(nil)
+    }
+
+    /// Whether these pages all go at once. Otherwise they're asked one after another, and `agreed` hears once they all
+    /// go, with whether the Quit key still asks: not when a page asked you, as Leave was the answer to quitting.
+    static func pagesLeave(_ pages: [any AsksToLeave], fromKey: Bool, agreed: @escaping (_ fromKey: Bool) -> Void) -> Bool {
+        // Already asking: the pages that said Leave aren't asked again.
+        guard !askingPagesToQuit else { return false }
+        let questions = PageDialogs.leaveQuestions
+        var answered: Bool?
+        Tab.askToLeave(pages) { leaves in
+            // Quitting can still be called off.
+            pages.forEach { $0.staysAfterAll() }
+            guard askingPagesToQuit else { answered = leaves; return }
+            askingPagesToQuit = false
+            if leaves { agreed(fromKey && PageDialogs.leaveQuestions == questions) }
+        }
+        askingPagesToQuit = answered == nil
+        return answered == true
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -401,23 +440,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if Self.pagesAgreedToQuit {
             Self.pagesAgreedToQuit = false
         } else if !Self.quitConfirmed, !systemQuit {
-            // Already asking: the pages that said Leave aren't asked again.
-            guard !Self.askingPagesToQuit else { return .terminateCancel }
-            var answered: Bool?
-            var waiting = false
-            Tab.askToLeave(Self.openPages) { leaves in
-                guard waiting else { answered = leaves; return }
-                Self.askingPagesToQuit = false
-                guard leaves else { return }
-                // Leave was the answer to quitting: the Quit key doesn't ask again.
+            let leftAtOnce = Self.pagesLeave(Self.openPages(), fromKey: Self.quittingFromKey) { fromKey in
                 Self.pagesAgreedToQuit = true
-                NSApp.terminate(nil)
+                Self.quit(fromKey: fromKey)
             }
-            if answered != true {
-                waiting = answered == nil
-                Self.askingPagesToQuit = waiting
-                return .terminateCancel
-            }
+            guard leftAtOnce else { return .terminateCancel }
         }
         let quitting = DownloadManager.shared.quittingDownloads
         let downloading = quitting.pausing + quitting.losing
@@ -432,34 +459,72 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Logging out, restarting or shutting down: the system's own reason is on the quit event.
         if let event = NSAppleEventManager.shared().currentAppleEvent,
            event.attributeDescriptor(forKeyword: AEKeyword(kAEQuitReason)) != nil { return quitNow() }
-        guard let controller = WindowManager.shared.keyController ?? WindowManager.shared.controllers.first,
-              let window = controller.window, window.isVisible, let host = window.contentView else { return quitNow() }
         // Already asking: ⌘Q a second time means yes.
-        if host.subviews.contains(where: { $0 is ConfirmSheet }) { return quitNow() }
-        window.makeKeyAndOrderFront(nil)
-        var answered = false
-        var monitor: Any?
-        func answer(_ quit: Bool) {
-            guard !answered else { return }
-            answered = true
-            if let monitor { EventMonitors.remove(monitor) }
-            guard quit else { NSApp.reply(toApplicationShouldTerminate: false); return }
+        guard !Self.isAskingToQuit else { return quitNow() }
+        guard let window = Self.windowToAsk(Self.browserWindows + Self.otherWindows, hidden: NSApp.isHidden), let host = window.contentView else { return quitNow() }
+        Self.bringForwardToAsk(window)
+        Self.waitForQuitAnswer(in: host, of: window, pausing: quitting.pausing, losing: quitting.losing) { quits in
+            guard quits else { NSApp.reply(toApplicationShouldTerminate: false); return }
             Self.quitConfirmed = true
             Self.finishBeforeQuitting(downloading: downloading)
-        }
-        Self.askToQuit(in: host, pausing: quitting.pausing, losing: quitting.losing) { answer($0) }
-        // While it asks, the Quit key again means yes (macOS doesn't ask the app a second time on its own).
-        monitor = EventMonitors.add(matching: .keyDown) { event in
-            guard Self.isQuitKey(event) else { return event }
-            host.subviews.compactMap { $0 as? ConfirmSheet }.forEach { $0.removeFromSuperview() }
-            answer(true)
-            return nil
         }
         return .terminateLater
     }
 
-    /// The sheet that asks before quitting, with what quitting keeps.
+    /// Which of these windows asks before quitting: the first in sight with room for the sheet, else the first in the
+    /// Dock, else the first in sight at all. A `hidden` Zigzag's windows count as in sight.
+    static func windowToAsk(_ windows: [NSWindow], hidden: Bool) -> NSWindow? {
+        let inSight = windows.filter { $0.isVisible || hidden && !$0.isMiniaturized }
+        let room = Tokens.Metric.miniWindowMinSize
+        return inSight.first { $0.frame.width >= room.width && $0.frame.height >= room.height }
+            ?? windows.first(where: \.isMiniaturized) ?? inSight.first
+    }
+
+    /// Brings Zigzag and the window that asks to the front, so the question isn't asked out of sight.
+    static func bringForwardToAsk(_ window: NSWindow) {
+        ComingForward.asks("the question before quitting")
+        if NSApp.isHidden { NSApp.unhide(nil) }
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        window.makeKeyAndOrderFront(nil)
+        if !NSApp.isActive {
+            // macOS may not activate Zigzag: the window still comes over the app in front.
+            window.orderFrontRegardless()
+            MiniLinkWake.activatingForOneWindow()
+        }
+        NSApp.activate()
+    }
+
+    /// Answers the quit sheet while it's up; nil when it isn't.
+    private static var answerQuit: ((Bool) -> Void)?
+    static var isAskingToQuit: Bool { answerQuit != nil }
+
+    /// Shows the quit sheet and hears its answer, once. `window` closing while it asks calls the quit off.
+    static func waitForQuitAnswer(in host: NSView, of window: NSWindow, pausing: Int, losing: Int, completion: @escaping (Bool) -> Void) {
+        var monitor: Any?
+        let closing = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { _ in
+            MainActor.assumeIsolated { ConfirmSheet.cancelAll(in: host) }
+        }
+        answerQuit = { quits in
+            answerQuit = nil
+            NotificationCenter.default.removeObserver(closing)
+            if let monitor { EventMonitors.remove(monitor) }
+            completion(quits)
+        }
+        askToQuit(in: host, pausing: pausing, losing: losing) { answerQuit?($0) }
+        monitor = EventMonitors.add(matching: .keyDown) { quitKeyAgain($0, in: host) }
+    }
+
+    /// While it asks, the Quit key again means yes (macOS doesn't ask the app a second time on its own).
+    static func quitKeyAgain(_ event: NSEvent, in host: NSView) -> NSEvent? {
+        guard isAskingToQuit, isQuitKey(event) else { return event }
+        host.subviews.compactMap { $0 as? ConfirmSheet }.forEach { $0.removeFromSuperview() }
+        answerQuit?(true)
+        return nil
+    }
+
+    /// The sheet that asks before quitting, with what quitting keeps. Another question up in `host` closes unanswered.
     static func askToQuit(in host: NSView, pausing: Int, losing: Int = 0, completion: @escaping (Bool) -> Void) {
+        ConfirmSheet.cancelAll(in: host)
         // Under Start Fresh the next launch won't bring these back by itself, so the sheet doesn't promise it does.
         let fresh = LaunchChoice.choice == .fresh
         let keepsTabs = String(localized: "Your tabs and spaces will be right here when you open it again.",
@@ -864,7 +929,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Help › Keyboard Shortcuts: every shortcut, where you can change them.
     @objc func showKeyboardShortcuts(_ sender: Any?) { frontBrowserWindow().map { SettingsPage.open(.shortcuts, in: $0) } }
 
-    @objc func checkForUpdates(_ sender: Any?) { Updater.shared.checkForUpdates() }
+    @objc func checkForUpdates(_ sender: Any?) {
+        // The answer shows in a browser window; a ready update restarts at once instead.
+        if !Updater.shared.readiness.canRestart { _ = frontBrowserWindow() }
+        Updater.shared.checkForUpdates()
+    }
 
     @objc func makeDefaultBrowser(_ sender: Any?) {
         DefaultBrowser.make { [weak self] cancelled in

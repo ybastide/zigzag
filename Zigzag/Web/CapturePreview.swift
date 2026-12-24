@@ -20,14 +20,14 @@ final class CapturePreview: FloatingPanelView {
     private let thumbnail: CaptureThumbnail
     private let note: Label?
     /// The note's dark band along the picture's foot, always showing.
-    private let noteBand = NoteBand(color: PictureButton.shade)
+    private let noteBand = NoteBand()
     /// What shows under the pointer: the dimmed picture, the actions and the corner buttons.
     private let controls = CaptureControls()
     private let copyButton: PillButton
     private let saveButton: PillButton
     private let closeButton = PictureButton(symbol: nil, label: String(localized: "Close", comment: "Tooltip of the × on the card a capture leaves in the page's corner: puts the card away."))
     private let shareButton = PictureButton(symbol: "square.and.arrow.up", label: String(localized: "Share", comment: "Action in the site panel: shares the page."))
-    /// Copied, on a dark capsule at the picture's foot for a moment after a copy.
+    /// Copied, on a dark capsule for a moment after a copy: at the picture's foot, or its top when a note is there.
     private let copiedBadge = CopiedBadge(String(localized: "Copied", comment: "Shown on a Copy button for a moment after it copies."))
     private var tracking: NSTrackingArea?
     private var monitors: [Any] = []
@@ -75,9 +75,10 @@ final class CapturePreview: FloatingPanelView {
             note.lineBreakMode = .byWordWrapping
             note.cell?.wraps = true
             noteBand.addSubview(note)
-            addSubview(noteBand)
         }
         addSubview(controls)
+        // Over the controls, whose dim would make the note harder to read.
+        if note != nil { addSubview(noteBand) }
         addSubview(copiedBadge)
         controls.alphaValue = 0
         controls.isActive = false
@@ -158,41 +159,38 @@ final class CapturePreview: FloatingPanelView {
         return min(most, max(Tokens.Space.x16 + Tokens.Space.x8, ceil(widest + titleRoom * 2)))
     }
 
-    /// The actions side by side, for a picture too short to stack them under its corner buttons.
-    private var actionsInARow: Bool {
-        bounds.height < (inset * 2 + Tokens.Metric.capturePictureButton) * 2 + Tokens.Metric.captureActionHeight * 2 + Self.inset
-    }
-
     private var inset: CGFloat { Self.inset }
 
     private func layoutContent() {
         thumbnail.frame = bounds
         controls.frame = bounds
         let width = Self.actionWidth(titles: [copyButton.title, saveButton.title])
-        let h = Tokens.Metric.captureActionHeight
+        let h = Tokens.Metric.captureActionHeight, side = Tokens.Metric.capturePictureButton
         let noteHeight = note.map { ceil($0.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: bounds.width - inset * 4, height: 200)).height ?? 0) } ?? 0
-        if actionsInARow {
-            let rowWidth = min(width, (bounds.width - inset * 3) / 2)
-            let x = (bounds.width - rowWidth * 2 - inset) / 2
-            let y = round((bounds.height - h) / 2)
-            copyButton.frame = NSRect(x: x, y: y, width: rowWidth, height: h)
-            saveButton.frame = NSRect(x: x + rowWidth + inset, y: y, width: rowWidth, height: h)
-        } else {
-            let block = h * 2 + inset
-            let top = round((bounds.height - block) / 2)
-            let x = round((bounds.width - width) / 2)
-            copyButton.frame = NSRect(x: x, y: top, width: width, height: h)
-            saveButton.frame = NSRect(x: x, y: top + h + inset, width: width, height: h)
-        }
         let band = note == nil ? 0 : noteHeight + inset * 2
         noteBand.frame = NSRect(x: 0, y: bounds.height - band, width: bounds.width, height: band)
         note?.frame = NSRect(x: inset * 2, y: inset, width: bounds.width - inset * 4, height: noteHeight)
-        controls.raise([copyButton.frame, saveButton.frame])
-        let side = Tokens.Metric.capturePictureButton
         closeButton.frame = NSRect(x: inset, y: inset, width: side, height: side)
         shareButton.frame = NSRect(x: bounds.width - inset - side, y: inset, width: side, height: side)
+        // The actions' room: from the corner buttons down to the note, or as far from the picture's foot.
+        let top = closeButton.frame.maxY, bottom = note == nil ? bounds.height - top : noteBand.frame.minY
+        let block = h * 2 + inset
+        if bottom - top < block + inset * 2 {
+            // Too short to stack them.
+            let rowWidth = min(width, (bounds.width - inset * 3) / 2)
+            let x = (bounds.width - rowWidth * 2 - inset) / 2
+            let y = round((top + bottom - h) / 2)
+            copyButton.frame = NSRect(x: x, y: y, width: rowWidth, height: h)
+            saveButton.frame = NSRect(x: x + rowWidth + inset, y: y, width: rowWidth, height: h)
+        } else {
+            let x = round((bounds.width - width) / 2), y = round((top + bottom - block) / 2)
+            copyButton.frame = NSRect(x: x, y: y, width: width, height: h)
+            saveButton.frame = NSRect(x: x, y: y + h + inset, width: width, height: h)
+        }
+        controls.raise([copyButton.frame, saveButton.frame])
         let badge = copiedBadge.fittingSize
-        copiedBadge.frame = NSRect(x: round((bounds.width - badge.width) / 2), y: noteBand.frame.minY - inset - badge.height,
+        // With a note at the foot, Copied goes between the corner buttons, clear of the actions at any height.
+        copiedBadge.frame = NSRect(x: round((bounds.width - badge.width) / 2), y: note == nil ? bounds.height - inset - badge.height : inset,
                                    width: badge.width, height: badge.height)
     }
 
@@ -233,7 +231,7 @@ final class CapturePreview: FloatingPanelView {
     }
 
     private var copiedWork: DispatchWorkItem?
-    /// Copied at the picture's foot for a moment after it goes on the clipboard.
+    /// Copied for a moment after it goes on the clipboard.
     private func showCopied(animated: Bool = true) {
         copiedWork?.cancel()
         fade(copiedBadge, to: 1, animated: animated)
@@ -390,7 +388,7 @@ final class CapturePreview: FloatingPanelView {
         needsLayout = true
     }
 
-    /// Copied at its foot, as just after a copy, for a picture.
+    /// Copied, as just after a copy, for a picture.
     func debugShowCopied() { showCopied(animated: false) }
 
     /// The controls as under the pointer, at once, for a picture.
@@ -467,23 +465,34 @@ final class CaptureControls: NSView {
     }
 }
 
-/// A band over the picture that leaves presses to it, to drag it out.
-final class NoteBand: ColorView {
+/// The dark blurred band a note's words go on; it leaves presses to the picture, to drag it out.
+final class NoteBand: NSView {
+    private let blur = PictureButton.darkBlur()
+    private let shade = ColorView(color: PictureButton.shade)
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        addSubview(blur)
+        addSubview(shade)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var isFlipped: Bool { true }
+
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func layout() {
+        super.layout()
+        blur.frame = bounds
+        shade.frame = bounds
+    }
 }
 
 /// Copied with a checkmark, white on a dark blurred capsule.
 final class CopiedBadge: NSView {
-    private let blur: NSVisualEffectView = {
-        let view = NSVisualEffectView()
-        view.material = .hudWindow
-        view.blendingMode = .withinWindow
-        view.state = .active
-        view.appearance = NSAppearance(named: .darkAqua)
-        view.wantsLayer = true
-        view.layer?.masksToBounds = true
-        return view
-    }()
+    private let blur = PictureButton.darkBlur()
     private let shade = ColorView(color: PictureButton.shade)
     private let check = NSImageView()
     private let label: Label
@@ -668,7 +677,8 @@ nonisolated enum CaptureDragFiles {
 /// any picture. `symbol` nil draws the ×.
 final class PictureButton: InteractiveView {
     static let shade = NSColor(white: 0, alpha: 0.45)
-    private let blur: NSVisualEffectView = {
+    /// The blur that goes under `shade`, for everything dark on the picture.
+    static func darkBlur() -> NSVisualEffectView {
         let view = NSVisualEffectView()
         view.material = .hudWindow
         view.blendingMode = .withinWindow
@@ -677,17 +687,27 @@ final class PictureButton: InteractiveView {
         view.wantsLayer = true
         view.layer?.masksToBounds = true
         return view
-    }()
+    }
+    private let blur = PictureButton.darkBlur()
     private let fill = ColorView()
     private let cross = CrossView()
     private let icon = NSImageView()
+    /// How far the symbol's ink sits from its image's middle.
+    private var iconInk: CGSize = .zero
+    /// A symbol about the ×'s size, a weight up from the mini player's glyphs so its strokes look as thick as the ×'s.
+    private static let glyph: CGFloat = 10
+    private static let weight = MiniPlayerView.heavier(MiniPlayerView.weight)
 
     init(symbol: String?, label: String) {
         super.init(frame: NSRect(x: 0, y: 0, width: Tokens.Metric.capturePictureButton, height: Tokens.Metric.capturePictureButton))
         pressScales = true
         cross.tint = .white
         cross.isHidden = symbol != nil
-        icon.image = symbol.map { Tokens.Symbol.image($0, size: Tokens.Symbol.compactGlyph) }
+        if let symbol {
+            let image = MiniPlayerView.overlayGlyph(symbol, size: Self.glyph, weight: Self.weight)
+            icon.image = image
+            iconInk = Tokens.Symbol.inkOffset(of: image, key: "overlay \(symbol) \(Self.glyph) \(Self.weight.rawValue)")
+        }
         icon.contentTintColor = .white
         icon.imageScaling = .scaleNone
         icon.isHidden = symbol == nil
@@ -709,8 +729,10 @@ final class PictureButton: InteractiveView {
             view.layer?.cornerRadius = bounds.width / 2
         }
         cross.frame = bounds
-        // The share arrow's box sits a point low of its ink's middle.
-        icon.frame = bounds.offsetBy(dx: 0, dy: icon.isHidden ? 0 : -1)
+        guard let size = icon.image?.size else { return }
+        let scale = window?.backingScaleFactor ?? 2
+        let x = bounds.midX - size.width / 2 - iconInk.width, y = bounds.midY - size.height / 2 + iconInk.height
+        icon.frame = NSRect(x: round(x * scale) / scale, y: round(y * scale) / scale, width: size.width, height: size.height)
     }
 
     override func stateDidChange(animated: Bool) {

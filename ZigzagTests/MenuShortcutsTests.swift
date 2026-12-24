@@ -269,6 +269,11 @@ import Testing
         #expect(AppDelegate.isQuitKey(key("й", .command, code: 12), combo: quit))
         #expect(!AppDelegate.isQuitKey(key("ц", .command, code: 13), combo: quit))
         #expect(!AppDelegate.isQuitKey(key("й", [.command, .option], code: 12), combo: quit))
+        // Greek and Hebrew have a sign there, not a letter; the sign on a key of its own isn't Quit.
+        #expect(AppDelegate.isQuitKey(key(";", .command, code: 12), combo: quit))
+        #expect(AppDelegate.isQuitKey(key("/", .command, code: 12), combo: quit))
+        #expect(!AppDelegate.isQuitKey(key(";", .command, code: 41), combo: quit))
+        #expect(!AppDelegate.isQuitKey(key("/", .command, code: 44), combo: quit))
         // A custom shortcut goes by its own key's place.
         let custom = Shortcuts.Combo(key: "x", modifiers: NSEvent.ModifierFlags([.command, .option]).rawValue)
         #expect(AppDelegate.isQuitKey(key("ч", [.command, .option], code: 7), combo: custom))
@@ -276,6 +281,18 @@ import Testing
         // A Latin layout with Q elsewhere (AZERTY's A key) goes by the letter, as the menu does.
         #expect(!AppDelegate.isQuitKey(key("a", .command, code: 12), combo: quit))
         #expect(AppDelegate.isQuitKey(key("q", .command, code: 0), combo: quit))
+    }
+
+    /// What a key types and what it types with ⌘ held, as macOS's own layouts have them.
+    @Test(arguments: [
+        ("Russian", "й", "q", 12, "q"), ("Greek", ";", "q", 12, "q"), ("Greek", "ω", "v", 9, "v"), ("Hebrew", "/", "q", 12, "q"),
+        ("Hebrew – PC", "'", "w", 13, "w"), ("Bulgarian", ",", "q", 12, "q"), ("Tifinagh", "ⴰ", "a", 12, "a"),
+        ("French", "a", "a", 12, "a"), ("French", "é", "é", 19, "2"), ("U.S.", ";", ";", 41, ";"),
+        ("Dvorak", "'", "'", 12, "'"), ("Dvorak – QWERTY ⌘", "'", "q", 12, "q"),
+        ("Return", "\r", "\r", 36, "\r"), ("Left arrow", "\u{F702}", "\u{1C}", 123, "\u{F702}"),
+    ] as [(String, String, String, UInt16, String)])
+    func aShortcutsKeyIsTheOneTheMenuTakes(layout: String, typed: String, withCommand: String, code: UInt16, key: String) {
+        #expect(Shortcuts.latinKey(typed: typed, withCommand: withCommand, keyCode: code) == key, "\(layout)")
     }
 
     @Test func onlyTheQuitKeyAsksButDownloadsAlwaysDo() {
@@ -295,6 +312,101 @@ import Testing
             #expect(controller.commandBar.mode == .newTab)
             controller.newTab(nil)
             #expect(!controller.commandBar.isVisible)
+        }
+    }
+
+    /// A form or a question over Settings leaves the new tab bar its keys, and has them again once the bar is gone.
+    @Test func sheetsOverSettingsLeaveTheNewTabBarItsKeys() async throws {
+        try await inWindow([nil]) { controller, _ in
+            SettingsPage.open(in: controller)
+            #expect(await until { controller.tabManager.selectedTab?.settingsView?.window != nil })
+            let settings = try #require(controller.tabManager.selectedTab?.settingsView), window = try #require(controller.window)
+            let enter = try NSEvent.key(36, typed: "\r", in: window), esc = try NSEvent.key(53, typed: "\u{1b}", in: window)
+            var answers: [Bool] = []
+
+            let form = FormSheet.show(in: settings, title: "Add a Site", rows: [.init(label: nil, view: FilledField(placeholder: "Name"))], confirmTitle: "Add") { answers.append($0) }
+            controller.newTab(nil)
+            #expect(form.handle(enter, in: window) === enter)
+            #expect(form.handle(esc, in: window) === esc)
+            controller.newTab(nil)
+            #expect(await until { !(window.firstResponder is NSText) })
+            #expect(form.handle(enter, in: window) == nil)
+            #expect(answers == [true])
+
+            ConfirmSheet.show(in: settings, title: "Clear the cache?", message: "Pages load again.", confirmTitle: "Clear") { answers.append($0) }
+            let question = try #require(settings.subviews.last as? ConfirmSheet)
+            controller.newTab(nil)
+            #expect(question.handle(enter, in: window) === enter)
+            controller.newTab(nil)
+            #expect(await until { !(window.firstResponder is NSText) })
+            #expect(question.handle(esc, in: window) == nil)
+            #expect(answers == [true, false])
+        }
+    }
+
+    /// A click on a sheet over Settings, on its card or around it, brings the keyboard back to it from outside the page.
+    @Test func aClickOnASheetOverSettingsBringsTheKeyboardBack() async throws {
+        try await inWindow([nil]) { controller, _ in
+            SettingsPage.open(in: controller)
+            #expect(await until { controller.tabManager.selectedTab?.settingsView?.window != nil })
+            let settings = try #require(controller.tabManager.selectedTab?.settingsView), window = try #require(controller.window)
+            controller.root.layoutSubtreeIfNeeded()
+            let esc = try NSEvent.key(53, typed: "\u{1b}", in: window)
+            // Stands in for a name being typed in the sidebar.
+            let elsewhere = NSTextField(frame: NSRect(x: 0, y: 0, width: 80, height: 20))
+            controller.root.addSubview(elsewhere)
+
+            @MainActor func check(_ sheet: NSView, _ handle: (NSEvent) -> NSEvent?) throws {
+                let card = try #require(sheet.selfAndDescendants(of: FloatingPanelView.self).first)
+                #expect(window.makeFirstResponder(elsewhere))
+                #expect(handle(esc) === esc)
+                // The card's own edge, beside its words.
+                let edge = card.convert(NSPoint(x: Tokens.Dialog.padding / 2, y: card.bounds.midY), to: nil)
+                let click = try #require(NSEvent.mouseEvent(with: .leftMouseDown, location: edge, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                            windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+                window.sendEvent(click)
+                #expect(window.firstResponder === sheet)
+                #expect(window.makeFirstResponder(elsewhere))
+                sheet.mouseDown(with: click)
+                #expect(window.firstResponder === sheet)
+                #expect(handle(esc) == nil)
+            }
+            var answers: [Bool] = []
+            let form = FormSheet.show(in: settings, title: "Add a Site", rows: [.init(label: nil, view: FilledField(placeholder: "Name"))], confirmTitle: "Add") { answers.append($0) }
+            try check(form) { form.handle($0, in: window) }
+            ConfirmSheet.show(in: settings, title: "Clear the cache?", message: "Pages load again.", confirmTitle: "Clear") { answers.append($0) }
+            let question = try #require(settings.subviews.last as? ConfirmSheet)
+            try check(question) { question.handle($0, in: window) }
+            #expect(answers == [false, false])
+        }
+    }
+
+    /// A rename in the sidebar gives the keyboard to the window's content, around the page: a form or a question over
+    /// Settings has it then, ⌘W too.
+    @Test func sheetsOverSettingsHaveTheKeysAfterARename() async throws {
+        try await inWindow([nil]) { controller, _ in
+            SettingsPage.open(in: controller)
+            #expect(await until { controller.tabManager.selectedTab?.settingsView?.window != nil })
+            let settings = try #require(controller.tabManager.selectedTab?.settingsView), window = try #require(controller.window)
+            let enter = try NSEvent.key(36, typed: "\r", in: window), esc = try NSEvent.key(53, typed: "\u{1b}", in: window)
+            let close = try NSEvent.key(13, .command, typed: "w", in: window), content = try #require(window.contentView)
+            var answers: [Bool] = []
+
+            for (key, answer) in [(enter, true), (esc, false)] {
+                let form = FormSheet.show(in: settings, title: "Add a Site", rows: [.init(label: nil, view: FilledField(placeholder: "Name"))], confirmTitle: "Add") { answers.append($0) }
+                #expect(window.makeFirstResponder(content) && window.firstResponder === content)
+                #expect(form.handle(close, in: window) == nil)
+                #expect(form.handle(key, in: window) == nil)
+                #expect(answers.last == answer)
+
+                ConfirmSheet.show(in: settings, title: "Clear the cache?", message: "Pages load again.", confirmTitle: "Clear") { answers.append($0) }
+                let question = try #require(settings.subviews.last as? ConfirmSheet)
+                #expect(window.makeFirstResponder(content) && window.firstResponder === content)
+                #expect(question.handle(close, in: window) == nil)
+                #expect(question.handle(key, in: window) == nil)
+                #expect(answers.last == answer)
+            }
+            #expect(answers.count == 4)
         }
     }
 
@@ -450,6 +562,30 @@ import Testing
                 #expect(controller.capture.isActive)
                 controller.tabManager.select(tabs[1])
                 #expect(await until(2) { !controller.capture.isActive })
+            }
+        }
+    }
+
+    /// A question over Capture (quitting) has the keys: Return takes no picture and Esc doesn't leave Capture.
+    @Test func aQuestionOverCaptureHasTheKeys() async throws {
+        try await pages(["one"]) { urls in
+            try await inWindow(urls) { controller, tabs in
+                #expect(await settled(tabs[0], at: urls[0]))
+                controller.root.layoutSubtreeIfNeeded()
+                controller.takePageScreenshot(nil)
+                #expect(controller.capture.isActive)
+                let window = try #require(controller.window), host = try #require(window.contentView)
+                ConfirmSheet.show(in: host, title: "Quit?", message: "Your tabs come back.", confirmTitle: "Quit") { _ in }
+                let question = try #require(host.subviews.last as? ConfirmSheet)
+                for (code, typed) in [(36, "\r"), (53, "\u{1b}")] as [(UInt16, String)] {
+                    let event = try NSEvent.key(code, typed: typed, in: window)
+                    #expect(!controller.capture.handle(event))
+                }
+                #expect(controller.capture.isActive)
+                question.debugCancel()
+                let esc = try NSEvent.key(53, typed: "\u{1b}", in: window)
+                #expect(controller.capture.handle(esc))
+                #expect(!controller.capture.isActive)
             }
         }
     }

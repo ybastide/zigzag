@@ -78,10 +78,12 @@ final class TabManager {
     private func watch(_ tab: Tab) { store.watch(tab) }
     private var suspendTimer: Timer?
 
-    /// A tab closed by a change elsewhere (a space or pinned page deleted): no longer watched or among the recent.
+    /// A tab closed by a change elsewhere (a space or pinned page deleted): no longer watched, among the recent or in a
+    /// split.
     private func forget(_ tab: Tab) {
         store.unwatch(tab.id)
         recentTabIDs.removeAll { $0 == tab.id }
+        splits.removeAll { $0.contains(tab.id) }
     }
 
     struct ClosedTab {
@@ -210,10 +212,18 @@ final class TabManager {
         return [tab.id] + (split(for: tab)?.ids ?? [])
     }
 
+    /// The tab extensions were last told you're on in this window; nil on the empty page.
+    private weak var toldActive: Tab?
+
     /// Selection changed. Pages this window stopped showing appear in any shared window waiting for them.
     private func selectionChanged() {
         let before = shownLastTime
         shownLastTime = shownSignature
+        if #available(macOS 15.4, *), selectedTab !== toldActive {
+            let previous = toldActive.flatMap { self.tab(with: $0.id) }
+            toldActive = selectedTab
+            if let tab = selectedTab { SwitchSteps.time("extensions told") { ExtensionCenter.tabActivated(tab, previous: previous) } }
+        }
         changed.send(.selection)
         let released = Set(before).subtracting(shownLastTime)
         guard !released.isEmpty, !isInvalidated, store.isShared else { return }
@@ -236,9 +246,9 @@ final class TabManager {
     }
 
     /// Replaces each space's selection that was closed or moved elsewhere with the previous tab there (preferring one
-    /// no other window shows), else the first, else none.
-    private func settleSelection() {
-        for (space, id) in selectedBySpace {
+    /// no other window shows), else the first, else none. `here`: the space you're in too.
+    private func settleSelection(here: Bool = true) {
+        for (space, id) in selectedBySpace where here || space != currentSpaceID {
             if let tab = tab(with: id), tab.isFavorite || tab.spaceID == space { continue }
             let list = tabs(in: space)
             let recent = recentTabs.filter { $0.spaceID == space && !$0.isFavorite && !$0.isClosed }
@@ -264,9 +274,9 @@ final class TabManager {
     /// never packs it).
     func keepsPictureDrawn(_ tab: Tab) -> Bool {
         if let shown = selectedTab, panes(of: shown).contains(where: { $0.opener === tab }) { return true }
-        return selectedBySpace.values.contains { id in
+        return selectedBySpace.contains { space, id in
             guard let chosen = self.tab(with: id) else { return false }
-            return chosen === tab || (split(for: chosen) != nil && panes(of: chosen).contains { $0 === tab })
+            return chosen === tab || split(for: chosen, in: space)?.contains(tab.id) == true
         }
     }
 
@@ -454,9 +464,9 @@ final class TabManager {
         return identity.site
     }
 
-    /// Where a new tab lands in a space's list: next to the tab it came from (after the others it already opened, so a
-    /// row of links stays in reading order), or below the tab you're on; on top when neither is in the list. Next to
-    /// a tab means after the tabs nested under it too.
+    /// Where a new tab lands in a space's list: next to the tab it came from, or below the tab you're on; from a page
+    /// that isn't in the list, a pinned one or a favorite, at the top. After the others that page already opened
+    /// there, so a row of links stays in reading order. Next to a tab means after the tabs nested under it too.
     private func newTabIndex(in space: UUID, opener: Tab?, select: Bool) -> Int {
         let list = tabsBySpace[space] ?? []
         let nodes = treeNodes(in: space)
@@ -464,19 +474,18 @@ final class TabManager {
         case .top, .sameSite: return 0
         case .bottom: return list.count
         case .next:
-            if let opener, let at = list.firstIndex(where: { $0 === opener }) {
-                var index = TabTree.subtreeEnd(at: at, in: nodes)
-                while index < list.count, list[index].opener === opener { index = TabTree.subtreeEnd(at: index, in: nodes) }
-                return index
-            }
-            if space == currentSpaceID, let here = selectedTab, let at = list.firstIndex(where: { $0 === here }) {
+            func end(of tab: Tab?) -> Int? { list.firstIndex { $0 === tab }.map { TabTree.subtreeEnd(at: $0, in: nodes) } }
+            let here = space == currentSpaceID ? selectedTab : nil
+            guard let opener else {
+                let index = end(of: here) ?? 0
                 // Several opened in a row beside the same tab (an extension opening a few pages) keep their order:
                 // each goes after the last one placed there, not in front of it.
-                if !select, let beside = placedBeside, beside.anchor === here, let last = beside.last,
-                   let after = list.firstIndex(where: { $0 === last }), after > at { return TabTree.subtreeEnd(at: after, in: nodes) }
-                return TabTree.subtreeEnd(at: at, in: nodes)
+                if !select, let here, let beside = placedBeside, beside.anchor === here, let last = end(of: beside.last), last > index { return last }
+                return index
             }
-            return 0
+            var index = end(of: opener) ?? end(of: here) ?? 0
+            while index < list.count, list[index].opener === opener { index = TabTree.subtreeEnd(at: index, in: nodes) }
+            return index
         }
     }
 
@@ -518,11 +527,11 @@ final class TabManager {
     private struct PlacedBeside { weak var anchor: Tab?; weak var last: Tab? }
 
     /// `httpFallback`: `url` is https for a scheme-less address; retried over http if unreachable
-    /// (`CommandRanker.Destination`).
+    /// (`CommandRanker.Destination`). `keepsToAIApps`: on the AI Apps profile from the start, never yours.
     @discardableResult
     func newTab(url: URL?, spaceID: UUID? = nil, select: Bool = true, configuration: WKWebViewConfiguration? = nil,
                 opener: Tab? = nil, title: String? = nil, site: URL? = nil, by sender: Tab.LoadSender = .zigzag,
-                httpFallback: Bool = false) -> Tab {
+                httpFallback: Bool = false, keepsToAIApps: Bool = false) -> Tab {
         // A page another page opened stays with it: WebKit made it in that page's profile.
         // One WebKit made for a page with no tab of its own here (a Zigzag Mini's, a sign-in window's) goes to a
         // space on that page's profile, not to whichever space this window happens to show.
@@ -530,7 +539,7 @@ final class TabManager {
         let asked = spaceID ?? (configuration != nil ? opener?.spaceID : nil) ?? made.flatMap { self.space(for: $0) } ?? currentSpaceID
         // A window that keeps to a profile makes its tabs in that profile's spaces, as it moves them (`moveTabToSpace`).
         let space = keepsTo(asked) ? asked : currentSpaceID
-        let tab = Tab(url: url, title: title, spaceID: space, configuration: configuration)
+        let tab = Tab(url: url, title: title, spaceID: space, configuration: configuration, keepsToAIApps: keepsToAIApps)
         // Whoever gave the address loads it: a page's link in a new tab is the page's doing, a typed one yours.
         tab.firstLoad = Tab.FirstLoad(sender: sender, httpFallback: httpFallback)
         tab.host = host
@@ -652,6 +661,7 @@ final class TabManager {
         let wasSelected = selectedTab === tab
         // Half of a split shown here: the rest of it stays on screen, as when the page closes.
         let partner = leaveGroup(tab, notify: false)
+        tab.formerPin = nil
         liftChildren(of: tab)
         tabsBySpace[tab.spaceID]?.remove(at: index)
         recentTabIDs.removeAll { $0 == tab.id }
@@ -739,6 +749,9 @@ final class TabManager {
         let together = !alone && pair != nil && panes.count == pair?.count && panes.allSatisfy { $0.bookmarkID == nil }
         let pages = together ? panes : [tab]
         let places = pages.map { page in other.tabsForExtensions.firstIndex { $0 === page } ?? 0 }
+        // Closed and reopened there, one has a new id: ⌘Z here still finds it by the id it left with.
+        let ids = Set(pages.map(\.id))
+        reopenedAs.merge(other.reopenedAs.filter { ids.contains(other.reopenedID($0.key)) }) { _, new in new }
         pages.forEach { other.release($0, toWindow: true) }
         // Each in at the same place, last first, so they keep their order.
         for page in pages.reversed() { insert(page, at: index) }
@@ -806,6 +819,8 @@ final class TabManager {
         selectedBySpace = selection.filter { tab(with: $0.value) != nil }
         if Library.shared.space(currentSpaceID) != nil { self.currentSpaceID = currentSpaceID }
         if let tab = selectedTab { promote(tab) }
+        // Extensions hear of the window once it's made, with this tab the active one.
+        toldActive = selectedTab
         structureChanged()
         changed.send(.space)
         selectionChanged()
@@ -821,18 +836,7 @@ final class TabManager {
         Autofill.shared.hide()
         // The Mac's Passwords list belongs to the page it opened on.
         if tab !== selectedTab { Autofill.shared.closeSystemPasswords() }
-        // Favorites belong to every space of their profile: they open in the one you're in. Reached from a space
-        // on another profile (the command bar, an extension), one opens in a space of its own profile.
-        if tab.isFavorite {
-            let home = tab.homeProfile
-            if profile === home {
-                tab.setSpace(currentSpaceID)
-            } else if Profiles.shared.profile(forSpace: tab.spaceID) !== home, let space = space(for: home) {
-                tab.setSpace(space)
-            }
-            // Shown beside a tab of another space, it comes alone: that pair was the tab's.
-            if let guest = partner(of: tab), guest.bookmarkID == nil, guest.spaceID != tab.spaceID { unsplit(tab) }
-        }
+        bringFavorite(tab)
         if tab.spaceID != currentSpaceID {
             currentSpaceID = tab.spaceID
             changed.send(.space)
@@ -853,10 +857,28 @@ final class TabManager {
         SwitchSteps.time("web view") { _ = tab.ensureWebView() }
         tab.reloadIfItStopped()
         tab.shown()
-        if #available(macOS 15.4, *), previous !== tab { SwitchSteps.time("extensions told") { ExtensionCenter.tabActivated(tab, previous: previous) } }
         selectionChanged()
         // After the pages arrive, so the losing window sees them gone.
         for loser in losers { loser.pageTaken() }
+    }
+
+    /// Favorites belong to every space of their profile: one opens in the space you're in. Reached from a space on
+    /// another profile (the command bar, an extension), it opens in a space of its own profile.
+    private func bringFavorite(_ tab: Tab) {
+        guard tab.isFavorite else { return }
+        let home = tab.homeProfile
+        if profile === home {
+            tab.setSpace(currentSpaceID)
+        } else if Profiles.shared.profile(forSpace: tab.spaceID) !== home, let space = space(for: home) {
+            tab.setSpace(space)
+        }
+    }
+
+    /// The same for the favorite a space already showed when you go there, or ⌘Z put back, unless another window has its
+    /// page.
+    private func bringChosenFavorite() {
+        guard let tab = selectedTab, !isShownElsewhere(tab) else { return }
+        bringFavorite(tab)
     }
 
     /// Selects without counting as your switch, so tabs opened from others still close back toward them.
@@ -947,7 +969,10 @@ final class TabManager {
         // Half of a split brings the other half, and a page of a tile group the rest of it (#203): they become one
         // favorite, side by side as they are. A page with nothing to keep can't come along, so the split ends (or
         // the group closes up around this page's place) and the tab goes on its own.
-        if let pair = split(for: tab) {
+        // A tab and a kept page are only shown together: each goes alone, the tab leaving the kept page's side.
+        if let guest = partner(of: tab), (guest.bookmarkID == nil) != (tab.bookmarkID == nil) {
+            if tab.bookmarkID == nil { unsplit(tab, notify: false) }
+        } else if let pair = split(for: tab) {
             if favoriteSplit(pair, at: index) { return }
             if pair.isGroup { leaveGroup(tab, notify: false) } else { unsplit(tab, notify: false) }
         }
@@ -1025,6 +1050,7 @@ final class TabManager {
         left?.captureSnapshot()
         left?.markActivated()
         currentSpaceID = id
+        bringChosenFavorite()
         changed.send(.space)
         Brand.themeChanged.send(())
         // Where you were on the page you left, as selecting another tab notes it, in case it has to load again while
@@ -1149,6 +1175,7 @@ final class TabManager {
     /// Ends a drag that opened another space and was dropped there: it becomes the space you're in, its colors and
     /// its own page with it, the rest of what a switch does.
     func settleInShownSpace() {
+        bringChosenFavorite()
         Brand.themeChanged.send(())
         if let tab = selectedTab {
             tab.markActivated()
@@ -1178,6 +1205,8 @@ final class TabManager {
         // Each window handles library changes itself; nothing is relayed.
         isRelaying = true
         defer { isRelaying = false }
+        // From the last draw: a window sharing these tabs may have ended the split already.
+        let beside = shownLastTime.compactMap { tab(with: $0) }.first { $0 !== selectedTab }
         let spaceIDs = Set(Library.shared.spaces.map(\.id))
         // A removed space takes its tabs with it, kept as closed tabs as deleting it here does, so ⇧⌘T brings them back.
         for (id, tabs) in tabsBySpace where !spaceIDs.contains(id) {
@@ -1196,13 +1225,26 @@ final class TabManager {
         for (id, tab) in bookmarkTabs where !bookmarkIDs.contains(id) {
             bookmarkTabs[id] = nil
             tab.bookmarkID = nil
+            tab.isFavorite = false
             tab.parentID = nil
             if spaceIDs.contains(tab.spaceID) {
                 if tabsBySpace[tab.spaceID]?.contains(where: { $0 === tab }) != true { tabsBySpace[tab.spaceID, default: []].insert(tab, at: 0) }
+                tab.formerPin = (id, splits.first { $0.contains(tab.id) }?.ids)
             } else {
                 tab.close()
                 forget(tab)
             }
+        }
+        // One that's back (⌘Z in another window, say) has its page again, unless its split is another now. Settled here
+        // once: a tab that stays one is never taken by a later change.
+        for tab in tabsBySpace.values.flatMap({ $0 }) {
+            guard let pin = tab.formerPin, bookmarkIDs.contains(pin.id) else { continue }
+            tab.formerPin = nil
+            let split = splits.first { $0.contains(tab.id) }?.ids
+            guard bookmarkTabs[pin.id] == nil, split == nil || split == pin.split else { continue }
+            removeFromList(tab)
+            tab.bookmarkID = pin.id
+            bookmarkTabs[pin.id] = tab
         }
         // Bookmarks moved to another space carry their live tab; one that became, or stopped being, a favorite
         // (undo, another window) says so, as does one given an icon.
@@ -1229,10 +1271,14 @@ final class TabManager {
         splits.removeAll { pair in
             guard let left = tab(with: pair.left), let right = tab(with: pair.right) else { return false }
             if pair.isGroup { return !groupFits(pair.ids.compactMap { tab(with: $0) }) }
-            return !canSplit(left, with: right) || left.spaceID != right.spaceID
+            guard canSplit(left, with: right) else { return true }
+            // A favorite is in every space of its profile; each says only the one it was last used in.
+            guard let favorite = [left, right].first(where: \.isFavorite) else { return left.spaceID != right.spaceID }
+            return [left, right].contains { !$0.isFavorite && Profiles.shared.profile(forSpace: $0.spaceID) !== favorite.homeProfile }
         }
         if !spaceIDs.contains(currentSpaceID) || !keepsTo(currentSpaceID) {
             currentSpaceID = Self.firstSpace(keepingTo: keepsToProfile)
+            bringChosenFavorite()
             changed.send(.space)
             selectionChanged()
         }
@@ -1250,9 +1296,20 @@ final class TabManager {
             if let space = space(for: tab.homeProfile) { tab.setSpace(space) }
         }
         for tab in allTabs { tab.settleProfile() }
-        if store.isShared { settleSelection() }
+        // A selected page that only moved to another space is handled below.
+        if store.isShared { settleSelection(here: selectedTab == nil) }
         if reselected { selectionChanged() }
         structureChanged()
+        // The pinned page you're on moved to another space: on to the tab it was beside, else where closing it would go.
+        if let moved = selectedTab, !moved.isFavorite, moved.spaceID != currentSpaceID {
+            if let beside, !beside.isClosed, beside.spaceID == currentSpaceID {
+                selectQuietly(beside, claiming: false)
+            } else {
+                let left = Tab(url: nil, spaceID: currentSpaceID)
+                left.bookmarkID = moved.bookmarkID
+                selectAfterClosing(left, index: 0)
+            }
+        }
         if splits.count != splitCount || shownSignature != shownLastTime { selectionChanged() }
     }
 
@@ -1639,15 +1696,16 @@ final class TabManager {
     // MARK: Closing
 
     func close(_ tab: Tab) {
-        // Opened from half of a split, it took that pane: the page it came from goes back in, as Back does.
-        if selectedTab === tab, let opener = tab.opener, !opener.isClosed, self.tab(with: opener.id) === opener {
-            returnPane(of: tab, to: opener)
-        }
+        // Opened from half of a split, it took that pane: the page it came from goes back in, as Back does. Once you've
+        // switched tabs since, that's the page you're in, and the split stays on screen.
+        var returned: Tab?
+        if selectedTab === tab, let opener = tab.opener, !opener.isClosed, self.tab(with: opener.id) === opener,
+           returnPane(of: tab, to: opener), !openedSinceSwitch.contains(tab.id) { returned = opener }
         let pair = split(for: tab)
         let heir = pair.flatMap { rowHeir(closing: tab, in: $0) }
         // Closing one half of a split shows the other half; one page of a tile group of more, the rest, closed up
         // around its place, and you're in the page that took its room.
-        let partnerTab = leaveGroup(tab, notify: false)
+        let partnerTab = leaveGroup(tab, notify: false) ?? returned
         if selectedTab === tab, let partnerTab {
             if #available(macOS 15.4, *) { ExtensionCenter.tabClosed(tab) }
             closeKeepingSelection(tab, split: pair, heir: heir)
@@ -1927,7 +1985,7 @@ final class TabManager {
     private func rejoin(_ tab: Tab, was oldID: UUID, in pair: SplitPair, space: UUID) {
         if pair.isGroup {
             let others = pair.ids.filter { $0 != oldID }
-            let now = others.map { reopenedAs[$0] ?? $0 }
+            let now = others.map(reopenedID)
             let pages = now.compactMap { self.tab(with: $0) }
             if pages.count == now.count, pages.allSatisfy({ $0.spaceID == space && $0.bookmarkID == nil }),
                let current = split(for: pages[0]), Set(current.ids) == Set(now) {
@@ -1940,7 +1998,8 @@ final class TabManager {
             return
         }
         let otherID = pair.left == oldID ? pair.right : pair.left
-        if let other = self.tab(with: reopenedAs[otherID] ?? otherID), other.spaceID == space, split(for: other) == nil, canSplit(tab, with: other) {
+        if let other = tabNow(otherID), other.spaceID == space, !splits.contains(where: { $0.contains(other.id) }),
+           canSplit(tab, with: other) {
             var restored = pair
             let onLeft = pair.left == oldID
             restored.left = onLeft ? tab.id : other.id
@@ -1949,16 +2008,21 @@ final class TabManager {
         }
     }
 
-    /// The id a closed tab has now: itself, or the tab it reopened as (and so on, if that one closed and came back).
-    private func reopenedID(_ id: UUID) -> UUID {
+    /// The id a tab goes by now: its own while it's open, else that of the tab it reopened as (and so on, if that one
+    /// closed and came back).
+    func reopenedID(_ id: UUID) -> UUID {
         var id = id
         var seen: Set<UUID> = [id]
-        while let next = reopenedAs[id], seen.insert(next).inserted { id = next }
+        while tab(with: id) == nil, let next = reopenedAs[id], seen.insert(next).inserted { id = next }
         return id
     }
 
+    /// The tab that had this id: itself, or the one it reopened as.
+    func tabNow(_ id: UUID) -> Tab? { tab(with: reopenedID(id)) }
+
     /// Takes a tab out of its list (pinned, made a favorite, moved away): the tabs under it move up a level.
     private func removeFromList(_ tab: Tab) {
+        tab.formerPin = nil
         liftChildren(of: tab)
         tabsBySpace[tab.spaceID]?.removeAll { $0 === tab }
     }
@@ -1986,12 +2050,13 @@ final class TabManager {
         let target = spaceID ?? tab.spaceID
         // A split of two tabs (or a tile group of more) goes to another space as one, still side by side.
         let panes = self.panes(of: tab)
+        panes.forEach { $0.formerPin = nil }
         if target != tab.spaceID, panes.count > 1, panes.count == split(for: tab)?.count, panes.allSatisfy({ $0.bookmarkID == nil }) {
             let halves = panes
             halves.forEach { removeFromList($0) }
             for half in halves {
                 half.setSpace(target)
-                for (space, id) in selectedBySpace where id == half.id && space != target { selectedBySpace[space] = nil }
+                if target != currentSpaceID, selectedBySpace[currentSpaceID] == half.id { selectedBySpace[currentSpaceID] = nil }
             }
             var list = tabsBySpace[target] ?? []
             let at = max(0, min(index, list.count))
@@ -2034,8 +2099,7 @@ final class TabManager {
                 }
             }
         }
-        // No other space keeps it selected, whichever one is showing.
-        for (space, id) in selectedBySpace where id == tab.id && space != target { selectedBySpace[space] = nil }
+        if target != currentSpaceID, selectedBySpace[currentSpaceID] == tab.id { selectedBySpace[currentSpaceID] = nil }
         structureChanged()
     }
 
@@ -2045,9 +2109,12 @@ final class TabManager {
         guard keepsTo(spaceID) else { return }
         // Either half of a split moving together counts: the page you were on leaves with it.
         let wasSelected = panes(of: tab).contains { selectedTab === $0 }
+        // A kept page beside it stays, and stays on screen.
+        let staying = partner(of: tab).flatMap { $0.bookmarkID == nil ? nil : $0 }
         let oldIndex = tabs(in: tab.spaceID).firstIndex { $0 === tab } ?? 0
         move(tab, to: index, in: spaceID, grouping: grouping)
-        if wasSelected { selectAfterClosing(Tab(url: nil, spaceID: currentSpaceID), index: oldIndex) }
+        guard wasSelected else { return }
+        if let staying { selectQuietly(staying) } else { selectAfterClosing(Tab(url: nil, spaceID: currentSpaceID), index: oldIndex) }
     }
 
     // MARK: Duplicates
@@ -2150,8 +2217,16 @@ final class TabManager {
         _modify { yield &store.splits }
     }
 
-    func split(for tab: Tab) -> SplitPair? {
-        splits.first { $0.contains(tab.id) }
+    /// The split the tab is in: in its own space, or for a favorite, in the one you're in.
+    func split(for tab: Tab) -> SplitPair? { split(for: tab, in: tab.isFavorite ? currentSpaceID : tab.spaceID) }
+
+    /// The same in `space`: a favorite beside a tab is alone in every space but the tab's.
+    func split(for tab: Tab, in space: UUID) -> SplitPair? {
+        splits.first { pair in
+            guard pair.contains(tab.id) else { return false }
+            let pages = pair.ids.compactMap { self.tab(with: $0) }
+            return !pages.contains(where: \.isFavorite) || pages.allSatisfy { $0.isFavorite || $0.spaceID == space }
+        }
     }
 
     /// The other page of a split of two. Nil in a tile group of more, whose pages are `partners(of:)`: what goes for
@@ -2657,7 +2732,7 @@ final class TabManager {
 
     /// Puts `tab` on screen with `current` where `drop` says, as it is: into the split there, or the two as a pair.
     private func show(_ tab: Tab, beside current: Tab, _ drop: TileDrop.Kind) {
-        guard let index = splits.firstIndex(where: { $0.contains(current.id) }) else {
+        guard split(for: current) != nil, let index = splits.firstIndex(where: { $0.contains(current.id) }) else {
             guard let pair = SplitPair.pair(current.id, tab.id, drop) else { return }
             makeSplit(current, with: tab, otherOnRight: pair.right == tab.id, vertical: pair.vertical)
             return
@@ -2710,15 +2785,15 @@ final class TabManager {
     }
 
     /// Takes one page out of its tile group, which closes up around the gap; out of a split of two, the split ends.
-    /// The page that takes its room is returned (nil if none).
+    /// The page that takes its room is returned (nil if none, or for a favorite alone in the space you're in).
     @discardableResult
     func leaveGroup(_ tab: Tab, notify: Bool = true) -> Tab? {
         guard let index = splits.firstIndex(where: { $0.contains(tab.id) }) else { return nil }
-        let pair = splits[index]
         // A group of three or four closes up around its place, pinned or not; a split of two ends.
-        guard pair.isGroup else {
+        guard splits[index].isGroup else {
+            let other = partner(of: tab)
             unsplit(tab, notify: notify)
-            return pair.ids.first { $0 != tab.id }.flatMap { self.tab(with: $0) }
+            return other
         }
         let taker = closeUp(index, without: tab)
         if notify {
@@ -2821,12 +2896,15 @@ final class TabManager {
         select(other)
     }
 
-    /// A tab a link opened in a split took its opener's pane; going back from it puts the opener back there.
-    func returnPane(of tab: Tab, to opener: Tab) {
-        guard let index = splits.firstIndex(where: { $0.contains(tab.id) }), split(for: opener) == nil,
-              canSplit(tab, with: opener), opener.spaceID == tab.spaceID else { return }
+    /// A tab a link opened in a split took its opener's pane; going back from it puts the opener back there. False if
+    /// it wasn't in a split, or the opener can't be.
+    @discardableResult
+    func returnPane(of tab: Tab, to opener: Tab) -> Bool {
+        guard split(for: tab) != nil, let index = splits.firstIndex(where: { $0.contains(tab.id) }),
+              !splits.contains(where: { $0.contains(opener.id) }), canSplit(tab, with: opener), opener.spaceID == tab.spaceID else { return false }
         splits[index].replace(tab.id, with: opener.id)
         opener.ensureWebView()
+        return true
     }
 
     /// Ends the split or tile group the tab is in: its pages each a tab of its own again.
@@ -2887,6 +2965,7 @@ final class TabManager {
     /// putting it back). False if that group isn't on screen as `old` left it.
     @discardableResult
     func rearrange(_ old: SplitPair, to new: SplitPair) -> Bool {
+        let old = reopened(old), new = reopened(new)
         guard Set(old.ids) == Set(new.ids), let index = splits.firstIndex(where: { $0.ids == old.ids && $0.shape.regions == old.shape.regions }) else { return false }
         splits[index] = new
         rememberPinnedLayout(new)
@@ -2929,6 +3008,12 @@ final class TabManager {
 
     /// Where every tab of the window is: each space's list, which pinned page or favorite each live page belongs to,
     /// and which pages are side by side. ⌘Z puts it back exactly, with the library.
+    /// A change ⌘Z took back is about to be made again: the tabs it had made, closed since, are no longer ones ⇧⌘T
+    /// should bring back.
+    func forgetUndone(from before: Arrangement, to after: Arrangement) {
+        closedTabs.removeAll { before.tabs[$0.id] == nil && after.tabs[$0.id] != nil }
+    }
+
     struct Arrangement {
         fileprivate var lists: [UUID: [UUID]]
         fileprivate var pinned: [UUID: UUID]
@@ -2951,7 +3036,7 @@ final class TabManager {
             let ids = Set(tabs.keys)
             return lists.filter { !$0.value.isEmpty } == now.lists.mapValues { $0.filter(ids.contains) }.filter { !$0.value.isEmpty }
                 && pinned == now.pinned.filter { ids.contains($0.value) }
-                && pairs == now.pairs.filter { $0.allSatisfy(ids.contains) }
+                && Set(pairs) == Set(now.pairs.filter { $0.allSatisfy(ids.contains) })
                 && parents == now.parents.filter { ids.contains($0.key) }
                 && groupOf == now.groupOf.filter { ids.contains($0.key) }
                 && groupNames.allSatisfy { now.groups[$0.key]?.name == $0.value }
@@ -2973,17 +3058,67 @@ final class TabManager {
                            groups: groups)
     }
 
+    /// `old` with each tab that closed and came back since as the tab it is now, so ⌘Z still finds it.
+    private func reopened(_ old: Arrangement) -> Arrangement {
+        let ids = old.tabs.keys.reduce(into: [UUID: UUID]()) { ids, id in
+            let now = reopenedID(id)
+            if now != id { ids[id] = now }
+        }
+        guard !ids.isEmpty else { return old }
+        func now(_ id: UUID) -> UUID { ids[id] ?? id }
+        func byTab<Value>(_ values: [UUID: Value]) -> [UUID: Value] {
+            Dictionary(values.map { (now($0.key), $0.value) }, uniquingKeysWith: { a, _ in a })
+        }
+        var tabs = byTab(old.tabs)
+        for id in ids.values { if let tab = tab(with: id) { tabs[id] = tab } }
+        return Arrangement(lists: old.lists.mapValues { $0.map(now) }, pinned: old.pinned.mapValues(now), pairs: old.pairs.map { $0.map(now) },
+                           splits: old.splits.map(reopened), tabs: tabs, spaces: byTab(old.spaces), selected: old.selected.mapValues(now),
+                           parents: byTab(old.parents.mapValues(now)), groupOf: byTab(old.groupOf), groups: old.groups)
+    }
+
+    /// The same for a split's or tile group's pages.
+    func reopened(_ pair: SplitPair) -> SplitPair {
+        pair.ids.reduce(into: pair) { $0.replace($1, with: reopenedID($1)) }
+    }
+
     /// Whether the tabs `done` placed are still where it left them.
-    func isUnchanged(since done: Arrangement) -> Bool { done.matches(arrangement) }
+    func isUnchanged(since done: Arrangement) -> Bool { reopened(done).matches(arrangement) }
+
+    /// Whether the change that led from `before` to `after`, undone since, can run again: the tabs it was made with are
+    /// still open, none closed and brought back as another.
+    func canRepeat(from before: Arrangement, to after: Arrangement) -> Bool {
+        after.tabs.keys.allSatisfy { tab(with: $0) != nil || (before.tabs[$0] == nil && reopenedID($0) == $0) }
+    }
+
+    /// Puts `target` back after ⌘Z took it away, leaving `done`: tabs it had opened come back from the closed ones first.
+    func redo(_ target: Arrangement, undoing done: Arrangement) {
+        let closed = target.tabs.keys.map(reopenedID).filter { tab(with: $0) == nil }
+        if !closed.isEmpty { together { for id in closed { reopenClosedTab(id, select: false) } } }
+        restore(target, undoing: done)
+    }
 
     /// Puts the tabs back as `target` had them, undoing `done`: tabs `done` made are closed, kept pages it closed open
     /// again at the page they were on, and tabs opened since stay.
     func restore(_ target: Arrangement, undoing done: Arrangement) {
+        let target = reopened(target), done = reopened(done)
         let now = arrangement
-        for (id, tab) in now.tabs where target.tabs[id] == nil && done.tabs[id] != nil {
-            tab.close()
-            store.unwatch(id)
-            recentTabIDs.removeAll { $0 == id }
+        let undone = allTabs.filter { target.tabs[$0.id] == nil && done.tabs[$0.id] != nil }
+        if !undone.isEmpty {
+            // As closing several does, the one you're on last, so ⇧⌘T brings each back.
+            closedLimit = max(closedLimit, undone.count + 50)
+            let shown = selectedTab
+            together {
+                for tab in undone.filter({ $0 !== shown }) + undone.filter({ $0 === shown }) {
+                    let pair = split(for: tab)
+                    leaveGroup(tab, notify: false)
+                    if #available(macOS 15.4, *) { ExtensionCenter.tabClosed(tab) }
+                    closeKeepingSelection(tab, split: pair)
+                    // One whose pin or favorite just left the library closes as its page, so ⌘Z opens it there again.
+                    if let pin = done.pinned.first(where: { $0.value == tab.id })?.key, closedTabs.last?.id == tab.id {
+                        closedTabs[closedTabs.count - 1].bookmarkID = pin
+                    }
+                }
+            }
         }
         let since = now.tabs.filter { target.tabs[$0.key] == nil && done.tabs[$0.key] == nil }
         let alive = target.tabs.filter { now.tabs[$0.key] != nil }
@@ -2994,6 +3129,8 @@ final class TabManager {
         tabsBySpace = lists
         bookmarkTabs = target.pinned.compactMapValues { alive[$0] }
         for (bookmark, id) in now.pinned { if let tab = since[id], bookmarkTabs[bookmark] == nil { bookmarkTabs[bookmark] = tab } }
+        // A page this takes out of its pin is a tab from here on.
+        for id in done.pinned.values { alive[id]?.formerPin = nil }
         for (id, tab) in alive {
             tab.setSpace(target.spaces[id] ?? tab.spaceID)
             tab.bookmarkID = target.pinned.first { $0.value == id }?.key
@@ -3007,9 +3144,10 @@ final class TabManager {
         groups = restored
         for space in Array(tabsBySpace.keys) { repairTree(in: space) }
         splits = target.splits.filter { $0.ids.allSatisfy { alive[$0] != nil } }
-            + now.splits.filter { $0.ids.contains { since[$0] != nil } }
+            + splits.filter { $0.ids.contains { since[$0] != nil } }
         for (space, id) in target.selected where alive[id] != nil { selectedBySpace[space] = id }
         selectedBySpace = selectedBySpace.filter { tab(with: $0.value) != nil }
+        bringChosenFavorite()
         structureChanged()
         selectionChanged()
         // A kept page the change closed (Remove from Favorites, Remove Pinned Pages), kept again now: open as it was.
@@ -3050,6 +3188,7 @@ final class TabManager {
 
     /// Half of a split: one row of its own at the top level. See `TabTree.liftingToTopLevel`.
     private func liftToTopLevel(_ tab: Tab) {
+        tab.formerPin = nil
         guard tab.bookmarkID == nil else { tab.parentID = nil; return }
         applyTree(TabTree.liftingToTopLevel(tab.id, in: treeNodes(in: tab.spaceID)), in: tab.spaceID)
     }
@@ -3125,6 +3264,8 @@ final class TabManager {
     /// notify.
     func structureChanged() {
         settleGroups()
+        // In the space you're in, whoever made the change picks what shows next.
+        if !isBatching { settleSelection(here: false) }
         changed.send(.structure)
         // Sharing windows (#162) redraw too.
         guard !isBatching, !isRelaying, store.isShared else { return }
@@ -3288,7 +3429,7 @@ final class TabManager {
         tabsBySpace[from]?.removeAll { ids.contains($0.id) }
         for tab in members {
             tab.setSpace(target)
-            for (space, selected) in selectedBySpace where selected == tab.id && space != target { selectedBySpace[space] = nil }
+            if target != currentSpaceID, selectedBySpace[currentSpaceID] == tab.id { selectedBySpace[currentSpaceID] = nil }
         }
         tabsBySpace[target, default: []].append(contentsOf: members)
         applyTree(TabGroups.moving(members.map(\.id), to: index, in: treeNodes(in: target), groups: groupIDs(in: target)), in: target)

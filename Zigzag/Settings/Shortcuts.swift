@@ -322,6 +322,20 @@ enum Shortcuts {
         guard isFunction || !flags.subtracting(.shift).isEmpty else { return nil }
         return Combo(key: chars, modifiers: flags.rawValue)
     }
+
+    /// The key a ⌘ shortcut goes by, as the menu takes it.
+    static func latinKey(of event: NSEvent) -> String? {
+        event.charactersIgnoringModifiers.map { latinKey(typed: $0, withCommand: event.characters(byApplyingModifiers: .command), keyCode: event.keyCode) }
+    }
+
+    /// The letter or digit typed or, on a layout without Latin letters (Russian, Greek, Hebrew), the one it types there
+    /// with ⌘ held: Greek has ; at Q, and ⌘ makes it q. Failing that, the one a US keyboard has there.
+    static func latinKey(typed: String, withCommand: String?, keyCode: UInt16) -> String {
+        let typed = typed.lowercased()
+        if AppDelegate.ansiKeyCode(typed) != nil { return typed }
+        if let held = withCommand?.lowercased(), AppDelegate.ansiKeyCode(held) != nil { return held }
+        return typed.unicodeScalars.allSatisfy(\.isASCII) ? typed : AppDelegate.ansiKey(at: keyCode) ?? typed
+    }
 }
 
 /// Settings › Tabs › Vim keys: ⌃J and ⌃K go down and up the sidebar, ⌃H and ⌃L to the previous and next space, beside

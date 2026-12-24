@@ -342,7 +342,7 @@ final class FavoritesView: NSView {
                 self.relayout(gliding: true)
             }
         }
-        // Settings › Appearance › Sidebar size: the tiles take their new height and icons at once.
+        // Settings › Sidebar › Sidebar size: the tiles take their new height and icons at once.
         sizeObserver = NotificationCenter.default.addObserver(forName: Tokens.Sidebar.sizeChanged, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
@@ -711,7 +711,16 @@ final class FavoriteTile: InteractiveView {
 
     /// In the sidebar folded to icons (#737): a square for each page, one above the other in the group's order, a
     /// hairline between, as a folded row stacks them.
-    var stacks = false { didSet { if oldValue != stacks { needsLayout = true } } }
+    var stacks = false {
+        didSet {
+            guard oldValue != stacks else { return }
+            // In the column its corners are those of the tabs' tiles.
+            let radius = stacks ? Tokens.Sidebar.rowRadius : Tokens.Sidebar.favoriteRadius
+            layer?.cornerRadius = radius
+            dropHalf.layer?.cornerRadius = radius - Tokens.Metric.dropInset
+            needsLayout = true
+        }
+    }
     /// How many pages the tile shows.
     var pageCount: Int { 1 + partners.count }
     /// The hairlines between a stacked tile's squares.
@@ -905,6 +914,13 @@ final class FavoriteTile: InteractiveView {
         guard let window else { return bookmark }
         let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
         return bounds.contains(point) ? page(at: point) : bookmark
+    }
+
+    /// A split's tile that slid under a pointer that kept still has its × on the page there.
+    override func refreshHover(at windowPoint: NSPoint? = nil) {
+        super.refreshHover(at: windowPoint)
+        guard isHovered, !partners.isEmpty, Self.heldButtons() == 0, let window else { return }
+        closingPart = part(at: convert(windowPoint ?? Self.pointer(in: window), from: nil))
     }
 
     private func trackPart(_ event: NSEvent) { trackPart(at: convert(event.locationInWindow, from: nil)) }
@@ -1213,8 +1229,10 @@ final class FavoriteTile: InteractiveView {
         } else {
             dropHalf.frame = NSRect(x: splitSide == 1 ? bounds.midX : inset, y: inset, width: bounds.width / 2 - inset, height: bounds.height - inset * 2)
         }
-        dropHalf.color = Tokens.Color.accent.withAlphaComponent(Tokens.Color.dropAlpha)
-        dropHalf.layer?.borderColor = cgColor(Tokens.Color.accent.withAlphaComponent(Tokens.Color.dropEdgeAlpha))
+        if splitSide != nil {
+            dropHalf.color = Tokens.Color.accent.withAlphaComponent(Tokens.Color.dropAlpha)
+            dropHalf.layer?.borderColor = cgColor(Tokens.Color.accent.withAlphaComponent(Tokens.Color.dropEdgeAlpha))
+        }
         layoutStackLines()
         let area = iconArea
         if stacks, !partners.isEmpty {
@@ -1250,8 +1268,8 @@ final class FavoriteTile: InteractiveView {
         } else {
             // Every favorite at one size: a site's own 32px icon is drawn up to it with the best filtering, only a
             // 16px one stays at a tab's size rather than blur.
-            // An icon you chose is drawn, never blurred: always the larger size.
-            let size = icon.image.map { IconChoice.isPageIcon($0) || FaviconStore.sharpSide(of: $0) >= Self.iconSide } == true ? Self.iconSide : Tokens.Sidebar.favicon
+            // An icon you chose is drawn, never blurred: always the larger size. In the folded column every icon is a tab's size.
+            let size = !stacks && icon.image.map { IconChoice.isPageIcon($0) || FaviconStore.sharpSide(of: $0) >= Self.iconSide } == true ? Self.iconSide : Tokens.Sidebar.favicon
             icon.frame = backingAlignedRect(NSRect(x: area.minX + (area.width - size) / 2, y: (area.height - size) / 2, width: size, height: size), options: .alignAllEdgesNearest)
         }
         closeButton.frame = closeFrame(forPart: closingPart)
@@ -1303,13 +1321,14 @@ final class FavoriteTile: InteractiveView {
         for (i, label) in pageLabels.enumerated() {
             label.isHidden = i >= names.count
             guard i < names.count else { continue }
-            label.stringValue = names[i]
+            // Set again, the same name would be measured and faded from scratch.
+            if label.stringValue != names[i] { label.stringValue = names[i] }
             let line = stacks ? square(ofPart: i) : bounds
             // Up to the page's × while it shows on this line.
             let room = closes && i == closingPart ? TabRowView.buttonEdge + Tokens.Sidebar.rowButton + Tokens.Space.x1 : SidebarRowView.inset
             var frame = NSRect(x: lead, y: line.minY + label.centeredY(in: line.height), width: max(0, bounds.width - lead - room), height: label.lineHeight)
             if titledTrailing {
-                frame.size.width = min(frame.width, ceil(label.attributedStringValue.size().width) + Label.inset * 2)
+                frame.size.width = min(frame.width, label.inkWidth + Label.inset * 2)
                 frame.origin.x = bounds.width - lead - frame.width
             }
             label.frame = frame

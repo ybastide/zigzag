@@ -61,6 +61,17 @@ extension NSView {
 }
 
 extension NSView {
+    /// A white glyph's or word's shadow over a video, on its own layer: around the ink, never around a wash behind it.
+    func castMediaShadow() {
+        wantsLayer = true
+        layer?.shadowColor = .black
+        layer?.shadowRadius = Tokens.Shadow.mediaRadius
+        layer?.shadowOffset = .zero
+        layer?.shadowOpacity = Tokens.Shadow.mediaOpacity
+    }
+}
+
+extension NSView {
     /// The card's top edge catching the light: a one-pixel line just inside its upper rim, short of the corners.
     func setCardRim(_ on: Bool) {
         guard let layer else { return }
@@ -319,17 +330,33 @@ class InteractiveView: NSView, NSViewToolTipOwner {
     /// The pointer now, in `window`'s terms.
     static func pointer(in window: NSWindow) -> NSPoint { debugPointerInWindow?() ?? window.mouseLocationOutsideOfEventStream }
 
+    /// The mouse buttons held now; tests stand in for them.
+    static var heldButtons: () -> Int = { NSEvent.pressedMouseButtons }
+
     /// Every control hovered now, in any window.
     private(set) static var hovered = NSHashTable<InteractiveView>.weakObjects()
+
+    /// The control the mouse went down on last.
+    private static weak var pressTarget: InteractiveView?
+
+    /// Pressed now, itself or a control in it, and not carried off.
+    private var holdsPress: Bool {
+        guard Self.heldButtons() != 0, let target = Self.pressTarget, target.mouseDownEvent != nil, !target.dragging else { return false }
+        return target.isDescendant(of: self)
+    }
 
     /// Hover as the pointer stands now (`at`, window terms; the pointer itself when nil), not as the last tracking
     /// event left it: after a relayout, a slide or a panel (#1028).
     func refreshHover(at windowPoint: NSPoint? = nil) {
         guard let window, window.isVisible else { return }
+        // A row that lost its hover mid-press would hide the × under the pointer, and the click with it (#1010).
+        if holdsPress { return }
         let at = windowPoint ?? Self.pointer(in: window)
         let point = convert(at, from: nil)
-        // With the button held, something is being dragged: rows sliding under it aren't hovered.
-        let inside = bounds.contains(point) && !isHiddenOrHasHiddenAncestor && NSEvent.pressedMouseButtons == 0 && !isInert
+        // With the button held, something may be dragged: rows sliding under it don't light up. One lit already stays,
+        // as the button is down before its press gets here, and a × gone by then would miss it (#1010).
+        // Scrolled out of sight, it isn't what's under the pointer.
+        let inside = bounds.contains(point) && visibleRect.contains(point) && !isHiddenOrHasHiddenAncestor && (isHovered || Self.heldButtons() == 0) && !isInert
             && !HoverHold.holds(self) && !isCoveredByPanel(at: at)
         if inside != isHovered { isHovered = inside }
     }
@@ -368,6 +395,7 @@ class InteractiveView: NSView, NSViewToolTipOwner {
             return
         }
         isPressed = true
+        Self.pressTarget = self
         mouseDownEvent = event
         dragging = false
         heldMenu = nil
@@ -444,8 +472,10 @@ class InteractiveView: NSView, NSViewToolTipOwner {
         if distance > 4, let onDragStart {
             // Picked up, it's no longer being pressed: it doesn't keep the pressed look through the whole drag.
             isPressed = false
-            if onDragStart(start) {
-                dragging = true
+            // Carried from here on: the drag may run its own loop before it answers.
+            dragging = true
+            dragging = onDragStart(start)
+            if dragging {
                 isPressed = false
                 mouseDownEvent = nil
             }
@@ -763,8 +793,9 @@ class InteractiveView: NSView, NSViewToolTipOwner {
     }
 
     override func setFrameSize(_ newSize: NSSize) {
+        let resized = newSize != frame.size
         super.setFrameSize(newSize)
-        if tip != nil { refreshTip() }
+        if resized, tip != nil { refreshTip() }
     }
 
     /// Nothing while a floating panel it isn't part of is under the pointer.
@@ -888,7 +919,9 @@ class InteractiveView: NSView, NSViewToolTipOwner {
     }
 
     override func otherMouseUp(with event: NSEvent) {
-        if event.buttonNumber == 2, bounds.contains(convert(event.locationInWindow, from: nil)) { onMiddleClick?() }
+        // One with none of its own passes it on: a × or the sound button on a row is the row's.
+        guard event.buttonNumber == 2, let onMiddleClick else { return super.otherMouseUp(with: event) }
+        if bounds.contains(convert(event.locationInWindow, from: nil)) { onMiddleClick() }
     }
     var onMiddleClick: (() -> Void)?
 
@@ -1065,28 +1098,37 @@ final class IconButton: InteractiveView {
     /// The page's color under it while `isOnPage`, which its hover and press washes are measured against.
     var ground: NSColor? { didSet { if ground != oldValue { stateDidChange(animated: false) } } }
 
-    /// Over a playing video (the mini player): a white glyph on a soft shadow, a round target, and white washes for
-    /// hover and press (`Color.mediaHover`, `mediaPressed`) that show over any picture. The glyph's shadow goes
-    /// while the wash is under it, so the wash isn't ringed by it.
+    /// Over a playing video (the mini player): a white glyph on a soft shadow (`castMediaShadow`), a round target, and
+    /// white washes for hover and press (`Color.mediaHover`, `mediaPressed`) that show over any picture.
     var isOverMedia = false {
         didSet {
             guard isOverMedia != oldValue else { return }
             if isOverMedia {
                 tint = .white
                 radius = bounds.width / 2
-                layer?.shadowColor = .black
-                layer?.shadowRadius = 4
-                layer?.shadowOffset = .zero
+                imageView.castMediaShadow()
             }
             stateDidChange(animated: false)
         }
+    }
+
+    /// Alone on the picture, with no dim under it, the glyph takes a full shadow.
+    func setAloneOverMedia(_ alone: Bool, animated: Bool) {
+        let opacity = alone ? Tokens.Shadow.mediaAloneOpacity : Tokens.Shadow.mediaOpacity
+        guard let layer = imageView.layer, layer.shadowOpacity != opacity else { return }
+        if animated {
+            let fade = Tokens.Motion.easeAnimation(keyPath: "shadowOpacity", duration: Tokens.Motion.change.duration)
+            fade.fromValue = layer.presentation()?.shadowOpacity ?? layer.shadowOpacity
+            fade.toValue = opacity
+            layer.add(fade, forKey: "shadowOpacity")
+        }
+        Tokens.Motion.withoutAnimation { layer.shadowOpacity = opacity }
     }
 
     override func stateDidChange(animated: Bool) {
         if isOverMedia {
             let fill: NSColor? = !isEnabled ? nil : isPressed ? Tokens.Color.mediaPressed : isHovered ? Tokens.Color.mediaHover : nil
             layer?.set(backgroundColor: fill?.cgColor, animated: animated && !isHovered)
-            Tokens.Motion.withoutAnimation { layer?.shadowOpacity = fill == nil ? 0.6 : 0 }
             imageView.contentTintColor = image == nil ? tint : nil
             imageView.alphaValue = isEnabled ? 1 : Tokens.Opacity.disabled
             return
@@ -1839,7 +1881,8 @@ final class Checkbox: InteractiveView {
         box.layer?.set(backgroundColor: cgColor(fill), animated: false)
         Tokens.Motion.withoutAnimation {
             box.layer?.borderWidth = isOn ? 0 : Tokens.Metric.hairline
-            box.layer?.borderColor = cgColor(Tokens.Color.controlEdge)
+            // An empty box is only its outline: firmer than a button's, which has a word in it.
+            box.layer?.borderColor = cgColor(Tokens.Color.textTertiary)
         }
         check.isHidden = !isOn
         check.contentTintColor = tint.map(Brand.ink(on:)) ?? Brand.Theme.for(self).onAccent
@@ -2024,7 +2067,6 @@ final class DropdownButton: InteractiveView {
         layer?.cornerCurve = .continuous
         chevron.image = Tokens.Symbol.image("chevron.up.chevron.down", size: Tokens.Symbol.inline)
         chevron.imageScaling = .scaleNone
-        icon.imageScaling = .scaleProportionallyUpOrDown
         [icon, label, chevron].forEach { addSubview($0) }
         clicksOnMouseDown = true
         onClick = { [weak self] _ in self?.openMenu() }
@@ -2054,6 +2096,8 @@ final class DropdownButton: InteractiveView {
         // A choice without a picture keeps the picture's space, so its title sits where the others' do.
         reservesIcon = options.contains { $0.image != nil }
         icon.image = current?.image
+        // As in its menu: a symbol at its own size, any other picture filling the slot.
+        icon.imageScaling = current?.image?.isTemplate == true ? .scaleNone : .scaleProportionallyUpOrDown
         icon.contentTintColor = Tokens.Color.icon
         icon.isHidden = icon.image == nil
         setAccessibilityValue(label.stringValue)
@@ -2111,8 +2155,14 @@ final class DropdownButton: InteractiveView {
 
     func openMenu() {
         guard isEnabled, !options.isEmpty, MenuPanel.current?.anchor !== self else { return }
+        // In the screen edge's sidebar, a choice changes the form it's in, which stays open there.
+        func entry(_ item: MenuPanel.Item) -> MenuPanel.Entry {
+            var item = item
+            item.staysInEdgePanel = true
+            return .item(item)
+        }
         var items: [MenuPanel.Entry] = options.enumerated().map { index, option in
-            .item(MenuPanel.Item(title: option.title, image: option.image, isChecked: index == selectedIndex) { [weak self] in
+            entry(MenuPanel.Item(title: option.title, image: option.image, isChecked: index == selectedIndex) { [weak self] in
                 guard let self else { return }
                 self.selectedIndex = index
                 self.onSelect?(index)
@@ -2120,7 +2170,7 @@ final class DropdownButton: InteractiveView {
         }
         if !actions.isEmpty {
             items.append(.separator)
-            items += actions.map { action in .item(MenuPanel.Item(title: action.title, symbol: action.symbol, action: action.run)) }
+            items += actions.map { action in entry(MenuPanel.Item(title: action.title, symbol: action.symbol, action: action.run)) }
         }
         menuOpen = true
         MenuPanel.show(items, from: self, placement: .over(selectedIndex, textInset: Self.textInset), minWidth: bounds.width,
@@ -2251,6 +2301,8 @@ final class MenuPanel: FloatingPanelView {
         var isQuiet = false
         /// The one you're in, of a list of places (the spaces): its icon and title in the accent, with no check.
         var isCurrent = false
+        /// What a middle-click on it does (a bookmark opens in a tab behind); nil for items a middle-click leaves alone.
+        var middleAction: (() -> Void)?
         var action: () -> Void
 
         init(title: String, image: NSImage? = nil, symbol: String? = nil, isChecked: Bool = false, isDestructive: Bool = false,
@@ -2396,6 +2448,7 @@ final class MenuPanel: FloatingPanelView {
                 let row = Row(item, reservesIcon: hasImages, leadsCheck: leadsCheck)
                 let index = rows.count
                 row.onClick = { [weak self] _ in self?.choose(index) }
+                row.onMiddleClick = { [weak self] in self?.choose(index, middle: true) }
                 row.hoverChanged = { [weak self] hovered in
                     guard let self else { return }
                     if hovered {
@@ -2754,13 +2807,14 @@ final class MenuPanel: FloatingPanelView {
         Tokens.Motion.present(self, from: .point(growsFrom), entering: false) { [weak self] in self?.removeFromSuperview() }
     }
 
-    private func choose(_ index: Int) {
-        guard rows.indices.contains(index), rows[index].item.isEnabled else { return }
+    private func choose(_ index: Int, middle: Bool = false) {
+        guard rows.indices.contains(index), rows[index].item.isEnabled, !middle || rows[index].item.middleAction != nil else { return }
         if rows[index].item.submenu != nil {
             openChild(index, fromKey: Tokens.Motion.isFromKey)
             return
         }
-        let action = rows[index].item.action
+        let item = rows[index].item
+        let action = middle ? item.middleAction ?? item.action : item.action
         // From the screen edge's sidebar, the browser window comes forward to do it, unless it is done in the panel.
         let fromEdge = EdgeSidebar.shared.isPanel(window) && !rows[index].item.staysInEdgePanel
         close()
@@ -3383,7 +3437,7 @@ final class SlidingSwitch: NSView {
     }
     private let items: [Item]
     private let track = ColorView(color: Tokens.Color.fieldFill)
-    private let pill = ColorView(color: Tokens.Color.panelBackground)
+    private let pill = ColorView(color: Tokens.Color.switchPill)
     private var labels: [Label] = []
     private var icons: [NSImageView] = []
     private let inset: CGFloat = 3

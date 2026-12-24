@@ -726,19 +726,44 @@ struct MiniPlayerTests {
         #expect(row(400, seekable: false) == .init(skips: false, tracks: true, gap: 72))
     }
 
-    @MainActor @Test func itsButtonsTakeTheSameWashesAsItsSiteName() {
+    @MainActor @Test func itsButtonsTakeTheSameWashesAsItsSiteName() throws {
         let button = IconButton(symbol: "xmark", size: 28, symbolSize: 13)
         button.isOverMedia = true
+        let glyph = try #require(button.inkLayers.first)
         #expect(button.layer?.backgroundColor == nil)
         #expect(button.layer?.cornerRadius == 14)
         button.isHovered = true
         #expect(button.layer?.backgroundColor == Tokens.Color.mediaHover.cgColor)
-        #expect(button.layer?.shadowOpacity == 0)
+        // The glyph keeps its shadow on a wash, and the wash has none around it.
+        #expect(glyph.shadowOpacity == 0.6 && button.layer?.shadowOpacity == 0)
         button.isPressed = true
         #expect(button.layer?.backgroundColor == Tokens.Color.mediaPressed.cgColor)
+        #expect(glyph.shadowOpacity == 0.6 && button.layer?.shadowOpacity == 0)
         button.isPressed = false
         button.isHovered = false
-        #expect(button.layer?.shadowOpacity == 0.6)
+        #expect(glyph.shadowOpacity == 0.6)
+        let site = MiniPlayerSiteButton()
+        site.isHovered = true
+        #expect(site.layer?.backgroundColor == Tokens.Color.mediaHover.cgColor)
+        #expect(site.subviews.allSatisfy { $0.layer?.shadowOpacity == 0.6 })
+    }
+
+    /// Paused with the pointer away, play is alone on the picture with no dim under it: its shadow is full, and back to
+    /// the others' as the controls and their dim come, or as it plays.
+    @MainActor @Test func playAloneOnThePictureTakesAFullShadow() throws {
+        let card = MiniPlayerView(frame: NSRect(x: 0, y: 0, width: 320, height: 180))
+        let glyph = try #require(card.debugPlayButton.inkLayers.first)
+        func video(playing: Bool) -> PageVideo {
+            PageVideo(index: 0, rect: CGRect(x: 0, y: 0, width: 640, height: 360), natural: CGSize(width: 1280, height: 720), isPlaying: playing)
+        }
+        card.update(video(playing: false))
+        #expect(glyph.shadowOpacity == 1)
+        card.setControls(true, animated: true)
+        #expect(glyph.shadowOpacity == 0.6)
+        card.setControls(false, animated: true)
+        #expect(glyph.shadowOpacity == 1)
+        card.update(video(playing: true))
+        #expect(glyph.shadowOpacity == 0.6)
     }
 
     // MARK: Second looks

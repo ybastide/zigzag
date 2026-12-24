@@ -5,6 +5,8 @@
   Test: PasswordMenuTests.aClickOnAPlaceholderOverTheFieldOpensTheMenu
 - A field scrolled away or off the page → no menu, and nothing is filled into it.
   Test: PasswordMenuTests.aFieldOffThePageYouSeeGetsNoMenu
+- A field in Zigzag Mini or an installed app's window → the same menu as in a browser window, over that window's page.
+  Test: PasswordMenuTests.aFieldInAnInstalledAppGetsTheMenu
 - A sign-in field inside a frame → no menu; only the page's own fields get one.
   No test yet.
 - What it offers → logins saved for this exact address, newest used first, then one row for other parts of the site, which lists them once you pick it; Passwords… is always last, alone when nothing is saved.
@@ -13,8 +15,12 @@
   Test: PasswordMenuTests.aNewPasswordFieldOffersAStrongOneAndYourLogins
 - Start scrolling over the page or the menu → it goes at once; the glide of an earlier scroll leaves it.
   Test: SystemPasswordsTests.aScrollHidesTheMenuAsItStarts
+- Click a sign-in field in another window, or the other page of a split, while the menu is up → the menu moves there, and the first page has its arrow keys, Return and Esc back.
+  Test: PasswordMenuTests.theMenuMovingToAnotherWindowGivesTheFirstPageItsKeysBack
 - Switch tabs → the menu goes, and the Mac's list with it.
   No test yet.
+- Another page arrives in its tab → the menu goes; one arriving in another tab, or in another window, leaves it open.
+  Test: PasswordMenuTests.aPageArrivingBehindLeavesTheMenuOpen
 - Zoom the page, resize the window or pane, or the page moves the field → the menu stays under the field, never over it.
   Test: PasswordMenuTests.theMenuFollowsAFieldThatMoves
 - A pinched-in page → the menu opens under the field.
@@ -25,6 +31,8 @@
   Test: PasswordMenuTests.aPasswordFillsUnderItsPlaceholder
 - The page went to another site before the fill → nothing is filled, and a note says the page changed.
   Test: PasswordMenuTests.aPageThatMovedOnSaysSo
+- A fill that didn't happen, a strong password saved or not → a note over the page, in a browser window, Zigzag Mini or an installed app.
+  Test: PasswordMenuTests.whatAFillHasToSayShowsInZigzagMiniAndInstalledApps
 
 ## Passwords… (the Mac's list)
 - Passwords… → the Mac's own AutoFill list, opened on the field the menu was for.
@@ -109,3 +117,13 @@
   Test: PasswordSafetyTests.signInSheetFillsInOnlyThisAddresssLogin
 - An extension that answers sign-ins (1Password) → its name and password sign in, before the sheet or while it's up.
   Test: SiteSignInTests.aLateNameAndPasswordFillsTheSheet
+- Go to another page, or press Stop, with the sheet up → it goes, unanswered, once that page arrives or the load stops. A page beside it waiting for the same sign-in then asks for itself, unless it was stopped or went elsewhere too.
+  Test: SiteSignInTests.stopTakesTheSignInAway
+  Test: SiteSignInTests.aPageStillWaitingAsksOnceTheOneThatAskedHasGone
+  Test: SiteSignInTests.aWaitingPageStoppedTooNeverAsks
+- Stop while an extension is still being asked, then Reload → the new load asks for itself, with its own sheet.
+  Test: SiteSignInTests.reloadAfterStopAsksAgain
+- Stop with a second sign-in waiting behind the first, or behind a message from the page → it never shows; the message stays.
+  Test: SiteSignInTests.stopTakesASignInStillWaitingToo
+- The proxy pages go through asks to sign in, and the page it asks on stops or goes elsewhere → its sheet stays up, and its answer is for every page waiting.
+  Test: SiteSignInTests.aProxysSignInStaysForEveryPageWaiting

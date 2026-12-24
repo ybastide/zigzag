@@ -5,11 +5,12 @@ import AppKit
 /// typing a name to show you mean to delete it.
 ///
 /// Return confirms once the form can be confirmed, unless that's destructive: then, as in ConfirmSheet, it takes a
-/// click, so a Return meant for the field can't throw anything away. Escape cancels. While it's up it has the
-/// keyboard: typing goes to its fields, and shortcuts like ⌘W don't reach the page or window behind it.
+/// click, so a Return meant for the field can't throw anything away. On another button Tab reached, it presses that
+/// one. Escape cancels. While it's up it has the keyboard: typing goes to its fields, and shortcuts like ⌘W don't
+/// reach the page or window behind it.
 final class FormSheet: NSView, NSTextFieldDelegate {
     /// One line of the form: a control with its label before it, or, with no label, something as wide as the form
-    /// (a field, a line of text).
+    /// (a field, a line of text). With an empty label, a control starts on the others' edge with nothing before it.
     struct Row {
         var label: String?
         var view: NSView
@@ -17,8 +18,6 @@ final class FormSheet: NSView, NSTextFieldDelegate {
         /// Hidden rows take no room and Tab skips them. Toggle with `setHidden(_:forRow:)` when a choice makes a row
         /// pointless, rather than graying it.
         var isHidden = false
-        /// A dropdown as wide as the fields, not its own width.
-        var fills = false
 
         /// A quiet line of words, wrapped to the form's width.
         static func note(_ text: String) -> Row {
@@ -31,6 +30,9 @@ final class FormSheet: NSView, NSTextFieldDelegate {
     private let scroll = OverlayScrollView()
     /// Scrolls rows between a fixed heading and buttons when the form is taller than the screen.
     private let content = FlippedView()
+    /// Hairlines where the rows run under the heading or the buttons, only while there's more that way.
+    private let topEdge = ColorView(color: Tokens.Color.separator)
+    private let bottomEdge = ColorView(color: Tokens.Color.separator)
     let header: DialogHeader
     private let body: NSTextField?
     private var rows: [Row]
@@ -70,11 +72,16 @@ final class FormSheet: NSView, NSTextFieldDelegate {
         scroll.borderType = .noBorder
         scroll.documentView = content
         panel.addSubview(scroll)
+        [topEdge, bottomEdge].forEach { $0.isHidden = true; panel.addSubview($0) }
+        scroll.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(self, selector: #selector(rowsScrolled), name: NSView.boundsDidChangeNotification, object: scroll.contentView)
         if let body { panel.addSubview(body) }
         for row in rows {
             let label = row.label.map { Label($0, font: Tokens.Font.body(), color: Tokens.Color.textPrimary) }
             labels.append(label)
             if let label { content.addSubview(label) }
+            // An empty label only keeps the column: VoiceOver has nothing to read there.
+            if row.label == "" { label?.setAccessibilityElement(false) }
             content.addSubview(row.view)
             row.view.isHidden = row.isHidden
             label?.isHidden = row.isHidden
@@ -89,6 +96,7 @@ final class FormSheet: NSView, NSTextFieldDelegate {
         cancel.onClick = { [weak self] _ in self?.finish(false) }
         confirm.hoverChanged = { [weak self] over in self?.onConfirmHover?(over) }
         panel.onLayout = { [weak self] in self?.layoutPanel() }
+        panel.onBarePress = { [weak self] _ in self?.takeSheetKeyboard() }
         setAccessibilityRole(.sheet)
         setAccessibilityLabel(title)
         revalidate()
@@ -203,7 +211,20 @@ final class FormSheet: NSView, NSTextFieldDelegate {
         }
     }
 
-    private func handle(_ event: NSEvent, in window: NSWindow) -> NSEvent? {
+    /// ⌘ with an arrow moves the cursor, with ⇧ too it selects, and ⌘Delete clears to the line's start.
+    private static func isCursorKey(_ event: NSEvent) -> Bool {
+        switch event.modifierFlags.intersection([.command, .shift, .option, .control]) {
+        case .command: [51, 123, 124, 125, 126].contains(event.keyCode)
+        case [.command, .shift]: [123, 124, 125, 126].contains(event.keyCode)
+        default: false
+        }
+    }
+
+    /// Every key while the form is up goes through here.
+    func handle(_ event: NSEvent, in window: NSWindow) -> NSEvent? {
+        guard sheetHasKeyboard, !ConfirmSheet.isUp(over: self) else { return event }
+        // Quit's shortcut as it is now asks about quitting itself.
+        if AppDelegate.isQuitKey(event) { return event }
         // A dropdown's menu, open over the form, has the keys while it's up.
         if MenuPanel.current != nil { return event }
         // So does an icon grid opened from its heading.
@@ -215,7 +236,17 @@ final class FormSheet: NSView, NSTextFieldDelegate {
            event.modifierFlags.intersection([.command, .option, .control]).isEmpty {
             return event
         }
-        switch Self.keyAction(keyCode: event.keyCode, modifiers: event.modifierFlags, characters: event.charactersIgnoringModifiers,
+        // A button Tab reached takes Return itself, as in ConfirmSheet; one that deletes takes Space.
+        if [36, 76].contains(event.keyCode), event.modifierFlags.intersection([.command, .option, .control]).isEmpty,
+           let button = focusedButton(in: window), button !== confirm {
+            return (button as? PillButton)?.isDestructive == true ? nil : event
+        }
+        // Straight to the text: the menu bar's Back and Forward are on ⌘← and ⌘→ too.
+        if !composing, Self.isCursorKey(event), let text = window.firstResponder as? NSTextView, text.isEditable, text.isDescendant(of: self) {
+            text.keyDown(with: event)
+            return nil
+        }
+        switch Self.keyAction(keyCode: event.keyCode, modifiers: event.modifierFlags, characters: Shortcuts.latinKey(of: event),
                               destructive: isDestructive, canConfirm: canConfirm(), composing: composing) {
         case .confirm: finish(true)
         case .cancel: finish(false)
@@ -226,12 +257,19 @@ final class FormSheet: NSView, NSTextFieldDelegate {
         return nil
     }
 
-    /// Tab order: each row's field (then a Choose… button nested beside it), then Cancel and confirm as they're seen.
-    /// A focusable row is one stop.
+    /// The button with the focus ring, if it's one of the form's; not a switch, a menu or a color.
+    private func focusedButton(in window: NSWindow) -> InteractiveView? {
+        guard let view = window.firstResponder as? InteractiveView, view.hasKeyboardFocus, view.accessibilityRole() == .button,
+              view.isDescendant(of: self) else { return nil }
+        return view
+    }
+
+    /// Tab order: each row's field (then a Choose… button nested beside it), then the form's buttons as they're seen.
+    /// A focusable row is one stop, and so is a field with its editor in it.
     static func focusCandidates(rows: [Row]) -> [NSView] {
         rows.filter { !$0.isHidden }.flatMap { row -> [NSView] in
             if let filled = row.view as? FilledField { return [filled.field] }
-            let nested = row.view.selfAndDescendants(of: NSView.self).filter(\.acceptsFirstResponder)
+            let nested = row.view.selfAndDescendants(of: NSView.self).filter { $0.acceptsFirstResponder && ($0 as? NSTextView)?.isFieldEditor != true }
             return nested.isEmpty ? (row.view.acceptsFirstResponder ? [row.view] : []) : nested
         }
     }
@@ -239,8 +277,8 @@ final class FormSheet: NSView, NSTextFieldDelegate {
     /// Tab goes round the form's fields, then whichever of its controls and buttons take the keyboard (with Full
     /// Keyboard Access off, only the fields do), and never leaves it.
     private func moveFocus(backward: Bool, in window: NSWindow) {
-        // Cancel and the main button as they're seen: stacked, the main one on top comes first.
-        let answers: [NSView] = buttons.onScreenOrder.filter { ($0 === cancel || $0 === confirm) && $0.canBecomeKeyView }
+        // The buttons as they're seen: stacked, the main one on top comes first.
+        let answers: [NSView] = buttons.onScreenOrder.filter(\.canBecomeKeyView)
         let fields: [NSView] = Self.focusCandidates(rows: rows).filter(\.canBecomeKeyView)
         let stops = fields + answers
         guard !stops.isEmpty else { return }
@@ -304,7 +342,7 @@ final class FormSheet: NSView, NSTextFieldDelegate {
     }
 
     // Clicks on the backdrop don't reach the window underneath.
-    override func mouseDown(with event: NSEvent) {}
+    override func mouseDown(with event: NSEvent) { takeSheetKeyboard() }
 
     private func updateBackdrop() {
         layer?.backgroundColor = cgColor(Tokens.Color.scrim)
@@ -352,12 +390,6 @@ final class FormSheet: NSView, NSTextFieldDelegate {
         zip(rows, labels).compactMap { row, label in row.view is Toggle ? nil : label?.intrinsicContentSize.width }.max().map { ceil($0) + Tokens.Space.x3 } ?? 0
     }
 
-    /// A control that keeps its own width from the controls' edge; other views fill the row. Switches too, or they'd
-    /// stretch.
-    private func ownWidth(of row: Row) -> CGFloat? {
-        row.fills ? nil : (row.view as? DropdownButton)?.intrinsicContentSize.width ?? (row.view is Toggle ? row.view.intrinsicContentSize.width : nil)
-    }
-
     /// Labels too long to sit beside their controls (a longer language) go over them instead. A dropdown may shrink,
     /// its choice ending in "…" with the whole of it in its tooltip.
     private func labelsAbove(_ inner: CGFloat) -> Bool {
@@ -365,13 +397,16 @@ final class FormSheet: NSView, NSTextFieldDelegate {
         return zip(rows, labels).contains { row, label in
             guard let label, !row.isHidden else { return false }
             if row.view is Toggle { return ceil(label.intrinsicContentSize.width) + Tokens.Space.x3 + row.view.intrinsicContentSize.width > inner }
-            return column + (ownWidth(of: row).map { min($0, Self.minimumDropdown) } ?? Self.minimumFill) > inner
+            let least = (row.view as? DropdownButton).map { min($0.intrinsicContentSize.width, Self.minimumDropdown) } ?? Self.minimumFill
+            return column + least > inner
         }
     }
 
     #if DEBUG
     /// Whether the labels are over their controls, for tests.
     var debugLabelsAbove: Bool { labelsAbove(width - Tokens.Dialog.padding * 2) }
+    /// Whether the lines at the rows' top and bottom show, for tests.
+    var debugEdges: (top: Bool, bottom: Bool) { (!topEdge.isHidden, !bottomEdge.isHidden) }
     #endif
 
     /// The narrowest a field beside its label may get.
@@ -423,8 +458,8 @@ final class FormSheet: NSView, NSTextFieldDelegate {
         let rowsHeight = self.rowsHeight(width: rowsWidth)
         scroll.frame = NSRect(x: pad, y: y, width: inner, height: viewport)
         content.frame = NSRect(x: 0, y: 0, width: rowsWidth, height: max(rowsHeight, viewport))
-        // Labels share a column, and every control starts on its edge; switches sit at the row's end. Whether labels
-        // go above is decided at the full width, so a scroller showing never moves them.
+        // Labels share a column, and every control runs from its edge to the row's end, where switches sit. Whether
+        // labels go above is decided at the full width, so a scroller showing never moves them.
         let labelWidth = labelColumn
         let above = labelsAbove(inner)
         var rowY: CGFloat = 0
@@ -439,7 +474,7 @@ final class FormSheet: NSView, NSTextFieldDelegate {
                 if let toggle {
                     row.view.frame = NSRect(x: 0, y: rowY + round((height - toggle.height) / 2), width: toggle.width, height: toggle.height)
                 } else {
-                    row.view.frame = NSRect(x: 0, y: rowY, width: min(ownWidth(of: row) ?? rowsWidth, rowsWidth), height: height)
+                    row.view.frame = NSRect(x: 0, y: rowY, width: rowsWidth, height: height)
                 }
             } else if let label {
                 let lh = ceil(label.intrinsicContentSize.height)
@@ -450,8 +485,7 @@ final class FormSheet: NSView, NSTextFieldDelegate {
                 if let toggle {
                     row.view.frame = NSRect(x: rowsWidth - toggle.width, y: rowY + round((height - toggle.height) / 2), width: toggle.width, height: toggle.height)
                 } else {
-                    let width = min(ownWidth(of: row) ?? rowsWidth - labelWidth, rowsWidth - labelWidth)
-                    row.view.frame = NSRect(x: labelWidth, y: rowY, width: width, height: height)
+                    row.view.frame = NSRect(x: labelWidth, y: rowY, width: rowsWidth - labelWidth, height: height)
                 }
             } else if row.view is NSTextField {
                 // Set out by the label inset, so a note's first letter lines up with the labels' and the message's.
@@ -461,7 +495,17 @@ final class FormSheet: NSView, NSTextFieldDelegate {
             }
             rowY += height + rowGap
         }
+        let line = Tokens.Metric.hairline
+        topEdge.frame = NSRect(x: 0, y: scroll.frame.minY, width: panel.bounds.width, height: line)
+        bottomEdge.frame = NSRect(x: 0, y: scroll.frame.maxY - line, width: panel.bounds.width, height: line)
+        rowsScrolled()
         buttons.frame = NSRect(x: pad, y: buttonsTop, width: inner, height: buttonsHeight)
+    }
+
+    @objc private func rowsScrolled() {
+        let clip = scroll.contentView.bounds
+        topEdge.isHidden = clip.minY <= 0
+        bottomEdge.isHidden = content.frame.height - clip.maxY <= 1
     }
 }
 

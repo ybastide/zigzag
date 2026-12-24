@@ -200,6 +200,11 @@ struct TutorialTests {
         #expect(!spot.intersects(editor) && page.contains(spot))
         #expect(spot.minY == card.minY && spot.width == card.width)
         #expect(abs(spot.midX - (editor.maxX + page.maxX) / 2) <= 1)
+        // Just missing it isn't clear of it: it moves off as if covered. A margin away, it stays.
+        let near = NSRect(x: 214, y: 60, width: 300, height: 860)
+        let moved = try #require(Tutorial.cardSpot(card, page: page, window: window, covers: [near], margin: 16, minWidth: 280))
+        #expect(moved.minX >= near.maxX + 16 && moved.minY == card.minY && moved.width == card.width && page.contains(moved))
+        #expect(Tutorial.cardSpot(card, page: page, window: window, covers: [near.offsetBy(dx: -15, dy: 0)], margin: 16, minWidth: 280) == card)
         // Clear of it already: it stays.
         #expect(Tutorial.cardSpot(card, page: page, window: window, covers: [NSRect(x: 300, y: 60, width: 200, height: 200)], margin: 16, minWidth: 280) == card)
         // A Mini down at the bottom with no room beside it: above it.
@@ -216,8 +221,8 @@ struct TutorialTests {
 
     // MARK: In a window
 
-    /// A browser window of the owner's size, off screen, with the guide's progress in a scratch suite.
-    private func inWindow(_ body: (BrowserWindowController) throws -> Void) rethrows {
+    /// A browser window, the owner's size unless given, off screen, with the guide's progress in a scratch suite.
+    private func inWindow(size: NSSize = NSSize(width: 1470, height: 940), _ body: (BrowserWindowController) throws -> Void) rethrows {
         let name = "TutorialTests.\(UUID().uuidString)"
         let saved = Tutorial.store
         Tutorial.store = UserDefaults(suiteName: name)!
@@ -236,9 +241,9 @@ struct TutorialTests {
         _ = manager.newTab(url: URL(string: "about:blank"), spaceID: space)
         // On the screen, as a Zigzag Mini over it is: a window off screen has its Mini put back on the screen, away from it.
         let area = (NSScreen.main ?? NSScreen.screens[0]).visibleFrame
-        let controller = BrowserWindowController(tabManager: manager, frame: NSRect(x: area.minX, y: area.minY, width: 1470, height: 940))
+        let controller = BrowserWindowController(tabManager: manager, frame: NSRect(x: area.minX, y: area.minY, width: size.width, height: size.height))
         defer { controller.window?.close() }
-        controller.root.frame = NSRect(x: 0, y: 0, width: 1470, height: 940)
+        controller.root.frame = NSRect(origin: .zero, size: size)
         controller.root.layoutSubtreeIfNeeded()
         try body(controller)
     }
@@ -263,6 +268,41 @@ struct TutorialTests {
         view.window.map { $0.convertToScreen(view.convert(view.bounds, to: nil)) } ?? .zero
     }
 
+    @Test func theFirstStepRingsNewTab() throws {
+        try inWindow { controller in
+            let tour = try start(at: "newTab", in: controller)
+            let list = controller.sidebar.list
+            let row = try #require(list.newTabRow)
+            let ring = try #require(tour.debugRing), shown = row.convert(row.bounds, to: tour)
+            #expect(ring.contains(shown), "ring \(ring) row \(shown)")
+            #expect(ring.height <= shown.height + Tokens.Tour.ringOutset * 2, "ring \(ring) row \(shown)")
+            // Off in Settings, there's no row to ring: the card alone says it.
+            AddressOptionsTests.with([TabListOptions.newTabKey: false]) {
+                list.layoutSubtreeIfNeeded()
+                tour.debugTick()
+                #expect(list.newTabRow == nil && tour.debugRing == nil && tour.debugShownStep == "newTab")
+            }
+        }
+    }
+
+    @Test func theFirstStepScrollsNewTabIntoSight() throws {
+        try inWindow { controller in
+            // Enough pinned tabs that New Tab is below the part of the list you see.
+            let pages = (0..<60).map { (url: URL(string: "http://127.0.0.1:9/pinned/\($0)")!, title: "Pinned \($0)") }
+            _ = Library.shared.appendBookmarks(pages, to: controller.tabManager.currentSpaceID)
+            let list = controller.sidebar.list
+            list.reload(animated: false)
+            controller.root.layoutSubtreeIfNeeded()
+            let row = try #require(list.newTabRow), clip = try #require(list.enclosingScrollView?.contentView)
+            #expect(!clip.bounds.intersects(clip.convert(row.bounds, from: row)), "row \(row.frame) already in sight in \(clip.bounds)")
+            let tour = try start(at: "newTab", in: controller)
+            let shown = clip.convert(row.bounds, from: row)
+            #expect(clip.bounds.insetBy(dx: -1, dy: -1).contains(shown), "row \(shown) list \(clip.bounds)")
+            let ring = try #require(tour.debugRing)
+            #expect(ring.contains(tour.convert(shown, from: clip)), "ring \(ring) row \(tour.convert(shown, from: clip))")
+        }
+    }
+
     @Test func theCardIsBesideTheSpaceEditor() throws {
         try inWindow { controller in
             let tour = try start(at: "space", in: controller)
@@ -272,7 +312,7 @@ struct TutorialTests {
             pump(0.3)
             tour.debugTick()
             let card = tour.debugCardOnScreen, panel = onScreen(editor)
-            #expect(!card.intersects(panel), "card \(card) editor \(panel)")
+            #expect(!card.intersects(panel.insetBy(dx: -Tokens.Space.x4, dy: -Tokens.Space.x4)), "card \(card) editor \(panel)")
             #expect(try #require(controller.window).frame.contains(card))
             #expect(card.minY == home.minY)
             if let ring = tour.debugRing { #expect(!ring.intersects(editor.frame)) }
@@ -439,6 +479,39 @@ struct TutorialTests {
             press(tour.debugEnd)
             press(tour.debugEndTour)
             #expect(Tutorial.isHidden && tour.debugIsEnding)
+        }
+    }
+
+    @Test func aStackedCardIsAsWideAsItsWords() throws {
+        // No room for one row, more than enough for the words on a line of their own.
+        try inWindow(size: NSSize(width: 800, height: 700)) { controller in
+            let tour = try start(at: "newTab", in: controller)
+            let room = controller.root.cardFrame.width - Tokens.Space.x8 * 2
+            var widths: Set<CGFloat> = [], widest: CGFloat = 0
+            for task in Tutorial.tasks {
+                tour.debugShowCard(keys: task.keys, title: task.title, note: task.note, count: "Step 1 of 7")
+                #expect(tour.debugRowTop > 0, "\(task.id) on one row")
+                for words in tour.debugWords {
+                    #expect(words.fitsOneLine(words.frame.width), "\(task.id) “\(words.stringValue)” wraps")
+                    widest = max(widest, words.inkWidth)
+                }
+                widths.insert(tour.debugCardFrame.width)
+            }
+            let wanted = widest + Tokens.Tour.stackLead * 2
+            #expect(widths == [wanted] && wanted < room, "cards \(widths), words \(widest), room \(room)")
+            // The question × asks is as wide.
+            press(tour.debugEnd)
+            tour.debugTick()
+            #expect(tour.debugAsksToEnd && widths == [tour.debugCardFrame.width], "question \(tour.debugCardFrame), steps \(widths)")
+            press(tour.debugKeepGoing)
+            // Words longer than any step's widen it instead of wrapping, and the question over them is as wide.
+            tour.debugShowCard(keys: [], title: "Drag “A page with a longer name” onto the page", note: "It opens beside this one", count: "Step 5 of 7")
+            let grown = tour.debugCardFrame.width
+            #expect(grown > wanted && grown < room, "card \(grown), steps \(wanted), room \(room)")
+            #expect(tour.debugWords.allSatisfy { $0.fitsOneLine($0.frame.width) })
+            press(tour.debugEnd)
+            tour.debugTick()
+            #expect(tour.debugAsksToEnd && tour.debugCardFrame.width == grown, "question \(tour.debugCardFrame), card \(grown)")
         }
     }
 

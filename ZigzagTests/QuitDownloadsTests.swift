@@ -1,10 +1,10 @@
-import Foundation
+import AppKit
 import Testing
 import os
 @testable import Zigzag
 
 /// Quitting while files download (#846, #869): the sheet counts only the downloads quitting keeps, says which ones it
-/// loses, and the saved list is on disk before Zigzag ends.
+/// loses, and the saved list is on disk before Zigzag ends. The sheet itself asks where you see it (#1057).
 @MainActor
 @Suite(.serialized)
 struct QuitDownloadsTests {
@@ -123,6 +123,8 @@ struct QuitDownloadsTests {
 
     /// A write that fails is tried once more, so a disk that was busy for a moment doesn't lose the list.
     @Test func aFailedWriteIsTriedOnceMore() {
+        // Another test's write still on its way would count too.
+        DownloadManager.shared.finishWriting()
         let attempts = OSAllocatedUnfairLock(initialState: 0)
         DownloadManager.debugWriteList = { _ in
             attempts.withLock {
@@ -144,5 +146,199 @@ struct QuitDownloadsTests {
                 == "A download is still in progress. It can’t be paused, so it will be canceled when you quit.")
         #expect(AppDelegate.downloadsNote(pausing: 1, losing: 2)
                 == "A download is still in progress. It pauses, and you can resume it from Downloads when you open Lacet again. 2 more downloads can’t be paused, so they will be canceled when you quit.")
+    }
+
+    // MARK: The quit sheet (#1057)
+
+    /// A window in the Dock or in sight as a test says.
+    private final class QuitWindow: NSWindow {
+        var inDock = false
+        var inSight: Bool?
+        var cameOverOtherApps = false
+        override var isMiniaturized: Bool { inDock }
+        override var isVisible: Bool { inSight ?? super.isVisible }
+        override func deminiaturize(_ sender: Any?) { inDock = false }
+        override func orderFrontRegardless() {
+            cameOverOtherApps = true
+            super.orderFrontRegardless()
+        }
+    }
+
+    private func quitWindow(_ size: NSSize = NSSize(width: 900, height: 600)) -> QuitWindow {
+        let window = QuitWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        return window
+    }
+
+    /// A window in sight asks before one in the Dock, and one too small for the sheet only when there's no other.
+    /// Hidden with Zigzag counts as in sight; with no window to ask in there's nothing to ask.
+    @Test func theQuitSheetFindsAWindowYouCanSee() {
+        let front = quitWindow(), small = quitWindow(NSSize(width: 160, height: 90)), docked = quitWindow(), unseen = quitWindow()
+        defer {
+            for window in [front, small, docked, unseen] {
+                window.inSight = nil
+                window.close()
+            }
+        }
+        for window in [front, small] { window.inSight = true }
+        for window in [docked, unseen] { window.inSight = false }
+        docked.inDock = true
+        #expect(AppDelegate.windowToAsk([docked, unseen, small, front], hidden: false) === front)
+        #expect(AppDelegate.windowToAsk([small, unseen, docked], hidden: false) === docked)
+        #expect(AppDelegate.windowToAsk([unseen, small], hidden: false) === small)
+        #expect(AppDelegate.windowToAsk([docked, unseen], hidden: true) === unseen)
+        #expect(AppDelegate.windowToAsk([unseen], hidden: false) == nil)
+    }
+
+    /// The window that asks comes out of the Dock, and over the app in front when Zigzag isn't. Closing it while it asks
+    /// calls the quit off, once.
+    @Test func theWindowThatAsksComesOutOfTheDock() throws {
+        let window = quitWindow()
+        window.inDock = true
+        AppDelegate.bringForwardToAsk(window)
+        #expect(!window.inDock)
+        #expect(window.isVisible)
+        #expect(window.cameOverOtherApps == !NSApp.isActive)
+        let host = try #require(window.contentView)
+        var quits: [Bool] = []
+        AppDelegate.waitForQuitAnswer(in: host, of: window, pausing: 1, losing: 0) { quits.append($0) }
+        #expect(AppDelegate.isAskingToQuit)
+        window.close()
+        #expect(quits == [false])
+        #expect(!AppDelegate.isAskingToQuit)
+    }
+
+    /// ⌘Q over another question cancels that one, wherever it is in the window, and asks about quitting: only the quit
+    /// sheet itself makes the next quit a yes, and not while it fades out after Cancel.
+    @Test func quittingOverAnotherQuestionCancelsItAndAsks() throws {
+        let window = quitWindow()
+        defer { window.close() }
+        let host = try #require(window.contentView)
+        let overlay = NSView(frame: host.bounds)
+        host.addSubview(overlay)
+        var answers: [Bool] = []
+        for view in [host, overlay] {
+            ConfirmSheet.show(in: view, title: "Clear history?", message: "Pages are forgotten.", confirmTitle: "Clear", destructive: true) { answers.append($0) }
+        }
+        #expect(!AppDelegate.isAskingToQuit)
+
+        var quits: [Bool] = []
+        AppDelegate.waitForQuitAnswer(in: host, of: window, pausing: 0, losing: 1) { quits.append($0) }
+        #expect(answers == [false, false])
+        #expect(quits.isEmpty)
+        #expect(AppDelegate.isAskingToQuit)
+        let sheet = try #require(host.subviews.last as? ConfirmSheet)
+        #expect(sheet.debugCompact?.title.stringValue == "Quit Lacet?")
+
+        sheet.debugCancel()
+        #expect(quits == [false])
+        #expect(!AppDelegate.isAskingToQuit)
+    }
+
+    /// The Quit key again, while it asks, means yes.
+    @Test func theQuitKeyAgainQuits() throws {
+        let window = quitWindow()
+        defer { window.close() }
+        let host = try #require(window.contentView)
+        let monitors = EventMonitors.counts["AppDelegate", default: 0]
+        var quits: [Bool] = []
+        AppDelegate.waitForQuitAnswer(in: host, of: window, pausing: 0, losing: 0) { quits.append($0) }
+        let key = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: window.windowNumber,
+                                                context: nil, characters: "q", charactersIgnoringModifiers: "q", isARepeat: false, keyCode: 12))
+        try #require(EventMonitors.counts["AppDelegate", default: 0] == monitors + 1)
+        // Handed over directly: sent to the app, a ⌘Q nothing takes ends the test host.
+        #expect(AppDelegate.quitKeyAgain(key, in: host) == nil)
+        #expect(quits == [true])
+        #expect(!AppDelegate.isAskingToQuit)
+        #expect(!host.subviews.contains { $0 is ConfirmSheet })
+        #expect(EventMonitors.counts["AppDelegate", default: 0] == monitors)
+    }
+
+    /// Quit given other keys in Settings › Shortcuts: those keys get past a form and a question, and pressed again
+    /// while it asks they mean yes.
+    @Test func aChangedQuitKeyAgainQuits() throws {
+        let item = try #require(Shortcuts.item(for: #selector(AppDelegate.quitFromMenu(_:)))), shipped = Shortcuts.combo(of: item)
+        item.keyEquivalentModifierMask = [.command, .option]
+        defer { item.keyEquivalentModifierMask = shipped.flags }
+        let window = quitWindow()
+        defer { window.close() }
+        let host = try #require(window.contentView)
+        let key = try NSEvent.key(12, [.command, .option], typed: "q", in: window)
+        try #require(AppDelegate.isQuitKey(key))
+        let form = FormSheet.show(in: host, title: "Edit", rows: [], confirmTitle: "Save") { _ in }
+        #expect(form.handle(key, in: window) === key)
+        form.close()
+
+        var quits: [Bool] = []
+        AppDelegate.waitForQuitAnswer(in: host, of: window, pausing: 0, losing: 0) { quits.append($0) }
+        let sheet = try #require(host.subviews.last as? ConfirmSheet)
+        #expect(sheet.handle(key, in: window) === key)
+        #expect(AppDelegate.quitKeyAgain(key, in: host) == nil)
+        #expect(quits == [true])
+        #expect(!AppDelegate.isAskingToQuit)
+    }
+
+    private func esc(in window: NSWindow) throws -> NSEvent { try NSEvent.key(53, typed: "\u{1b}", in: window) }
+
+    /// The quit sheet over a form or the sheet that adds an extension has every key: neither is answered behind it.
+    /// Once it's answered, the keys are theirs again.
+    @Test func theQuitSheetHasTheKeysOverOtherSheets() throws {
+        let window = quitWindow()
+        defer { window.close() }
+        let host = try #require(window.contentView)
+        let overlay = NSView(frame: host.bounds)
+        host.addSubview(overlay)
+        var saved: [Bool] = [], added: [Bool] = [], quits: [Bool] = []
+        let form = FormSheet.show(in: overlay, title: "Edit Bookmark", rows: [.init(label: "Name", view: FilledField(placeholder: "Name"))], confirmTitle: "Save") { saved.append($0) }
+        let content = ExtensionSheet.Content(icon: nil, title: "Dark Reader", subtitle: "4.9.96", heading: "It will be able to",
+                                             report: ExtensionReport(requesting: ["tabs"], patterns: ["<all_urls>"], id: "eimadpbcbfnmbkopoojfekhnkhdbieeh"),
+                                             confirm: "Add", cancel: "Cancel")
+        let adding = ExtensionSheet.present(content, over: overlay, onConfirm: { added.append(true) }, onCancel: { added.append(false) })
+        let enter = try NSEvent.key(36, typed: "\r", in: window), esc = try esc(in: window), tab = try NSEvent.key(48, typed: "\t", in: window)
+
+        AppDelegate.waitForQuitAnswer(in: host, of: window, pausing: 0, losing: 0) { quits.append($0) }
+        let question = try #require(host.subviews.last as? ConfirmSheet)
+        for event in [enter, esc, tab] {
+            #expect(form.handle(event, in: window) === event)
+            #expect(adding.handle(event, in: window) === event)
+        }
+        #expect(question.handle(esc, in: window) == nil)
+        #expect(quits == [false])
+        #expect(saved.isEmpty && added.isEmpty)
+
+        #expect(adding.handle(esc, in: window) == nil)
+        #expect(form.handle(esc, in: window) == nil)
+        #expect(saved == [false] && added == [false])
+    }
+
+    /// Over Downloads, Site Controls or the list of Zigzag Minis, Esc answers the quit sheet and the panel stays; after
+    /// that Esc closes the panel, as before.
+    @Test func theQuitSheetTakesEscBeforeThePanelUnderIt() throws {
+        let manager = TabManager(spaceID: Library.shared.spaces[0].id)
+        defer { manager.invalidate() }
+        let controller = BrowserWindowController(tabManager: manager, frame: NSRect(x: 0, y: 0, width: 900, height: 600))
+        defer { controller.window?.close() }
+        let window = try #require(controller.window), overlay = controller.root.overlay, esc = try esc(in: window)
+        DownloadsPanel.show(from: controller.sidebar.downloadsAnchor, in: controller)
+        let downloads = try #require(overlay.subviews.compactMap { $0 as? DownloadsPanelView }.last)
+        let site = try #require(SitePanel.forTesting(tab: Tab(url: URL(string: "https://example.com/"), title: "Example", spaceID: manager.currentSpaceID)))
+        let minis = MiniListPanelView(controller: controller)
+        for panel in [site, minis] { overlay.addSubview(panel) }
+
+        var quits: [Bool] = []
+        let host = try #require(window.contentView)
+        AppDelegate.waitForQuitAnswer(in: host, of: window, pausing: 0, losing: 0) { quits.append($0) }
+        let question = try #require(host.subviews.last as? ConfirmSheet)
+        #expect(!downloads.key(esc))
+        #expect(site.handle(esc) === esc)
+        #expect(!minis.key(esc))
+        #expect(question.handle(esc, in: window) == nil)
+        #expect(quits == [false])
+        #expect(DownloadsPanel.isOpen(in: window) && !downloads.dismissing)
+
+        #expect(downloads.key(esc))
+        #expect(site.handle(esc) == nil)
+        #expect(minis.key(esc))
+        #expect(downloads.dismissing || downloads.superview == nil)
     }
 }

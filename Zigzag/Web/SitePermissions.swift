@@ -60,6 +60,13 @@ struct PagePermissionAnswers {
 
     mutating func forget() { answers = [:] }
 
+    /// Forgets the answers for `kind` on `site`'s page, its own and those of frames from elsewhere on it.
+    mutating func forget(_ kind: String, on site: String) {
+        answers = answers.filter { key, _ in
+            key != "\(site)|\(kind)" && !(key.hasPrefix(site + "|embed:") && key.hasSuffix("|" + kind))
+        }
+    }
+
     var isEmpty: Bool { answers.isEmpty }
 }
 
@@ -407,6 +414,12 @@ enum SitePermissions {
         for k in now.keys where k.hasPrefix(origin + "|") { now[k] = nil }
         setStored(now, in: profile)
         asked[profile] = asked[profile]?.filter { !$0.hasPrefix(origin + "|") }
+        tellPages(of: origin)
+    }
+
+    /// Nothing is kept for the site now: every open page of it loses what that kept away.
+    private static func tellPages(of origin: String) {
+        for permission in SitePermission.allCases { choiceChanged.send((permission, origin)) }
     }
 
     /// Sites (origins) with a remembered choice of any kind.
@@ -415,12 +428,14 @@ enum SitePermissions {
     }
 
     static func forgetAll(profile: UUID) {
+        let origins = sites(profile: profile)
         defaults.removeObject(forKey: key(in: profile))
         defaults.removeObject(forKey: actionsKey(in: profile))
         cached[profile] = nil
         held?[profile] = nil
         asked[profile] = nil
         changed.send()
+        origins.forEach(tellPages)
     }
 
     /// A site's answer about your location, if it ever asked.
@@ -658,8 +673,6 @@ enum SitePermissions {
         forgetEverything(origin: origin, profile: profile)
         WebNotifications.shared.removeAll(origin: origin, profile: profile)
         ExternalLinks.forgetAnswers(origin: origin)
-        // Nothing is kept for the site now: every open page of it loses what that kept away.
-        for permission in SitePermission.allCases { choiceChanged.send((permission, origin)) }
     }
 
     #if DEBUG
@@ -1028,9 +1041,9 @@ final class QuestionCancellation {
 /// window. It belongs to the tab that asked: it steps aside while another tab is in front and comes back with that
 /// tab.
 final class PermissionPrompt: FloatingPanelView {
-    /// The app's own icon when it's an app that would open, else the request's symbol on a soft circle.
+    /// The app's own icon when it's an app that would open, else the request's symbol.
     private let picture = NSImageView()
-    private let badge = ColorView(color: .clear)
+    private var hasAppIcon = false
     private let request = Label("", font: Tokens.Font.body(.medium), color: Tokens.Color.textPrimary)
     private let asker = Label("", font: Tokens.Font.small(), color: Tokens.Color.textSecondary)
     /// Keeps the answer for the site; hidden where nothing can be kept.
@@ -1130,20 +1143,24 @@ final class PermissionPrompt: FloatingPanelView {
     }
 
     /// `host` names the site in the question; `origin` is the site it's for (`SiteOrigin`); `answerKey` is the
-    /// frame-and-page key from `SitePermissions.answerKey`. `answered` is checked when it's this question's turn.
+    /// frame-and-page key from `SitePermissions.answerKey`, or a caller's own: only asks with the same one share a
+    /// card. `answered` is checked when it's this question's turn. `onAnswer` hears the card's answer before the next
+    /// one's turn, so what it keeps can answer that one too.
     /// `tab` defaults to the front tab. `menu`: answers of one kind as a dropdown that answers (and acts as the
     /// filled answer). `chooser`: a dropdown that only picks, returned as `choice`, with no duration. The Remember
     /// checkbox (`rememberTitle`, else "Remember for this site") shows only when `canRemember`, checked to start when
-    /// `remembersByDefault`. `detail` replaces the
-    /// site line with a sentence, of `detailLines` at most. A `.cancel` action takes the close button's place. Nil means Not Now.
+    /// `remembersByDefault`. `detail` replaces the site line with a sentence. `showsEveryLine`: the question isn't cut
+    /// to two lines, and `detail` is a list, each line shown, a long one cut in its middle, or wrapped with `wrapsDetail`.
+    /// A `.cancel` action takes the close button's place. Nil means Not Now.
     static func ask(host: String, origin: String? = nil, answerKey: String? = nil, what: String, symbol: String, icon: NSImage? = nil,
                     in controller: PromptHost, tab: Tab? = nil, title: String? = nil,
                     actions: [PermissionAction] = [.deny, .allow], menu: [PermissionAction] = [],
                     chooser: [PermissionAction] = [],
                     durations: [String]? = nil,
-                    canRemember: Bool = true, remembersByDefault: Bool = false, rememberTitle: String? = nil, detail: String? = nil, detailLines: Int = 2,
-                    cancellation: QuestionCancellation? = nil, hasDefault: Bool = true, allowDelay: TimeInterval = 0.5,
-                    answered: @escaping () -> PermissionAnswer? = { nil }) async -> PermissionAnswer? {
+                    canRemember: Bool = true, remembersByDefault: Bool = false, rememberTitle: String? = nil, detail: String? = nil,
+                    showsEveryLine: Bool = false, wrapsDetail: Bool = false, cancellation: QuestionCancellation? = nil, hasDefault: Bool = true, allowDelay: TimeInterval = 0.5,
+                    answered: @escaping () -> PermissionAnswer? = { nil },
+                    onAnswer: @escaping (PermissionAnswer) -> Void = { _ in }) async -> PermissionAnswer? {
         let remembers = canRemember && !controller.promptIsPrivate
         if let known = answered() {
             return PermissionAnswer(action: known.action, remember: known.remember && remembers, scopeIndex: known.scopeIndex, choice: known.choice)
@@ -1170,10 +1187,10 @@ final class PermissionPrompt: FloatingPanelView {
             setWaiting(questionsWaiting(in: controller) + 1, in: controller)
             let answer = await show(host: host, request: request,
                                   symbol: symbol, icon: icon, actions: actions, menu: menu, chooser: chooser,
-                                  canRemember: remembers, remembersByDefault: remembersByDefault, rememberTitle: rememberTitle, detail: detail, detailLines: detailLines,
-                                  durations: durations,
+                                  canRemember: remembers, remembersByDefault: remembersByDefault, rememberTitle: rememberTitle, detail: detail,
+                                  showsEveryLine: showsEveryLine, wrapsDetail: wrapsDetail, durations: durations,
                                   origin: origin, in: controller, tab: tab, cancellation: cancellation,
-                                  hasDefault: hasDefault, allowDelay: allowDelay, answered: answered)
+                                  hasDefault: hasDefault, allowDelay: allowDelay, answered: answered, onAnswer: onAnswer)
             PendingQuestions.answer(questionID)
             setWaiting(max(0, questionsWaiting(in: controller) - 1), in: controller)
             return answer
@@ -1197,11 +1214,12 @@ final class PermissionPrompt: FloatingPanelView {
 
     private static func show(host: String, request: String, symbol: String, icon: NSImage?, actions: [PermissionAction],
                              menu: [PermissionAction], chooser: [PermissionAction], canRemember: Bool, remembersByDefault: Bool = false,
-                             rememberTitle: String?, detail: String?, detailLines: Int,
+                             rememberTitle: String?, detail: String?, showsEveryLine: Bool, wrapsDetail: Bool,
                              durations: [String]? = nil,
                              origin: String?, in controller: PromptHost, tab: Tab?,
                              cancellation: QuestionCancellation? = nil, hasDefault: Bool = true, allowDelay: TimeInterval = 0.5,
-                             answered: @escaping () -> PermissionAnswer? = { nil }) async -> PermissionAnswer? {
+                             answered: @escaping () -> PermissionAnswer? = { nil },
+                             onAnswer: @escaping (PermissionAnswer) -> Void) async -> PermissionAnswer? {
         // The held pop-up is gone.
         guard cancellation?.isCancelled != true else { return nil }
         // Never under What's New, where it couldn't be seen: it waits until the notes close.
@@ -1223,16 +1241,17 @@ final class PermissionPrompt: FloatingPanelView {
             prompt.request.stringValue = String(localized: "\(request)?", comment: "A site's permission question: the request, then a question mark, like “Use your camera?”.")
             prompt.asker.stringValue = detail ?? host.withoutWWW
             if detail != nil {
-                // A sentence wraps; a bare host keeps its end.
-                prompt.asker.lineBreakMode = .byWordWrapping
+                // A sentence wraps; a bare host and a list's lines keep their ends.
+                prompt.asker.lineBreakMode = showsEveryLine && !wrapsDetail ? .byTruncatingMiddle : .byWordWrapping
                 prompt.asker.usesSingleLineMode = false
-                prompt.asker.maximumNumberOfLines = detailLines
+                prompt.asker.maximumNumberOfLines = showsEveryLine ? 0 : 2
             }
+            if showsEveryLine { prompt.request.maximumNumberOfLines = 0 }
             prompt.askingHost = host
             prompt.askingOrigin = origin
             if let icon {
                 prompt.picture.image = icon
-                prompt.badge.isHidden = true
+                prompt.hasAppIcon = true
             } else {
                 // A thin line drawing of what's asked for, in the text's own ink, with nothing behind it: the same
                 // glyphs as the rest of the app, not a filled badge.
@@ -1240,7 +1259,6 @@ final class PermissionPrompt: FloatingPanelView {
                 prompt.picture.image = Tokens.Symbol.image(line, size: Tokens.TypeSize.heading)
                 prompt.picture.imageScaling = .scaleNone
                 prompt.picture.contentTintColor = Tokens.Color.textPrimary
-                prompt.badge.color = .clear
             }
             prompt.remembers = canRemember && durations == nil
             prompt.remember.isHidden = !prompt.remembers
@@ -1294,6 +1312,7 @@ final class PermissionPrompt: FloatingPanelView {
             }
             prompt.setAccessibilityLabel(String(localized: "\(host): \(request)?", comment: "VoiceOver label of a site's permission question: the site, then its request, like “zoom.us: Use your camera?”."))
             prompt.answer = { response in
+                if let response { onAnswer(response) }
                 continuation.resume(returning: response)
             }
             prompt.askingTab = asking
@@ -1390,7 +1409,8 @@ final class PermissionPrompt: FloatingPanelView {
     }
 
     /// Always on the page that asked, at the top in the middle (over the pane that asked, in a split): the same
-    /// place whether the sidebar is out or not, so it never moves away from the page it belongs to.
+    /// place whether the sidebar is out or not, so it never moves away from the page it belongs to. With less room under
+    /// it than it needs (a lower pane, a low window), it moves up until its answers are in the window.
     private func place(in controller: PromptHost) {
         matchPage()
         surfaceTint = nil
@@ -1400,8 +1420,9 @@ final class PermissionPrompt: FloatingPanelView {
         let area = askingTab.flatMap { controller.pageFrame(showing: $0) } ?? controller.focusedPaneFrame
         let measured = answersWidth + Self.pad * 2
         let width = CardOverThePage.width(measured: measured, in: area)
-        frame = NSRect(x: round(area.midX - width / 2), y: area.minY + controller.promptTopRoom(for: askingTab) + Tokens.Space.x3,
-                       width: width, height: height(for: width))
+        let height = height(for: width), room = controller.promptOverlay.bounds.insetBy(dx: 0, dy: Tokens.Space.x3)
+        let top = area.minY + controller.promptTopRoom(for: askingTab) + Tokens.Space.x3
+        frame = NSRect(x: round(area.midX - width / 2), y: min(top, max(room.minY, room.maxY - height)), width: width, height: height)
     }
 
     /// Matches the page's light or dark look, like `PageBar.inkAppearance` (#300): the page's color, else its web
@@ -1430,8 +1451,6 @@ final class PermissionPrompt: FloatingPanelView {
 
     override init(frame: NSRect) {
         super.init(frame: frame)
-        badge.wantsLayer = true
-        badge.layer?.cornerRadius = Self.iconSide / 2
         // A long host loses its middle, not its end: the part that says whose site it is stays.
         asker.lineBreakMode = .byTruncatingMiddle
         request.lineBreakMode = .byWordWrapping
@@ -1442,7 +1461,7 @@ final class PermissionPrompt: FloatingPanelView {
         duration.menuTakesOwnLook = true
         answerMenu.menuTakesOwnLook = true
         answerSplit.menuTakesOwnLook = true
-        [badge, picture, request, asker, closeButton, remember, duration].forEach { addSubview($0) }
+        [picture, request, asker, closeButton, remember, duration].forEach { addSubview($0) }
         onLayout = { [weak self] in self?.layoutContent() }
     }
 
@@ -1634,14 +1653,15 @@ final class PermissionPrompt: FloatingPanelView {
     /// What's above to the answers.
     private static let answersGap = Tokens.Space.x4
 
-    private var textX: CGFloat { Self.pad + Self.iconSide + Tokens.Space.x3 }
+    private var textX: CGFloat { Self.pad + (hasAppIcon ? Self.iconSide : CardOverThePage.symbolSide) + Tokens.Space.x3 }
     /// Room kept at the right of the text for the close button; none when Cancel stands in for it.
     private var closeRoom: CGFloat { closeButton.isHidden ? 0 : Tokens.Metric.iconButton }
     private func textWidth(for width: CGFloat) -> CGFloat { width - textX - Self.pad - closeRoom }
 
     private func wrappedHeight(_ label: Label, width: CGFloat) -> CGFloat {
         guard label.maximumNumberOfLines != 1 else { return label.lineHeight }
-        return ceil(label.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: width + Label.inset * 2, height: 200)).height ?? label.lineHeight)
+        let limit: CGFloat = label.maximumNumberOfLines == 0 ? 10_000 : 200
+        return ceil(label.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: width + Label.inset * 2, height: limit)).height ?? label.lineHeight)
     }
 
     private func textHeight(for width: CGFloat) -> CGFloat {
@@ -1725,6 +1745,13 @@ final class PermissionPrompt: FloatingPanelView {
         if let split = view as? SplitPillButton { split.pillFrame = rect } else { view.frame = rect }
     }
 
+    /// Centered beside the text; over a list, on the question's first line by its caps, as on the sign-in card.
+    private func symbolMiddle(top: CGFloat, header: CGFloat) -> CGFloat {
+        guard asker.maximumNumberOfLines == 0 else { return Self.pad + header / 2 }
+        let caps = request.capsSpan
+        return (top + (caps.top + caps.bottom) / 2).rounded()
+    }
+
     private func layoutContent() {
         let pad = Self.pad, w = bounds.width
         let textWidth = textWidth(for: w)
@@ -1732,9 +1759,9 @@ final class PermissionPrompt: FloatingPanelView {
         let cs = closeButton.frame.size
         closeButton.frame.origin = NSPoint(x: w - Tokens.Space.x2 - cs.width, y: Tokens.Space.x2)
         let header = max(Self.iconSide, th)
-        badge.frame = NSRect(x: pad, y: pad + (header - Self.iconSide) / 2, width: Self.iconSide, height: Self.iconSide)
-        picture.frame = badge.frame
         let top = pad + (header - th) / 2
+        picture.frame = hasAppIcon ? NSRect(x: pad, y: pad + (header - Self.iconSide) / 2, width: Self.iconSide, height: Self.iconSide)
+            : CardOverThePage.symbolFrame(midY: symbolMiddle(top: top, header: header))
         request.frame = NSRect(x: textX - Label.inset, y: top, width: textWidth + Label.inset * 2, height: wrappedHeight(request, width: textWidth))
         asker.frame = NSRect(x: textX - Label.inset, y: request.frame.maxY + 2, width: textWidth + Label.inset * 2, height: wrappedHeight(asker, width: textWidth))
         var y = pad + header

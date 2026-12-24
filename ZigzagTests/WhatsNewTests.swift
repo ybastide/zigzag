@@ -111,6 +111,16 @@ struct WhatsNewTests {
         #expect(local.attribute(.link, at: 0, effectiveRange: nil) == nil)
     }
 
+    /// Straight quotes in the notes are drawn curly, as the app's own words are: after a link, a digit or a letter,
+    /// and around words, but never in code.
+    @Test func quotesAreCurly() {
+        func drawn(_ text: String) -> String { WhatsNew.attributed(WhatsNew.item(text), accent: .systemBlue).string }
+        #expect(drawn("A page's menu, macOS 26's bar and [zemu](https://github.com/ze-mu-zhou)'s fix") == "A page’s menu, macOS 26’s bar and zemu’s fix")
+        #expect(drawn("'Space Name' and **'Work'** ('Home')") == "‘Space Name’ and ‘Work’ (‘Home’)")
+        #expect(drawn("`it's` isn't") == "it's isn’t")
+        #expect(drawn("the Mini’s toolbar") == "the Mini’s toolbar")
+    }
+
     /// The notes after an update: owed from the first launch of a new version until they've been on screen, and
     /// never on a fresh install.
     @Test func offerIsOwedUntilShown() throws {
@@ -248,6 +258,23 @@ struct WhatsNewTests {
         #expect(try headings(nil) == all)
     }
 
+    /// Without Latin letters on the keyboard (Russian, Greek, Hebrew), ⌘C, ⌘Q and ⌘W still do what they do.
+    @Test func theSheetsKeysWorkOnALayoutWithoutLatinLetters() throws {
+        let (controller, done) = BookmarkStoreTests.window()
+        defer { WhatsNewSheet.makeRoom(in: controller.window); done() }
+        WhatsNewSheet.present(in: controller, sinceBeta: nil)
+        let window = try #require(controller.window)
+        let sheet = try #require(window.contentView?.subviews.compactMap { $0 as? WhatsNewSheet }.first)
+        window.makeFirstResponder(try #require(sheet.selfAndDescendants(of: NSTextView.self).first))
+        for (code, typed) in [(8, "с"), (12, "й"), (12, ";"), (12, "/")] as [(UInt16, String)] {
+            let event = try NSEvent.key(code, .command, typed: typed, in: window)
+            #expect(sheet.handle(event) === event, "⌘\(typed)")
+        }
+        let monitors = EventMonitors.counts["WhatsNew", default: 0], close = try NSEvent.key(13, .command, typed: "ц", in: window)
+        #expect(sheet.handle(close) == nil)
+        #expect(EventMonitors.counts["WhatsNew", default: 0] == monitors - 1, "⌘Ц didn't close it")
+    }
+
     /// The sheet's headings from the top down.
     private func headings(_ since: WhatsNew.SinceBeta?) throws -> [String] {
         let (controller, done) = BookmarkStoreTests.window()
@@ -262,6 +289,36 @@ struct WhatsNewTests {
         let labels = notes.subviews.compactMap { $0 as? Label }.sorted { $0.frame.minY < $1.frame.minY }
         for (upper, lower) in zip(labels, labels.dropFirst()) { #expect(upper.frame.maxY <= lower.frame.minY) }
         return labels.map(\.stringValue)
+    }
+
+    /// The app icon's art, not its clear margin, sits as far down as it is in: on What's New's padding, and in the
+    /// update note where the other cards at the top of the page have their picture.
+    @Test func theAppIconsArtKeepsTheMargins() throws {
+        let (controller, done) = BookmarkStoreTests.window()
+        defer { WhatsNewSheet.makeRoom(in: controller.window); WhatsNewOffer.close(in: controller); done() }
+        controller.root.frame = NSRect(x: 0, y: 0, width: 1100, height: 720)
+        let content = try #require(controller.window?.contentView)
+        func all(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(all) }
+        /// The first picture's art in `view`, in `panel`'s coordinates.
+        func art(in view: NSView, on panel: NSView) throws -> NSRect {
+            let picture = try #require(all(view).compactMap { $0 as? NSImageView }.first)
+            let ink = ConfirmSheet.inkShare(of: try #require(picture.image)), frame = panel.convert(picture.bounds, from: picture)
+            return NSRect(x: frame.minX + ink.minX * frame.width, y: frame.minY + ink.minY * frame.height,
+                          width: ink.width * frame.width, height: ink.height * frame.height)
+        }
+        WhatsNewOffer.show(in: controller)
+        content.layoutSubtreeIfNeeded()
+        let note = try #require(all(content).first { $0 is WhatsNewOffer })
+        let header = try #require(all(note).first { $0 is DialogHeader })
+        let noteArt = try art(in: header, on: header)
+        #expect(abs(noteArt.minX) < 0.5 && abs(noteArt.midY - header.bounds.midY) < 0.75, "\(noteArt) in \(header.bounds)")
+        #expect(abs(noteArt.height - Tokens.Dialog.iconSide) < 0.5, "\(noteArt)")
+        WhatsNewSheet.present(in: controller)
+        content.layoutSubtreeIfNeeded()
+        let sheet = try #require(content.subviews.first { $0 is WhatsNewSheet })
+        let panel = try #require(sheet.subviews.first)
+        let sheetArt = try art(in: panel, on: panel)
+        #expect(abs(sheetArt.minX - Tokens.Space.x6) < 1 && abs(sheetArt.minY - sheetArt.minX) < 0.5, "\(sheetArt)")
     }
 
     /// The translated notes when they have the version, the English ones when they don't.

@@ -1123,12 +1123,6 @@
         "value": "%@ (%@)"
       }
     },
-    "%@ (System)": {
-      "stringUnit": {
-        "state": "translated",
-        "value": "%@ (sistema)"
-      }
-    },
     "%@ afternoon": {
       "stringUnit": {
         "state": "translated",
@@ -1291,10 +1285,10 @@
         "value": "%@ sta usando questo pannello"
       }
     },
-    "%@ isn’t a Safari export Zigzag can open. In Safari, choose File › Export Browsing Data, then choose the zip it makes.": {
+    "%@ isn’t a Safari export Zigzag can open. In Safari, choose File › Export Browsing Data to File, then choose the zip it makes.": {
       "stringUnit": {
         "state": "translated",
-        "value": "%@ non è un’esportazione di Safari che Zigzag possa aprire. In Safari scegli File › Esporta dati di navigazione, poi scegli lo zip che viene creato."
+        "value": "%@ non è un’esportazione di Safari che Zigzag possa aprire. In Safari scegli File › Esporta dati di navigazione in un file, poi scegli lo zip che viene creato."
       }
     },
     "%@ isn’t a password export Zigzag recognizes. Export a CSV from your password manager or browser and choose it.": {
@@ -1639,10 +1633,10 @@
         "value": "Chrome Web Store"
       }
     },
-    "Drag a tab out to make it a tab of its own.": {
+    "They’re nested under the tab they came from. Drag one out to make it a tab of its own.": {
       "stringUnit": {
         "state": "translated",
-        "value": "Trascina un pannello fuori per farne un pannello a sé."
+        "value": "Vengono annidati sotto il pannello da cui provengono. Trascinane uno fuori per farne un pannello a sé."
       }
     },
     "Firefox Add-ons": {
@@ -1987,6 +1981,34 @@
         }
       }
     },
+    "%lld passwords from %@ couldn’t be opened. Export your passwords from %@’s Passwords page as a CSV file, then choose it here.": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "Impossibile aprire %#@passwords@ da %2$@. Esporta le tue password dalla pagina Password di %3$@ come file CSV, poi scegli il file qui."
+      },
+      "substitutions": {
+        "passwords": {
+          "argNum": 1,
+          "formatSpecifier": "lld",
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%arg password"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%arg password"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "%lld passwords from %@ couldn’t be opened. Quit %@, then try again.": {
       "stringUnit": {
         "state": "translated",
@@ -2187,6 +2209,12 @@
       "stringUnit": {
         "state": "translated",
         "value": "Un blocco contenuti impedisce il caricamento di questa pagina. Se ti fidi del sito, consentilo nel blocco contenuti, poi riprova."
+      }
+    },
+    "Zigzag’s ad blocking or an extension doesn’t let this page load. If you trust the site, turn off Ad blocking in Site Controls or allow the site in the extension, then try again.": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "Il blocco pubblicità di Zigzag o un’estensione impedisce il caricamento di questa pagina. Se ti fidi del sito, disattiva Blocco pubblicità nei Controlli del sito o consenti il sito nell’estensione, poi riprova."
       }
     },
     "A development site at localhost or 127.0.0.1 that uses its own certificate for https opens without the warning. Only for servers on this Mac, and only the certificate first shown.": {
@@ -2831,7 +2859,7 @@
         "value": "Un’altra app sta usando il file"
       }
     },
-    "Any address": {
+    "Any Address": {
       "stringUnit": {
         "state": "translated",
         "value": "Qualsiasi indirizzo"
@@ -3239,10 +3267,10 @@
         "value": "Cancella i cookie all’uscita da Zigzag"
       }
     },
-    "Clear Cookies… and quitting leave its cookies alone, on http and https and every subdomain, so you stay signed in.": {
+    "This site and its subdomains keep their cookies when you clear cookies or quit, so you stay signed in.": {
       "stringUnit": {
         "state": "translated",
-        "value": "Né Cancella cookie… né l’uscita da Zigzag toccano i suoi cookie, su http e https e su ogni sottodominio, così resti connesso."
+        "value": "Questo sito e i suoi sottodomini conservano i cookie quando cancelli i cookie o esci da Zigzag, così resti connesso."
       }
     },
     "Clear Cookies… and quitting leave them alone, so you stay signed in.": {
@@ -3527,7 +3555,7 @@
         "value": "Elementi nascosti"
       }
     },
-    "Domain and subdomains": {
+    "Domain and Subdomains": {
       "stringUnit": {
         "state": "translated",
         "value": "Dominio e sottodomini"
@@ -3551,7 +3579,7 @@
         "value": "Inserisci un host e un percorso, come github.com/org1."
       }
     },
-    "Domain only": {
+    "Domain Only": {
       "stringUnit": {
         "state": "translated",
         "value": "Solo dominio"
@@ -3587,7 +3615,7 @@
         "value": "Solo le pagine su %@."
       }
     },
-    "Path and subpaths": {
+    "Path and Subpaths": {
       "stringUnit": {
         "state": "translated",
         "value": "Percorso e sottopercorsi"
@@ -5805,7 +5833,7 @@
         "value": "Download"
       }
     },
-    "Downloads only": {
+    "Downloads Only": {
       "stringUnit": {
         "state": "translated",
         "value": "Solo download"
@@ -5979,7 +6007,7 @@
         "value": "Endpoint"
       }
     },
-    "Ends with": {
+    "Ends With": {
       "stringUnit": {
         "state": "translated",
         "value": "Termina con"
@@ -6039,10 +6067,10 @@
         "value": "Tutto il resto viene salvato da Zigzag, come prima."
       }
     },
-    "Everything that came over is in your sidebar. You can bring more over anytime from Settings.": {
+    "You can bring more over anytime from Settings.": {
       "stringUnit": {
         "state": "translated",
-        "value": "Tutto ciò che è stato importato è nella tua barra laterale. Puoi importare altro in qualsiasi momento da Impostazioni."
+        "value": "Puoi importare altro in qualsiasi momento da Impostazioni."
       }
     },
     "Everything was already here.": {
@@ -7327,7 +7355,7 @@
         "value": "Link copiato"
       }
     },
-    "Links and downloads": {
+    "Links and Downloads": {
       "stringUnit": {
         "state": "translated",
         "value": "Link e download"
@@ -7349,6 +7377,12 @@
       "stringUnit": {
         "state": "translated",
         "value": "I link da altre app si apriranno come pannelli."
+      }
+    },
+    "Loading the site’s icon…": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "Caricamento dell’icona del sito…"
       }
     },
     "Loading…": {
@@ -7409,6 +7443,12 @@
       "stringUnit": {
         "state": "translated",
         "value": "Gestisci estensioni…"
+      }
+    },
+    "Manage Passwords": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "Gestisci password"
       }
     },
     "Markdown link copied": {
@@ -8053,12 +8093,6 @@
         "value": "Nessun altro browser trovato su questo Mac"
       }
     },
-    "No other browsers with something to bring were found on this Mac.": {
-      "stringUnit": {
-        "state": "translated",
-        "value": "Su questo Mac non sono stati trovati altri browser con qualcosa da importare."
-      }
-    },
     "No pages in your history match “%@”.": {
       "stringUnit": {
         "state": "translated",
@@ -8185,7 +8219,7 @@
         "value": "Non tutto è stato importato."
       }
     },
-    "Not in the Chrome Web Store any more.": {
+    "Not in the Chrome Web Store anymore.": {
       "stringUnit": {
         "state": "translated",
         "value": "Non più nel Chrome Web Store."
@@ -8321,12 +8355,6 @@
       "stringUnit": {
         "state": "translated",
         "value": "In riproduzione: %@"
-      }
-    },
-    "Now you’re searching on YouTube": {
-      "stringUnit": {
-        "state": "translated",
-        "value": "Ora stai cercando su YouTube"
       }
     },
     "OK": {
@@ -9235,10 +9263,10 @@
         "value": "Fissa questa pagina"
       }
     },
-    "Pin the sites you use": {
+    "Choose your favorite sites": {
       "stringUnit": {
         "state": "translated",
-        "value": "Fissa i siti che usi"
+        "value": "Scegli i tuoi siti preferiti"
       }
     },
     "Pin this page": {
@@ -10511,10 +10539,10 @@
         "value": "Script"
       }
     },
-    "Scripts and apps you allow in Privacy & Security › Automation can then read and change any page you have open, signed in or not. Never in private windows.": {
+    "Scripts and apps you allow in System Settings › Privacy & Security › Automation can then read and change any page you have open, signed in or not. Never in private windows.": {
       "stringUnit": {
         "state": "translated",
-        "value": "Gli script e le app che consenti in Privacy e sicurezza › Automazione possono leggere e modificare qualsiasi pagina aperta, con o senza accesso. Mai nelle finestre private."
+        "value": "Gli script e le app che consenti in Impostazioni di Sistema › Privacy e sicurezza › Automazione possono leggere e modificare qualsiasi pagina aperta, con o senza accesso. Mai nelle finestre private."
       }
     },
     "Scripts can run JavaScript only in web pages.": {
@@ -10568,7 +10596,7 @@
     "Search or enter address": {
       "stringUnit": {
         "state": "translated",
-        "value": "Cerca o inserisci un indirizzo"
+        "value": "Cerca o digita indirizzo"
       }
     },
     "Search or type an emoji": {
@@ -11417,7 +11445,7 @@
         "value": "Qui si parte da zero: nulla di ciò che ha memorizzato in un altro profilo viene trasferito."
       }
     },
-    "Starts with": {
+    "Starts With": {
       "stringUnit": {
         "state": "translated",
         "value": "Inizia con"
@@ -11729,10 +11757,10 @@
         "value": "È troppo lungo per uno stile. Mantienilo sotto i 100 KB."
       }
     },
-    "With this on, the first file a site sends asks whether it may. A site you allow keeps its answer; with this off, downloads save as they always did.": {
+    "Zigzag asks before saving the first file a site sends. When off, files save without asking.": {
       "stringUnit": {
         "state": "translated",
-        "value": "Se l’opzione è attiva, al primo file inviato da un sito ti viene chiesto se consentirlo. Un sito che consenti mantiene la risposta; se è disattivata, i download vengono salvati come sempre."
+        "value": "Zigzag chiede prima di salvare il primo file inviato da un sito. Se disattivato, i file vengono salvati senza chiedere."
       }
     },
     "Back, forward, reload and the address in a bar above the page instead of in the sidebar. Autohide puts the bar away as you scroll down, and brings it back when you scroll up or point at the window’s top.": {
@@ -12101,7 +12129,7 @@
         "value": "Questa estensione non c’è"
       }
     },
-    "This extension isn’t in the Chrome Web Store any more.": {
+    "This extension isn’t in the Chrome Web Store anymore.": {
       "stringUnit": {
         "state": "translated",
         "value": "Questa estensione non è più nel Chrome Web Store."
@@ -12309,6 +12337,12 @@
       "stringUnit": {
         "state": "translated",
         "value": "Per importare segnalibri e cronologia di Safari, esportali da Safari (File › Esporta dati di navigazione in un file) e scegli qui quel file. Nient’altro richiede il tuo permesso."
+      }
+    },
+    "To search YouTube from here": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "Per cercare su YouTube da qui"
       }
     },
     "To separate them, press %@": {
@@ -13371,12 +13405,6 @@
         "value": "Opere di altri"
       }
     },
-    "Works in Zigzag": {
-      "stringUnit": {
-        "state": "translated",
-        "value": "Funziona in Zigzag"
-      }
-    },
     "Write down any recovery phrases first. This can’t be undone.": {
       "stringUnit": {
         "state": "translated",
@@ -13569,10 +13597,10 @@
         "value": "Sei offline"
       }
     },
-    "You’re signed in to your sites here too, and everything else is in your sidebar. You can bring more over anytime from Settings.": {
+    "You’re signed in to your sites here too. You can bring more over anytime from Settings.": {
       "stringUnit": {
         "state": "translated",
-        "value": "Hai l’accesso ai tuoi siti anche qui e tutto il resto è nella barra laterale. Puoi importare altro in qualsiasi momento da Impostazioni."
+        "value": "Hai l’accesso ai tuoi siti anche qui. Puoi importare altro in qualsiasi momento da Impostazioni."
       }
     },
     "Zap Element": {
@@ -13623,7 +13651,7 @@
         "value": "Zigzag non riesce a leggere questo file"
       }
     },
-    "Zigzag can’t read your card. Allow it in System Settings › Privacy › Contacts, and set My Card in Contacts.": {
+    "Zigzag can’t read your card. Allow it in System Settings › Privacy & Security › Contacts, and set My Card in Contacts.": {
       "stringUnit": {
         "state": "translated",
         "value": "Zigzag non riesce a leggere la tua scheda. Consenti l’accesso in Impostazioni di Sistema › Privacy e sicurezza › Contatti e imposta La mia scheda in Contatti."
@@ -14733,19 +14761,19 @@
         "value": "Fissa pagina"
       }
     },
-    "The page is pinned in %@. Add to Favorites shows it in all of the profile’s spaces instead.": {
+    "Pins the page in %@. Add to Favorites shows it in all of the profile’s spaces instead.": {
       "stringUnit": {
         "state": "translated",
         "value": "La pagina viene fissata in %@. Con Aggiungi ai preferiti compare invece in tutti gli spazi del profilo."
       }
     },
-    "The group is pinned in %@ as a folder, with all of its tabs.": {
+    "Pins the group in %@ as a folder, with all of its tabs.": {
       "stringUnit": {
         "state": "translated",
         "value": "Il gruppo viene fissato in %@ come cartella, con tutti i suoi pannelli."
       }
     },
-    "The split view is pinned in %@. Add to Favorites shows it in all of the profile’s spaces instead.": {
+    "Pins the split view in %@. Add to Favorites shows it in all of the profile’s spaces instead.": {
       "stringUnit": {
         "state": "translated",
         "value": "La vista divisa viene fissata in %@. Con Aggiungi ai preferiti compare invece in tutti gli spazi del profilo."
@@ -14985,7 +15013,7 @@
         "value": "Il feed è troppo grande."
       }
     },
-    "The feed isn’t there any more.": {
+    "The feed isn’t there anymore.": {
       "stringUnit": {
         "state": "translated",
         "value": "Il feed non esiste più."
@@ -15651,7 +15679,7 @@
         "value": "usa fotocamera o microfono"
       }
     },
-    "“%@” isn’t there any more": {
+    "“%@” isn’t there anymore": {
       "stringUnit": {
         "state": "translated",
         "value": "“%@” non esiste più"

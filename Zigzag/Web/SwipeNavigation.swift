@@ -32,9 +32,13 @@ final class SwipeNavigator {
 
     /// Some swipe can go back or forward now: Zigzag's setting and the system's, for the trackpad or fingers on the
     /// screen. Pages are pictured for swipes only then.
-    static var anyOn: Bool {
-        guard isOn else { return false }
-        if NSEvent.isSwipeTrackingFromScrollEventsEnabled { return true }
+    static var anyOn: Bool { anyOn(during: NSApp.currentEvent?.type) }
+
+    /// A link preview can start loading while Look Up is still the current event. AppKit's swipe
+    /// preference reads its CGEvent, which raises for Quick Look (33). Skip this snapshot only.
+    static func anyOn(during event: NSEvent.EventType?) -> Bool {
+        guard event != .quickLook, isOn else { return false }
+        if swipeTrackingEnabled { return true }
         if #available(macOS 27, *) { return NSEvent.isTouchSwipeNavigationEnabled }
         return false
     }
@@ -85,6 +89,11 @@ final class SwipeNavigator {
     /// The page was asked to listen to this gesture's scrolls (`SwipeAnswers.listen`) and hasn't been told to stop.
     private(set) var pageListens = false
     private var arming = SwipeArming()
+    /// What Back would do when this gesture began; fixed for the gesture so every step decides alike.
+    private var gestureBack: BackAction = .none
+    private var gestureCanGoForward = false
+    private weak var pulledMini: MiniWindowController?
+    private var closingMini: Bool { direction < 0 && gestureBack == .closeMini }
     /// The trackpad's tap as the swipe arms; tests count it instead.
     var tap: () -> Void = { Haptics.snap() }
     /// Recent finger movement, to tell a quick flick from a slow drag.
@@ -126,6 +135,8 @@ final class SwipeNavigator {
     static let drawWait: TimeInterval = 1.5
     /// The longest the picture waits for a page of the same document to draw its route (#611).
     static let routeWait: TimeInterval = 1
+    /// The card shown for a back swipe that closes its docked Mini.
+    private static let closeTarget = SwipeTarget(title: String(localized: "Close", comment: "Swipe destination when going back closes a preview."), icon: Tokens.Symbol.image("xmark", size: 24))
 
     /// How far to swipe before letting go navigates: a third of the page, as in Safari (#377).
     private var threshold: CGFloat {
@@ -191,6 +202,7 @@ final class SwipeNavigator {
             dx = event.scrollingDeltaX; dy = event.scrollingDeltaY
             direction = 0; arming = SwipeArming(); pageScrolls = nil; overFrame = false; samples = []
             byTouch = false
+            snapshotNavigation()
             began = event.timestamp
             beganAt = (Date().timeIntervalSince1970 - (ProcessInfo.processInfo.systemUptime - event.timestamp)) * 1000
             gesture += 1
@@ -220,7 +232,7 @@ final class SwipeNavigator {
             switch state {
             case .deciding, .leaning:
                 if room == nil { listenIfSideways() }
-                let decision = SwipeDecision.decide(dx: dx, dy: dy, canGoBack: canGo.back, canGoForward: canGo.forward, pageScrolls: pageScrolls, page: page,
+                let decision = SwipeDecision.decide(dx: dx, dy: dy, canGoBack: gestureCanGo.back, canGoForward: gestureCanGo.forward, pageScrolls: pageScrolls, page: page,
                                                     waited: event.timestamp - began, overFrame: overFrame,
                                                     leans: keptOn == nil || webView.url != keptOn)
                 switch decision {
@@ -328,7 +340,8 @@ final class SwipeNavigator {
     func takesTouchSwipe(_ wanted: Int) -> Bool {
         guard let webView, Self.isOn, webView.fullscreenState == .notInFullscreen, webView.window != nil else { return false }
         guard #available(macOS 27, *), NSEvent.isTouchSwipeNavigationEnabled else { return false }
-        return wanted < 0 ? webView.owner?.canGoBackOrReturn ?? webView.canGoBack : webView.canGoForward
+        let canGo = liveCanGo
+        return wanted < 0 ? canGo.back : canGo.forward
     }
 
     /// Why fingers on the screen can't swipe here, whichever way, for the report: nil when nothing stops them.
@@ -352,6 +365,7 @@ final class SwipeNavigator {
         dx = 0; dy = 0; arming = SwipeArming(); samples = []
         byTouch = true
         state = .tracking
+        snapshotNavigation()
         showSlide()
         update()
     }
@@ -538,12 +552,31 @@ final class SwipeNavigator {
         pageArrived()
     }
 
-    private var canGo: (back: Bool, forward: Bool) {
+    /// What the gesture could go to when it began, so a scroll step doesn't ask the page and host again.
+    private var gestureCanGo: (back: Bool, forward: Bool) {
+        #if DEBUG
+        if let debugCanGo { return debugCanGo }
+        #endif
+        return (gestureBack != .none, gestureCanGoForward)
+    }
+
+    /// What the page can go to now, for a touch swipe deciding whether to begin.
+    private var liveCanGo: (back: Bool, forward: Bool) {
         #if DEBUG
         if let debugCanGo { return debugCanGo }
         #endif
         guard let webView else { return (false, false) }
-        return (webView.owner?.canGoBackOrReturn ?? webView.canGoBack, webView.canGoForward)
+        return (webView.backAction != .none, webView.canGoForward)
+    }
+
+    private func snapshotNavigation() {
+        guard let webView else {
+            gestureBack = .none
+            gestureCanGoForward = false
+            return
+        }
+        gestureBack = webView.backAction
+        gestureCanGoForward = webView.canGoForward
     }
 
     private var progress: CGFloat { max(0, CGFloat(-direction) * dx) / threshold }
@@ -780,6 +813,7 @@ final class SwipeNavigator {
             direction = wanted
             arming = SwipeArming()
             state = .tracking
+            snapshotNavigation()
             showSlide()
         }
         dx = CGFloat(-wanted) * value * threshold
@@ -795,11 +829,15 @@ final class SwipeNavigator {
         guard webView?.window != nil else { return }
         showing = true
         cueShown = false
+        pulledMini = closingMini ? webView?.owner?.host as? MiniWindowController : nil
         card?.beginSwipe(direction: direction, target: slideTarget(), point: threshold)
     }
 
     /// What the swipe uncovers: the page it goes to as it was left, or its color, icon and title.
     private func slideTarget() -> SwipeTarget {
+        if closingMini {
+            return Self.closeTarget
+        }
         guard let webView else { return SwipeTarget() }
         #if DEBUG
         if let debugTarget { return debugTarget }
@@ -845,6 +883,7 @@ final class SwipeNavigator {
     /// `time`: the moment of the step that moved the fingers, whose speed can arm it as a flick.
     private func update(at time: TimeInterval? = nil) {
         guard let webView, showing else { return }
+        if state == .tracking { pulledMini?.updateBackPull(progress: progress) }
         let offset = shift * CGFloat(-direction)
         if let card {
             card.setSwipeOffset(offset, progress: progress)
@@ -900,8 +939,24 @@ final class SwipeNavigator {
         stopWatchingRest()
         // Let go after its tab went to the back: it isn't where you're looking, so it doesn't move.
         guard let webView, webView.window != nil else { cancel(); return }
+        // A change in history must never turn an ordinary Back into a close, or vice versa.
+        if direction < 0, webView.backAction != gestureBack { cancel(); return }
         // Its tab closing as it goes back to its opener doesn't call the swipe off.
         state = .finishing
+        if closingMini {
+            showing = false
+            cueShown = false
+            webView.owner?.goBack()
+            // Continue the slide through the Mini's fade. A page asking to stay needs its content back.
+            if webView.window != nil, pulledMini?.isLeavingDock == true {
+                card?.completeSwipe(velocity: letGoSpeed)
+            } else {
+                pulledMini?.resetBackPull(animated: true)
+                restPage()
+            }
+            pulledMini = nil
+            return
+        }
         // In a split, the page swiped is the one that goes, and the one you're in from now on (#170).
         if let owner = webView.owner { owner.host?.tabWantsFocus(owner) }
         showing = false
@@ -913,7 +968,7 @@ final class SwipeNavigator {
         let list = webView.backForwardList
         let target = direction < 0 ? list.backItem : list.forwardItem
         // Back to the opener closes the tab, so no page arrives here: it goes back in place now.
-        let closes = direction < 0 && webView.owner.map { !$0.canGoBack && $0.returnsToOpener } == true
+        let closes = direction < 0 && gestureBack == .returnToOpener
         if closes || (card == nil && Tokens.Motion.reduceMotion) { restPage() } else { carryOn(to: target) }
         if let target, !closes { webView.owner?.headsTo(target) }
         if direction < 0 { if let owner = webView.owner { owner.goBack() } else { webView.goBack() } } else if let owner = webView.owner { owner.goForward() } else { webView.goForward() }
@@ -977,6 +1032,8 @@ final class SwipeNavigator {
         stopWatchdog()
         stopWatchingRest()
         pageArrived()
+        pulledMini?.resetBackPull(animated: webView?.window != nil)
+        pulledMini = nil
         settlePage()
         showing = false
         cueShown = false
@@ -1816,7 +1873,7 @@ final class SwipeSnapshots {
     }
 
     /// Every pixel fully opaque, read straight from the bitmap: one drawn here, alpha first in a little-endian word.
-    nonisolated private static func isOpaque(_ image: CGImage) -> Bool {
+    nonisolated static func isOpaque(_ image: CGImage) -> Bool {
         if [.none, .noneSkipFirst, .noneSkipLast].contains(image.alphaInfo) { return true }
         guard image.alphaInfo == .premultipliedFirst, image.bitsPerPixel == 32, image.bitmapInfo.contains(.byteOrder32Little),
               let data = image.dataProvider?.data, let bytes = CFDataGetBytePtr(data) else { return false }

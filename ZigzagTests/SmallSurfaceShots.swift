@@ -9,11 +9,11 @@ import WebKit
 struct SmallSurfaceShots {
     private func pump(_ seconds: TimeInterval) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
 
-    private func window(dark: Bool) -> (BrowserWindowController, Tab, () -> Void) {
+    private func window(dark: Bool, title: String = "Example") -> (BrowserWindowController, Tab, () -> Void) {
         let library = Library.shared.snapshot
         let space = Library.shared.spaces[0].id
         let manager = TabManager(spaceID: space)
-        let tab = Tab(url: URL(string: "https://example.com/")!, title: "Example", spaceID: space)
+        let tab = Tab(url: URL(string: "https://example.com/")!, title: title, spaceID: space)
         manager.adopt([tab], in: space)
         manager.select(tab)
         let controller = BrowserWindowController(tabManager: manager, frame: NSRect(x: -6000, y: 200, width: 1000, height: 680))
@@ -107,24 +107,54 @@ struct SmallSurfaceShots {
         }
     }
 
+    /// The symbol on a card over the page: its ink starts at the card's margin, and `words` a step after it.
+    private func expectSymbolOnMargin(_ card: NSView, _ symbol: String, _ words: String) throws {
+        card.layoutSubtreeIfNeeded()
+        // A panel holds its parts in its surface.
+        let parts = card.subviews.flatMap(\.subviews)
+        let picture = try #require(parts.compactMap { $0 as? NSImageView }.first { !$0.isHidden }, "no symbol: \(words)")
+        let label = try #require(parts.compactMap { $0 as? Label }.first { $0.stringValue == words }, "no words: \(words)")
+        let size = Tokens.TypeSize.heading, ink = Tokens.Symbol.inkSize(symbol, size: size)
+        let left = picture.frame.midX + Tokens.Symbol.inkOffset(symbol, size: size).width - ink.width / 2
+        let gap = label.frame.minX + Label.inset - left - ink.width
+        #expect(abs(left - CardOverThePage.pad) <= Tokens.Space.x1, "\(words): the symbol starts \(left) in")
+        #expect(abs(gap - Tokens.Space.x3) <= Tokens.Space.x1, "\(words): \(gap) from the symbol to the words")
+    }
+
     @Test func notices() throws {
         try shoot("script-running") { controller, tab, _ in _ = NoticeCard.show(ScriptNotice(script: "resize-photos.sh", state: .running), tab: tab, in: controller) }
         try shoot("script-failed") { controller, tab, _ in
-            _ = NoticeCard.show(ScriptNotice(script: "resize-photos.sh", state: .failed("convert: unable to open image 'IMG_2041.HEIC'")), tab: tab, in: controller)
+            let notice = ScriptNotice(script: "resize-photos.sh", state: .failed("convert: unable to open image 'IMG_2041.HEIC'"))
+            try expectSymbolOnMargin(NoticeCard.show(notice, tab: tab, in: controller), notice.symbol, notice.title)
         }
         try shoot("updated-note") { controller, _, _ in WhatsNewOffer.show(in: controller) }
         try shoot("web-store-offer") { controller, _, _ in WebStoreOffer.show("abcdefghijklmnopabcdefghijklmnop", in: controller) }
         WebStoreOffer.hide()
         try shoot("permission-toast") { controller, _, _ in
-            Toast.show(PermissionToast.line(remembered: true), symbol: "video.fill", duration: 60, owner: controller.root.overlay, in: controller)
+            Toast.show(PermissionToast.line(remembered: true), symbol: PermissionToast.symbol("camera"), duration: 60, owner: controller.root.overlay, in: controller)
         }
+    }
+
+    /// A running script's Z is the size of a toast's, in the middle of where its result's mark comes.
+    @Test func aRunningScriptsMarkIsSmall() throws {
+        let (controller, tab, done) = window(dark: false)
+        defer { done() }
+        let card = NoticeCard.show(ScriptNotice(script: "resize-photos.sh", state: .running), tab: tab, in: controller)
+        pump(0.4)
+        card.layoutSubtreeIfNeeded()
+        // A panel holds its parts in its surface.
+        let parts = card.subviews.flatMap(\.subviews)
+        let spinner = try #require(parts.compactMap { $0 as? Spinner }.first), picture = try #require(parts.compactMap { $0 as? NSImageView }.first)
+        #expect(!spinner.isHidden && picture.isHidden)
+        #expect(spinner.frame.size == NSSize(width: Tokens.Metric.favicon, height: Tokens.Metric.favicon))
+        #expect(spinner.frame.midX == picture.frame.midX && spinner.frame.midY == picture.frame.midY)
     }
 
     /// The store bar's line is never cut short (#774): every line it can show, in every language, at the narrowest
     /// window, a middle one and a wide one, wraps or widens the bar until all of it shows.
     @Test func webStoreOfferLineFits() throws {
-        let lines = ["Works in Lacet", "Downloading…", "Review what it can do, then Add", "Adding to Lacet…",
-                     "Added. Find it in Site Controls, by the address.", "This extension isn’t in the Chrome Web Store any more.",
+        let lines = ["Downloading…", "Review what it can do, then Add", "Adding to Lacet…",
+                     "Added. Find it in Site Controls, by the address.", "This extension isn’t in the Chrome Web Store anymore.",
                      "Couldn’t download this extension. Check your connection and try again.",
                      "This extension’s package couldn’t be verified, so it wasn’t installed.",
                      "This extension’s package is damaged, so it wasn’t installed.", "This extension doesn’t work in Lacet yet.",
@@ -165,10 +195,82 @@ struct SmallSurfaceShots {
         }
     }
 
+    /// The store bar claims nothing about an extension before you add it: its name alone, in the middle of the bar.
+    @Test func webStoreOfferOpensWithTheNameAlone() throws {
+        let (controller, _, done) = window(dark: false)
+        defer { WebStoreOffer.hide(); done() }
+        WebStoreOffer.show("abcdefghijklmnopabcdefghijklmnop", in: controller)
+        let offer = try #require(WebStoreOffer.debugCurrent)
+        func isAlone(_ when: String) {
+            offer.layoutSubtreeIfNeeded()
+            #expect(offer.debugLine.isHidden && !offer.debugButton.isHidden, "\(when)")
+            #expect(offer.debugName.frame.minY == offer.debugName.centeredY(in: offer.bounds.height), "\(when): \(offer.debugName.frame) in \(offer.bounds)")
+        }
+        isAlone("open")
+        WebStoreOffer.debugStage(.downloading)
+        offer.layoutSubtreeIfNeeded()
+        #expect(!offer.debugLine.isHidden && offer.debugLine.frame.minY >= offer.debugName.frame.maxY)
+        WebStoreOffer.debugStage(.cancelled)
+        isAlone("after Cancel")
+    }
+
+    /// The store bar has the size and insets of the other cards over a page.
+    @Test func webStoreOfferHasTheCardsMeasures() throws {
+        let (controller, _, done) = window(dark: false)
+        defer { WebStoreOffer.hide(); done() }
+        WebStoreOffer.show("abcdefghijklmnopabcdefghijklmnop", in: controller)
+        let offer = try #require(WebStoreOffer.debugCurrent)
+        offer.layoutSubtreeIfNeeded()
+        let pad = CardOverThePage.pad, side = CardOverThePage.iconSide
+        #expect(offer.frame.size == NSSize(width: CardOverThePage.width, height: pad * 2 + side))
+        // A panel holds its parts in its surface.
+        let parts = offer.subviews.flatMap(\.subviews)
+        let picture = try #require(parts.compactMap { $0 as? NSImageView }.first { !$0.isHidden })
+        #expect(picture.frame == NSRect(x: pad, y: pad, width: side, height: side))
+        #expect(offer.debugName.frame.minX + Label.inset == pad + side + Tokens.Space.x3)
+        let close = try #require(parts.compactMap { $0 as? IconButton }.first)
+        #expect(close.frame.maxX == offer.bounds.maxX - Tokens.Space.x2)
+    }
+
+    /// A long name is cut before the button, and the bar is as wide in each step.
+    @Test func webStoreOfferKeepsItsWidthWithALongName() throws {
+        let (controller, _, done) = window(dark: false, title: "Grammarly: AI Writing Assistant and Grammar Checker App - Chrome Web Store")
+        defer { WebStoreOffer.hide(); done() }
+        WebStoreOffer.show("abcdefghijklmnopabcdefghijklmnop", in: controller)
+        let offer = try #require(WebStoreOffer.debugCurrent)
+        #expect(offer.frame.width == CardOverThePage.width, "open: \(offer.frame)")
+        let stages: [BrowserWindowController.InstallStage] = [.downloading, .adding, .cancelled]
+        for stage in stages {
+            WebStoreOffer.debugStage(stage)
+            #expect(offer.frame.width == CardOverThePage.width, "\(stage): \(offer.frame)")
+        }
+        offer.layoutSubtreeIfNeeded()
+        #expect(!offer.debugName.fitsOneLine(offer.debugName.frame.width))
+        #expect(offer.debugName.frame.maxX <= offer.debugButton.frame.minX)
+    }
+
+    /// The store bar offers Try Again only where the store or WebKit could answer differently the next time.
+    @Test func webStoreOfferTriesAgainOnlyWhereItCanHelp() throws {
+        let (controller, _, done) = window(dark: false)
+        defer { WebStoreOffer.hide(); done() }
+        WebStoreOffer.show("abcdefghijklmnopabcdefghijklmnop", in: controller)
+        let offer = try #require(WebStoreOffer.debugCurrent)
+        let failures: [(ExtensionStore.InstallError, Bool)] = [(.download, true), (.notListed, false), (.verification, true), (.unsupported, false), (.unpack, true)]
+        for (error, helps) in failures {
+            WebStoreOffer.debugStage(.failed(error.message, canRetry: error.canRetry))
+            #expect(offer.debugButton.isHidden == !helps, "\(error)")
+            #expect(offer.debugLine.stringValue == error.message)
+        }
+        // The profile went away meanwhile: another press adds it to the one you're in.
+        WebStoreOffer.debugStage(.failed("Nothing was added."))
+        #expect(!offer.debugButton.isHidden)
+    }
+
     @Test func webStoreOfferNotListedShot() throws {
+        let error = ExtensionStore.InstallError.notListed
         try shoot("web-store-offer-not-listed") { controller, _, _ in
             WebStoreOffer.show("abcdefghijklmnopabcdefghijklmnop", in: controller)
-            WebStoreOffer.debugSay(ExtensionStore.InstallError.notListed.message, button: Bundle.main.localizedString(forKey: "Try Again", value: nil, table: nil))
+            WebStoreOffer.debugStage(.failed(error.message, canRetry: error.canRetry))
         }
         WebStoreOffer.hide()
         // The narrowest window: the line wraps and the bar grows.
@@ -179,7 +281,7 @@ struct SmallSurfaceShots {
             controller.root.sidebarWidth = Tokens.Metric.sidebarMinWidth
             controller.root.layoutSubtreeIfNeeded()
             WebStoreOffer.show("abcdefghijklmnopabcdefghijklmnop", in: controller)
-            WebStoreOffer.debugSay(ExtensionStore.InstallError.notListed.message, button: Bundle.main.localizedString(forKey: "Try Again", value: nil, table: nil))
+            WebStoreOffer.debugStage(.failed(error.message, canRetry: error.canRetry))
         }
         WebStoreOffer.hide()
     }
@@ -195,8 +297,41 @@ struct SmallSurfaceShots {
             try await Task.sleep(for: .milliseconds(900))
             pump(0.3)
             try PanelPolishShots.savePNG(try PanelPolishShots.render(host), "surface-permission-\(dark ? "dark" : "light")")
+            let card = try #require(PanelPolishShots.all(host).compactMap { $0 as? PermissionPrompt }.first)
+            try expectSymbolOnMargin(card, "video", "Use your camera?")
             cancel.cancel()
             _ = await asking.value
+        }
+    }
+
+    /// An AI app's upload question with ten files, in a wide window and in the narrowest: every name on the card.
+    @Test func uploadQuestion() async throws {
+        let names = (1...9).map { "IMG_204\($0).HEIC" } + ["Quarterly report for the whole finance team, final signed version.pdf"]
+        let files = names.map { MCPUploadFiles.File(url: URL(fileURLWithPath: "/tmp/\($0)"), name: $0, size: 1, type: "image/heic") }
+        for dark in [false, true] {
+            for narrow in [false, true] {
+                let (controller, tab, done) = window(dark: dark)
+                defer { done() }
+                if narrow {
+                    let width = Tokens.Metric.windowMinSize.width
+                    controller.window?.setContentSize(NSSize(width: width, height: 680))
+                    controller.root.frame = NSRect(x: 0, y: 0, width: width, height: 680)
+                    controller.root.sidebarWidth = Tokens.Metric.sidebarMinWidth
+                    controller.root.layoutSubtreeIfNeeded()
+                }
+                let host = try #require(controller.window?.contentView)
+                let asking = Task { await MCPUpload.ask(client: MCPClient(key: "shots", name: "Notes Helper"), origin: "https://example.com",
+                                                        site: "example.com", files: files, tab: tab, in: controller) { true } }
+                try await Task.sleep(for: .milliseconds(900))
+                pump(0.3)
+                try PanelPolishShots.savePNG(try PanelPolishShots.render(host), "surface-upload\(narrow ? "-narrow" : "")-\(dark ? "dark" : "light")")
+                let card = try #require(PanelPolishShots.all(host).compactMap { $0 as? PermissionPrompt }.first)
+                let list = try #require(card.subviews.flatMap(\.subviews).compactMap { $0 as? Label }.first { $0.stringValue == names.joined(separator: "\n") })
+                #expect(list.frame.height >= Label("Hg", font: Tokens.Font.small()).lineHeight * CGFloat(names.count), "\(list.frame)")
+                #expect(controller.promptOverlay.bounds.contains(card.frame), "\(card.frame)")
+                PermissionPrompt.debugAnswer(nil, in: controller)
+                _ = await asking.value
+            }
         }
     }
 
@@ -214,6 +349,13 @@ struct SmallSurfaceShots {
             host.addSubview(card)
             pump(0.2)
             try PanelPolishShots.save(host, "sign-in-card", dark: dark)
+            try expectSymbolOnMargin(card, "person.badge.key", card.debugQuestion)
+            // On the question's line, by its caps.
+            let parts = card.subviews.flatMap(\.subviews)
+            let picture = try #require(parts.compactMap { $0 as? NSImageView }.first)
+            let question = try #require(parts.compactMap { $0 as? Label }.first)
+            let caps = question.capsSpan
+            #expect(abs(picture.frame.midY - question.frame.minY - (caps.top + caps.bottom) / 2) <= 0.5)
         }
     }
 
@@ -253,6 +395,18 @@ struct SmallSurfaceShots {
                 host.addSubview(tag)
                 pump(0.2)
                 try PanelPolishShots.save(host, name, dark: dark)
+                let parts = PanelPolishShots.all(bar)
+                let visible = try #require(parts.compactMap { $0 as? CaptureButton }.max { $0.frame.minX < $1.frame.minX }).frame
+                let cancel = try #require(parts.first { $0 is IconButton }).frame
+                let lines = parts.filter { $0 is ColorView && $0.frame.width == 1 && !$0.isHidden }.map(\.frame)
+                if capture {
+                    // Capture stands apart from Visible by its fill, with no line beside it.
+                    let pill = try #require(parts.first { $0 is PillButton }).frame
+                    #expect(lines.count == 1 && lines[0].maxX < visible.minX, "\(name) \(lines)")
+                    #expect(pill.minX - visible.maxX == Tokens.Space.x2 && pill.maxX < cancel.minX, "\(name) \(visible) \(pill) \(cancel)")
+                } else {
+                    #expect(lines.count == 2 && lines[1].minX > visible.maxX && lines[1].maxX < cancel.minX, "\(name) \(lines)")
+                }
             }
         }
     }
@@ -279,7 +433,7 @@ struct SmallSurfaceShots {
                     ReportChannelRow(symbol: "envelope", title: word("Email Report"), detail: word("Opens your mail app with the report attached."), trailing: "arrow.up.right"),
                     ReportChannelRow(symbol: "at", title: word("Copy Address"), detail: Feedback.address, trailing: "doc.on.doc"),
                     ReportChannelRow(symbol: "exclamationmark.bubble", title: word("Report on GitHub"), detail: word("Opens a new public issue in a tab."), trailing: "arrow.up.right"),
-                    ReportChannelRow(symbol: "doc.text", title: word("Show Report in Finder"), detail: word("Read the report first, or drag it in from Finder."), trailing: "arrow.up.right"),
+                    ReportChannelRow(symbol: "doc.text", title: word("Show Report in Finder"), detail: word("Read it first, or drag it into an email or a GitHub issue."), trailing: "arrow.up.right"),
                 ]
                 #expect(word("Show Report in Finder") != "Show Report in Finder", "\(language) not translated")
                 let list = ReportChannelList(rows)

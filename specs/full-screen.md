@@ -38,8 +38,16 @@ page is the one hand-off to WebKit's own full screen.
   No test yet.
 - Switch to another tab → the page leaves its full screen and the Space is given back.
   Test: WholeScreenLayoutTests.theWholeScreenEndsWhenThePageIsNoLongerAlone
+  Test: WholeScreenLayoutTests.aVideoYouLeaveLeavesItsFullScreen
+- Close the only tab while its page has it → the sidebar and bar come back around the empty page and the Space is given
+  back.
+  Test: WholeScreenLayoutTests.closingTheOnlyTabEndsTheWholeScreen
 - The page goes into a split → it keeps its fill in its pane and the Space is given back.
   Test: WholeScreenLayoutTests.theWholeScreenEndsWhenThePageIsNoLongerAlone
+  Test: WholeScreenLayoutTests.aVideoThatGoesIntoASplitKeepsItsFill
+- With tabs shared between windows, choose the tab in another window → the page goes there, and the window it left gives
+  the Space back, its sidebar and bar around Show Here.
+  Test: WholeScreenLayoutTests.aVideoTakenByAnotherWindowEndsTheWholeScreenHere
 - Leave Zigzag for another app → the video stays in its page, not in the mini player.
   No test yet.
 - Quit while the page has the Space → the window comes back windowed.
@@ -63,6 +71,10 @@ page is the one hand-off to WebKit's own full screen.
   Test: PageFullScreenTests.thePageScriptAlwaysFillsThePage
 - Esc or exitFullscreen → everything is given back as it was; the page doesn't hear the Esc.
   Test: PageFullScreenTests.escLeavesAndSoDoesZigzag
+- The tab goes to another page, Back and Forward included → the page leaves its full screen: the next one shows with
+  the bar and sidebar, and the Space the page took is given back.
+  Test: PageFullScreenTests.goingToAnotherPageLeavesFullScreen
+  Test: PageFullScreenTests.aNewPageInTheTabIsNeverInFullScreen
 - A video's own full screen button → it fills the same way.
   Test: PageFullScreenTests.aVideosOwnFullScreenFillsThePageToo
 - While a page fills → nothing else on the page draws over the element (a fixed bar, a side column), as in WebKit's

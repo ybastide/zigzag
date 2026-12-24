@@ -156,9 +156,14 @@ final class PageCapture {
         selectionChanged()
     }
 
+    /// Capture comes into the toolbar when the drag that draws an area ends, so the bar holds still under the drag and
+    /// for a click that slips. It stays while that area is moved, resized or drawn again.
     private func selectionChanged() {
-        toolbar?.showsCapture = mode == .area && overlay?.selection != nil
-        placeToolbar()
+        guard let overlay, let toolbar else { return }
+        let shows = mode == .area && overlay.selection != nil && (toolbar.showsCapture || !overlay.isDrawing)
+        guard shows != toolbar.showsCapture else { return }
+        toolbar.showsCapture = shows
+        placeToolbar(gliding: true)
     }
 
     /// Return, the toolbar's Capture or a double-click: the area you drew, or the element under the pointer.
@@ -204,13 +209,21 @@ final class PageCapture {
         placeToolbar()
     }
 
-    /// Centered over the page, near its bottom edge, where macOS keeps its own.
-    private func placeToolbar() {
+    /// Centered over the page, near its bottom edge, where macOS keeps its own. `gliding`: Capture came or went, and the
+    /// bar opens or closes around it; at once from a key, with Reduce Motion, or when the names come or go with it.
+    private func placeToolbar(gliding: Bool = false) {
         guard let frame = pageFrame, let toolbar else { return }
-        toolbar.compact = toolbar.fittingWidth(compact: false) > frame.width - Tokens.Space.x8
-        let width = toolbar.fittingWidth(compact: toolbar.compact), height = Tokens.Metric.captureToolbarHeight
-        toolbar.frame = NSRect(x: round(frame.midX - width / 2), y: frame.maxY - Tokens.Space.x4 - height, width: width, height: height)
-        toolbar.needsLayout = true
+        let compact = toolbar.fittingWidth(compact: false) > frame.width - Tokens.Space.x8
+        let glides = gliding && compact == toolbar.compact && !Tokens.Motion.isFromKey && !Tokens.Motion.reduceMotion
+        toolbar.compact = compact
+        let width = toolbar.fittingWidth(compact: compact), height = Tokens.Metric.captureToolbarHeight
+        let target = NSRect(x: round(frame.midX - width / 2), y: frame.maxY - Tokens.Space.x4 - height, width: width, height: height)
+        if glides {
+            toolbar.glideAroundCapture(to: target)
+        } else {
+            toolbar.frame = target
+            toolbar.needsLayout = true
+        }
     }
 
     // MARK: Keys and clicks
@@ -236,6 +249,7 @@ final class PageCapture {
     /// Esc leaves, Return takes, A, E, F and V pick the mode, the arrows nudge the area (⇧ by 10). Other keys stay out
     /// of the page while capturing; ⌘ keys go to the menus as ever.
     func handle(_ event: NSEvent) -> Bool {
+        if let overlay, ConfirmSheet.isUp(over: overlay) { return false }
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask).subtracting([.capsLock, .numericPad, .function])
         if flags.contains(.command) || flags.contains(.control) { return false }
         switch event.keyCode {
@@ -809,6 +823,8 @@ final class CaptureOverlay: NSView {
         case resizing(handle: Int, original: NSRect)
     }
     private var drag: Drag?
+    /// An area is being drawn: its drag hasn't ended.
+    var isDrawing: Bool { if case .drawing = drag { true } else { false } }
     private var pressedAt: NSPoint?
 
     override init(frame: NSRect) {
@@ -1045,11 +1061,17 @@ final class CaptureOverlay: NSView {
 
     override func mouseUp(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
-        defer { drag = nil; pressedAt = nil }
-        switch drag {
+        let ended = drag
+        drag = nil
+        pressedAt = nil
+        switch ended {
         case .drawing:
             // Too small to mean an area: a click, which clears what was drawn.
-            if let selection, selection.width < Tokens.Metric.captureMinSide || selection.height < Tokens.Metric.captureMinSide { self.selection = nil }
+            if let selection, selection.width < Tokens.Metric.captureMinSide || selection.height < Tokens.Metric.captureMinSide {
+                self.selection = nil
+            } else {
+                onSelectionChange?()
+            }
         case nil:
             if mode == .element { onPick?(point) }
         default: break
@@ -1102,7 +1124,17 @@ final class CaptureToolbar: FloatingPanelView {
     var mode: PageCapture.Mode = .area {
         didSet { for (kind, button) in buttons { button.isSelected = kind == mode } }
     }
-    var showsCapture = false { didSet { if showsCapture != oldValue { captureButton.isHidden = !showsCapture; needsLayout = true } } }
+    /// Capture takes the place of the line before ×: its fill already sets the two apart.
+    var showsCapture = false {
+        didSet {
+            guard showsCapture != oldValue else { return }
+            captureButton.isHidden = !showsCapture
+            lines[1].isHidden = showsCapture
+            captureButton.alphaValue = 1
+            lines[1].alphaValue = 1
+            needsLayout = true
+        }
+    }
     /// Icons alone, where the page is too narrow for the names.
     var compact = false { didSet { if compact != oldValue { buttons.values.forEach { $0.showsTitle = !compact }; needsLayout = true } } }
 
@@ -1142,7 +1174,7 @@ final class CaptureToolbar: FloatingPanelView {
         case .area: "rectangle.dashed"
         case .element: "cursorarrow.and.square.on.square.dashed"
         case .fullPage: "rectangle.expand.vertical"
-        case .visible: "rectangle.inset.filled"
+        case .visible: "rectangle"
         }
     }
 
@@ -1167,11 +1199,29 @@ final class CaptureToolbar: FloatingPanelView {
     private static let inset = Tokens.Space.x1 + 2
     private static let gap: CGFloat = 2
     private static let lineRoom = Tokens.Space.x2 + 1
+    /// From Visible to Capture's fill.
+    private static let captureRoom = Tokens.Space.x2
 
     func fittingWidth(compact: Bool) -> CGFloat {
         let modes = Self.order.compactMap { buttons[$0]?.fittingWidth(titled: !compact) }.reduce(0, +) + Self.gap * CGFloat(Self.order.count - 2)
-        let capture = showsCapture ? captureButton.fittingWidth + Self.gap : 0
-        return ceil(Self.inset * 2 + modes + Self.lineRoom * 2 + capture + Tokens.Metric.controlHeight)
+        let beforeCancel = showsCapture ? Self.captureRoom + captureButton.fittingWidth + Self.gap : Self.lineRoom
+        return ceil(Self.inset * 2 + modes + Self.lineRoom + beforeCancel + Tokens.Metric.controlHeight)
+    }
+
+    /// After `showsCapture` changes: the bar opens or closes to `target` as Capture and the line cross-fade.
+    func glideAroundCapture(to target: NSRect) {
+        let shows = showsCapture
+        let coming: NSView = shows ? captureButton : lines[1], going: NSView = shows ? lines[1] : captureButton
+        going.isHidden = false
+        glide(to: target, arriving: shows ? [captureButton] : [], leaving: shows ? [] : [captureButton])
+        coming.alphaValue = 0
+        Tokens.Motion.animate(Tokens.Motion.entering) { coming.animator().alphaValue = 1 }
+        Tokens.Motion.animate(Tokens.Motion.leaving, { going.animator().alphaValue = 0 }, completion: { [weak self] in
+            // Turned around meanwhile, it's the one that stays.
+            guard self?.showsCapture == shows else { return }
+            going.isHidden = true
+            going.alphaValue = 1
+        })
     }
 
     private func layoutButtons() {
@@ -1190,11 +1240,7 @@ final class CaptureToolbar: FloatingPanelView {
         }
         x -= Self.gap
         lines[1].frame = NSRect(x: x + (Self.lineRoom - 1) / 2, y: (bounds.height - Tokens.Space.x4) / 2, width: 1, height: Tokens.Space.x4)
-        x += Self.lineRoom
-        if showsCapture {
-            captureButton.frame = NSRect(x: x, y: y, width: captureButton.fittingWidth, height: h)
-            x = captureButton.frame.maxX + Self.gap
-        }
+        if showsCapture { captureButton.frame = NSRect(x: x + Self.captureRoom, y: y, width: captureButton.fittingWidth, height: h) }
         cancelButton.frame = NSRect(x: bounds.width - Self.inset - h, y: y, width: h, height: h)
     }
 }

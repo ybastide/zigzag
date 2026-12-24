@@ -93,6 +93,15 @@ final class BrowserWindow: NSWindow {
         didSet { TouchPress.watch(self) }
     }
 
+    #if DEBUG
+    /// Tests stand in for the window server: hears the press a window drag starts from.
+    var debugDrag: ((NSEvent) -> Void)?
+
+    override func performDrag(with event: NSEvent) {
+        if let debugDrag { debugDrag(event) } else { super.performDrag(with: event) }
+    }
+    #endif
+
     /// AppKit's drag by an empty space stays off in full screen (#483).
     override var isMovableByWindowBackground: Bool {
         get { super.isMovableByWindowBackground && dragMovesWindow }
@@ -702,12 +711,19 @@ final class BrowserWindow: NSWindow {
     /// Hidden while the sidebar is collapsed or sliding; shown in full screen only when AppKit wants them. Left as
     /// they are while AppKit moves them into or out of full screen.
     var trafficLightsHidden = false {
-        didSet {
-            guard !fullScreenPhase.isMoving else { return }
-            buttons.forEach { $0.isHidden = trafficLightsHidden && !styleMask.contains(.fullScreen) }
-        }
+        didSet { refreshHiddenTrafficLights() }
     }
 
+    /// A Zigzag Mini too narrow for all three shows the close button alone (#1045).
+    var showsOnlyClose = false {
+        didSet { refreshHiddenTrafficLights() }
+    }
+
+    private func refreshHiddenTrafficLights() {
+        guard !fullScreenPhase.isMoving else { return }
+        let close = standardWindowButton(.closeButton)
+        buttons.forEach { $0.isHidden = (trafficLightsHidden || (showsOnlyClose && $0 !== close)) && !styleMask.contains(.fullScreen) }
+    }
 
     /// Moves the system buttons into our top row. AppKit re-lays them out on resize, so this runs often.
     func layoutTrafficLights() {
@@ -783,7 +799,7 @@ final class BrowserWindow: NSWindow {
     /// A picture of the three buttons, so they can travel with the sidebar while it slides.
     func trafficLightsImage() -> NSImage? {
         guard let close = standardWindowButton(.closeButton), let zoom = standardWindowButton(.zoomButton),
-              let titlebar = close.superview, !close.isHidden else { return nil }
+              let titlebar = close.superview, !close.isHidden, trafficLightsColumn == nil else { return nil }
         let rect = NSRect(x: close.frame.minX, y: close.frame.minY, width: zoom.frame.maxX - close.frame.minX, height: close.frame.height)
         guard let rep = titlebar.bitmapImageRepForCachingDisplay(in: rect) else { return nil }
         titlebar.cacheDisplay(in: rect, to: rep)
@@ -894,6 +910,12 @@ extension NSWindow {
         isOpaque = false
         hasShadow = shadow
         backgroundColor = shadow ? Self.seeThroughBackground : .clear
+    }
+
+    /// Opened from a full-screen window, or from Zigzag Mini over a full-screen app, it opens over it in the same Space.
+    func joinSpace(of parent: NSWindow) {
+        guard parent.styleMask.contains(.fullScreen) || parent.collectionBehavior.contains(.fullScreenAuxiliary) else { return }
+        collectionBehavior.insert(.fullScreenAuxiliary)
     }
 
     /// Places the system buttons with the close button's top left at `origin` (window coordinates from the top left).

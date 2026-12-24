@@ -106,7 +106,7 @@ protocol FindBarHost: AnyObject {
     var window: NSWindow? { get }
     /// The searched page's frame; the bar sits at its top right.
     var focusedPaneFrame: NSRect { get }
-    /// Height of a split pane header above the page; the bar sits below it.
+    /// Height of what's at the page's top (a split pane's header, a file's bar); the bar sits below it.
     var findBarHeaderHeight: CGFloat { get }
     /// View the bar is added to.
     var findBarOverlay: NSView { get }
@@ -124,7 +124,11 @@ extension FindBarHost {
 }
 
 extension BrowserWindowController: FindBarHost {
-    var findBarHeaderHeight: CGFloat { (root.card.showsHeader ? PaneHeaderView.height : 0) + promptTopRoom(for: nil) }
+    var findBarHeaderHeight: CGFloat {
+        // A file's bar counts the pane's strip in.
+        let overFile = (root.paneCards.first { $0.isFocusedPane } ?? root.card).fileBarRoom > 0
+        return (root.card.showsHeader && !overFile ? PaneHeaderView.height : 0) + promptTopRoom(for: nil)
+    }
     var findBarOverlay: NSView { root.overlay }
     var findBarIsCovered: Bool { commandBar.isVisible }
     var findablePDF: PDFViewerView? { selectedTab?.pdfViewer }
@@ -195,7 +199,7 @@ final class FindBarController: NSObject, NSTextFieldDelegate {
         let card = window.focusedPaneFrame
         let height = Tokens.Metric.findBarHeight
         let width = Tokens.Metric.findBarWidth
-        // Below a split pane's header, as far into the page as without one, clear of the header's buttons.
+        // Below a split pane's header or a file's bar, as far into the page as without one, clear of their buttons.
         let header = window.findBarHeaderHeight
         return NSRect(x: card.maxX - width - Tokens.Space.x3, y: card.minY + header + Tokens.Space.x3, width: width, height: height)
     }
@@ -346,6 +350,17 @@ final class FindBarController: NSObject, NSTextFieldDelegate {
             searched = window?.findableWebView
             searchedPDF = pdf
             pdfSearch?.cancel()
+            // Still on its way: nothing is said until it's here to search.
+            guard pdf.document != nil else {
+                pdf.onShown = { [weak self, weak pdf] in
+                    guard let self, let pdf, self.searchedPDF === pdf, !self.query.isEmpty else { return }
+                    self.search(backwards: false, fromStart: true)
+                }
+                showCount("")
+                nothingFound = false
+                layoutPanel()
+                return
+            }
             let query = query
             let work = DispatchWorkItem { [weak self, weak pdf] in
                 // The helper has the PDF's text: the count comes once it's answered, unless you've typed on since.
@@ -445,13 +460,16 @@ final class FindBarController: NSObject, NSTextFieldDelegate {
     }
     private var loadingWatch: NSKeyValueObservation?
 
+    /// The bar is finding in the PDF viewer here, whose count it shows, not the count of the page under it.
+    private var countsInPDF: Bool { searchedPDF != nil && searchedPDF === window?.findablePDF }
+
     /// `marking`: re-mark the matches too, as after a load.
     private func recount(in webView: WKWebView, marking: Bool = true) {
-        guard isVisible, searched === webView, !query.isEmpty, PageFind.isAvailable else { return }
+        guard isVisible, searched === webView, !countsInPDF, !query.isEmpty, PageFind.isAvailable else { return }
         let asked = query
         Task { @MainActor [weak self, weak webView] in
             guard let webView, let count = await PageFind.count(asked, in: webView) else { return }
-            guard let self, self.query == asked, self.searched === webView else { return }
+            guard let self, self.query == asked, self.searched === webView, !self.countsInPDF else { return }
             let place = self.place.flatMap { $0 < count ? $0 : nil }
             self.show(PageFind.Result(count: count, index: place))
             if marking, FindMarks.isAvailable { await self.refreshMarks(in: webView, found: count) }
@@ -670,7 +688,8 @@ class FloatingPanelView: NSView {
         return nil
     }
 
-    /// Left presses on the panel's bare surface, which the window otherwise swallows (used to drag the command bar).
+    /// Left presses on the panel's bare surface, which the window otherwise swallows: they drag the command bar,
+    /// and give a form or a question the keyboard.
     var onBarePress: ((NSEvent) -> Void)?
 
     private static func handlesPress(_ view: NSView) -> Bool {
@@ -1048,6 +1067,8 @@ final class ToastView: FloatingPanelView {
     let spinner = Spinner()
     /// The symbol it shows, to tell a new message from an update of the one up.
     var symbol: String?
+    /// Runs when it has left the screen.
+    var onGone: (() -> Void)?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -1071,6 +1092,13 @@ final class ToastView: FloatingPanelView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidMoveToSuperview() {
+        super.viewDidMoveToSuperview()
+        guard superview == nil, let onGone else { return }
+        self.onGone = nil
+        onGone()
+    }
 
     static let height = Tokens.Metric.toastHeight
 
@@ -1197,10 +1225,26 @@ enum Toast {
     }
 
     /// Hides this window's toast only if it's still the one for `owner`.
-    static func hide(for owner: AnyObject, in controller: BrowserWindowController) {
-        let state = state(for: controller.root.overlay)
+    static func hide(for owner: AnyObject, in controller: BrowserWindowController) { hide(for: owner, over: controller.root.overlay) }
+
+    /// The same, over `host`.
+    static func hide(for owner: AnyObject, over host: NSView) {
+        let state = state(for: host)
         guard state.owner === owner, state.toast?.dismissing == false else { return }
-        hide(in: controller)
+        hide(over: host)
+    }
+
+    /// Whether a toast that none of `owners` owns is up over `host`.
+    static func showsAnother(than owners: AnyObject?..., over host: NSView) -> Bool {
+        let state = state(for: host)
+        guard let toast = state.toast, toast.superview === host, !toast.dismissing else { return false }
+        guard let owner = state.owner else { return true }
+        return !owners.contains { $0 === owner }
+    }
+
+    /// Runs `work` once this window's toast has left the screen; another message shown in it meanwhile puts that off.
+    static func onceGone(in controller: BrowserWindowController, _ work: @escaping () -> Void) {
+        state(for: controller.root.overlay).toast?.onGone = work
     }
 
     /// The owner of this window's current toast, if any.
@@ -1212,13 +1256,13 @@ enum Toast {
 
     /// `closes` adds a close button, for offers. `owner`: for `hide(for:in:)`. `onClose`: runs when closed by its
     /// button.
+    @inline(never)
     static func show(_ text: String, symbol: String? = nil, action: (title: String, run: () -> Void)? = nil,
                      actionMenu: (() -> NSMenu?)? = nil, options: (() -> [MenuPanel.Entry])? = nil,
                      duration: TimeInterval = 1.3, closes: Bool = false, owner: AnyObject? = nil, announces: Bool = true,
                      onClose: (() -> Void)? = nil, in controller: BrowserWindowController, busy: Bool = false) {
         show(text, symbol: symbol, action: action, actionMenu: actionMenu, options: options, duration: duration, closes: closes, over: controller.root.overlay, area: area(in: controller),
-             busy: busy, announces: announces, onClose: onClose)
-        state(for: controller.root.overlay).owner = owner
+             busy: busy, announces: announces, owner: owner, onClose: onClose)
     }
 
     /// Over the page, or with the desk open, over the desk, clear of its search field.
@@ -1227,10 +1271,11 @@ enum Toast {
         // Under the bar of an AI app using the page, if there is one.
         var page = controller.root.cardFrame
         let reserved = AgentControl.shared.reservedHeight(in: controller)
-        // Under a split's pane strips, clear of their buttons, as the find bar is.
+        // Under a split's pane strips and a file's bar, clear of their buttons, as the find bar is.
         let strip = controller.root.card.showsHeader && !controller.root.card.liftsHeader ? PaneHeaderView.height : 0
-        page.origin.y += reserved + strip
-        page.size.height -= reserved + strip
+        let top = reserved + max(strip, controller.root.fileBarRoom)
+        page.origin.y += top
+        page.size.height -= top
         // Below any page question or top update note, never over them.
         return PageQuestions.area(page, below: PageQuestions.occupied(in: controller.root.overlay))
     }
@@ -1281,10 +1326,11 @@ enum Toast {
     }
 
     /// Shows a toast at the top center of `area` in any flipped view (also used by Passwords).
+    @inline(never)
     static func show(_ text: String, symbol: String? = nil, action: (title: String, run: () -> Void)? = nil,
                      actionMenu: (() -> NSMenu?)? = nil, options: (() -> [MenuPanel.Entry])? = nil,
                      duration: TimeInterval = 1.3, closes: Bool = false, over host: NSView, area: NSRect, busy: Bool = false,
-                     announces: Bool = true, onClose: (() -> Void)? = nil) {
+                     announces: Bool = true, owner: AnyObject? = nil, onClose: (() -> Void)? = nil) {
         let state = state(for: host)
         let toast: ToastView
         let isNew: Bool
@@ -1375,7 +1421,7 @@ enum Toast {
         }
         // A repeat that's still up (zoom 90% → 80%) only changes the number: it comes from a key, so nothing moves.
         state.toast = toast
-        state.owner = nil
+        state.owner = owner
         state.hideWork?.cancel()
         // Toasts with an action wait for the pointer to leave before going, however long it stays, so Undo never
         // slips away from under it.

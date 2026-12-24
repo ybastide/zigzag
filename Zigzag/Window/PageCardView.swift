@@ -338,6 +338,23 @@ final class PageCardView: NSView {
         needsLayout = true
     }
 
+    /// A section's page is unseen until its part is in place, so nothing else of the page, or the part elsewhere, shows.
+    var sectionIsPlaced = true { didSet { sectionClip.alphaValue = sectionIsPlaced ? 1 : 0 } }
+
+    /// The section as it was drawn, enlarged by this while its window is dragged: the page draws again once it ends.
+    var sectionStretch: CGFloat = 1 { didSet { if sectionStretch != oldValue { stretchSection() } } }
+
+    /// Enlarges from the clip's top left corner, where the section starts.
+    private func stretchSection() {
+        guard let layer = sectionClip.layer else { return }
+        let k = sectionStretch, size = sectionClip.bounds.size, anchor = layer.anchorPoint
+        Tokens.Motion.withoutAnimation {
+            layer.sublayerTransform = k == 1 ? CATransform3DIdentity
+                : CATransform3DTranslate(CATransform3DMakeScale(k, k, 1), (1 - k) / k * -anchor.x * size.width,
+                                         (1 - k) / k * (1 - anchor.y) * size.height, 0)
+        }
+    }
+
     /// Places the page holder in the section clip: the clip fills the room, and the holder keeps the capped web view
     /// frame for the layout's render scale, offset inside it so the measured element box fills the clip exactly.
     private func placeSection(_ holder: PageHolder, layoutSize: CGSize, crop: MiniSectionCrop?, in content: NSRect) {
@@ -358,6 +375,7 @@ final class PageCardView: NSView {
                                             renderScale: sectionLayoutScale, in: content)
         sectionClip.frame = layout.frame
         holder.frame = layout.holder
+        if sectionStretch != 1 { stretchSection() }
         if let page = holder.page, page.superview === holder, page.frame != holder.bounds {
             page.frame = holder.bounds
         }
@@ -732,6 +750,7 @@ final class PageCardView: NSView {
             // Under the header while it's on the card; lent to the bar, the header isn't here.
             if header.superview === clip { clip.addSubview(view, positioned: .below, relativeTo: header) } else { clip.addSubview(view) }
         }
+        tellFileBarRoom()
     }
 
     /// Out of sight under something opaque (the tab overview): the page is hidden, not just see-through, so WebKit
@@ -1463,10 +1482,18 @@ final class PageCardView: NSView {
     private let stripHolder = NSView()
     /// The room the strip takes: the page starts under it.
     private(set) var aiStripRoom: CGFloat = 0 {
-        didSet { if aiStripRoom != oldValue { onAIStripRoom?(stripSlide, Tokens.Motion.Role.drawer.timing) } }
+        didSet { if aiStripRoom != oldValue { onTopRoom?(stripSlide, Tokens.Motion.Role.drawer.timing) } }
     }
-    /// Told when the strip's room changes, with the slide it changes over (nil: at once), for what sits under it.
-    var onAIStripRoom: ((TimeInterval?, CAMediaTimingFunction) -> Void)?
+    /// The room a file's bar takes at the page's top, a split pane's strip over it counted in; 0 with no such bar, and
+    /// under Reader, which covers it.
+    var fileBarRoom: CGFloat {
+        guard overlay == nil, let bar = (webView as? BrowserWebView)?.owner?.fileBarHeight, bar > 0 else { return 0 }
+        return (headerOnCard ? PaneHeaderView.height : 0) + bar
+    }
+    private var toldFileBarRoom: CGFloat = 0
+    /// Told when the strip's or a file bar's room changes, with the slide it changes over (nil: at once), for what
+    /// sits under them.
+    var onTopRoom: ((TimeInterval?, CAMediaTimingFunction) -> Void)?
     private var stripSlide: TimeInterval?
     /// An AI app is at work in the shown page.
     var isUsedByApp = false { didSet { if isUsedByApp != oldValue { refreshColors() } } }
@@ -1618,10 +1645,18 @@ final class PageCardView: NSView {
         needsLayout = true
     }
 
+    private func tellFileBarRoom() {
+        let room = fileBarRoom
+        guard room != toldFileBarRoom else { return }
+        toldFileBarRoom = room
+        onTopRoom?(nil, Tokens.Motion.Role.drawer.timing)
+    }
+
     /// Puts the shown tab's PDF viewer (or Settings) over its page, or takes it away. Typing goes to it, as it did to
     /// the page.
     private func refreshDocument() {
         refreshFileHeader()
+        tellFileBarRoom()
         let owner = (webView as? BrowserWebView)?.owner
         let viewer: NSView? = owner?.pdfViewer ?? owner?.quickLookViewer ?? owner?.settingsView
         guard viewer !== document else { return }

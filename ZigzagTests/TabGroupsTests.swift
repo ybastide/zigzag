@@ -323,6 +323,43 @@ struct TabGroupRulesTests {
         }
     }
 
+    /// A link opened in front from a page of a split takes that page's pane. Closed after clicking into the other page
+    /// and back, it gives the pane back and you're on the page it came from, the split still on screen.
+    @Test func aLinksPageInASplitClosesBackToTheSplit() {
+        window { manager, t in
+            manager.makeSplit(t[0], with: t[1])
+            let link = manager.newTab(url: nil, spaceID: space, select: true, opener: t[1])
+            #expect(manager.panes(of: link).map(\.id) == [t[0].id, link.id])
+            manager.select(t[0])
+            manager.select(link)
+            manager.close(link)
+            #expect(link.isClosed)
+            #expect(manager.selectedTab === t[1])
+            #expect(manager.panes(of: t[1]).map(\.id) == [t[0].id, t[1].id])
+        }
+    }
+
+    /// From a pinned page or a favorite they go in at the top of the tabs, in the order they were opened; so do the
+    /// tabs an extension opens behind while it's the page you're on.
+    @Test func linksOpenedBehindFromAPinnedPageOrFavoriteKeepTheirOrder() throws {
+        let before = Library.shared.snapshot
+        defer { Library.shared.restore(before) }
+        try window { manager, _ in
+            let pinned = try #require(Library.shared.addBookmark(url: URL(string: "http://127.0.0.1:9/links/pinned")!, title: "Pinned", to: space))
+            let favorite = Library.shared.addFavorite(url: URL(string: "http://127.0.0.1:9/links/favorite")!, title: "Favorite",
+                                                      in: Library.shared.profileID(ofSpace: space))
+            for mark in [pinned, favorite] {
+                let already = manager.tabs(in: space).map(\.id)
+                manager.openBookmark(mark)
+                let page = try #require(manager.bookmarkTab(for: mark.id))
+                let links = (0..<3).map { _ in manager.newTab(url: nil, spaceID: space, select: false, opener: page).id }
+                #expect(manager.tabs(in: space).map(\.id) == links + already, "\(mark.title)")
+                let others = (0..<3).map { _ in manager.newTab(url: nil, spaceID: space, select: false).id }
+                #expect(manager.tabs(in: space).map(\.id) == others + links + already, "\(mark.title)")
+            }
+        }
+    }
+
     @Test func switchingTabsYourselfForgetsTheOpener() {
         window { manager, t in
             manager.select(t[1])
@@ -488,6 +525,328 @@ struct TabGroupRulesTests {
             controller.closeTab(nil)
             #expect(again.isClosed)
             #expect(manager.selectedTab === tabs[1])
+        }
+    }
+
+    /// The tab beside a pinned page moved to another space leaves alone: the pinned page stays on screen, whichever of
+    /// the two you were on.
+    @Test(arguments: [true, false]) func movingTheTabBesideAPinnedPageKeepsThatPageOnScreen(onThePinnedPage: Bool) throws {
+        try inWindow(["A", "B", "C"]) { controller, tabs in
+            let manager = controller.tabManager
+            let other = Library.shared.addSpace(name: "Other").id
+            let pinned = try #require(Library.shared.addBookmark(url: URL(string: "http://127.0.0.1:9/move/beside")!, title: "Pinned", to: space))
+            manager.openBookmark(pinned)
+            let page = try #require(manager.bookmarkTab(for: pinned.id))
+            manager.makeSplit(page, with: tabs[1])
+            if onThePinnedPage { manager.select(page) }
+            manager.moveTabToSpace(tabs[1], spaceID: other)
+            #expect(manager.tabs(in: other).map(\.id) == [tabs[1].id])
+            #expect(manager.currentSpaceID == space)
+            #expect(manager.selectedTab === page)
+            #expect(manager.panes(of: page).count == 1)
+        }
+    }
+
+    /// A favorite open here and removed in another window or on another Mac stays as a tab of its space like any other:
+    /// picked from another space it takes you back to its own, and ⌘W closes it.
+    @Test func aFavoriteRemovedElsewhereIsATabLikeAnyOther() throws {
+        try inWindow(["A"]) { controller, tabs in
+            let manager = controller.tabManager
+            let other = Library.shared.addSpace(name: "Other").id
+            let favorite = Library.shared.addFavorite(url: URL(string: "http://127.0.0.1:9/removed/favorite")!, title: "Favorite",
+                                                      in: Library.shared.profileID(ofSpace: space))
+            manager.openBookmark(favorite)
+            let page = try #require(manager.bookmarkTab(for: favorite.id))
+            Library.shared.removeBookmark(favorite.id)
+            #expect(manager.tabs(in: space).contains { $0 === page })
+            #expect(page.bookmarkID == nil && !page.isFavorite)
+            manager.switchToSpace(other)
+            manager.select(page)
+            #expect(manager.currentSpaceID == space && page.spaceID == space)
+            controller.closeTab(nil)
+            #expect(page.isClosed)
+            #expect(manager.tabs(in: space).map(\.id) == [tabs[0].id])
+        }
+    }
+
+    /// What happens to a tab after the pin its page was in left the library.
+    enum SinceThePinLeft: String, CaseIterable, Sendable { case nothing, moved, nested, grouped, split }
+
+    /// A pinned page and a favorite open in two windows, taken out in one and put back with ⌘Z: the page the other window
+    /// kept as a tab goes back in it, unless that tab was moved, nested, grouped or split since. That one stays a tab,
+    /// loose again and the library changed later too.
+    @Test(arguments: SinceThePinLeft.allCases) func aPinPutBackTakesItsPageBackInTheOtherWindow(since: SinceThePinLeft) throws {
+        try inWindow(["A"]) { controller, _ in
+            let there = TabManager(spaceID: space), stays = since != .nothing
+            defer { there.invalidate() }
+            let other = Tab(url: nil, title: "X", spaceID: space)
+            there.adopt([other], in: space)
+            let pinned = try #require(Library.shared.addBookmark(url: URL(string: "http://127.0.0.1:9/back/pinned")!, title: "Pinned", to: space))
+            let favorite = Library.shared.addFavorite(url: URL(string: "http://127.0.0.1:9/back/favorite")!, title: "Favorite",
+                                                      in: Library.shared.profileID(ofSpace: space))
+            let undo = controller.sidebarUndo
+            undo.groupsByEvent = false
+            defer { undo.groupsByEvent = true }
+            for mark in [pinned, favorite] {
+                controller.tabManager.openBookmark(mark)
+                there.openBookmark(mark)
+                let page = try #require(there.bookmarkTab(for: mark.id))
+                undo.beginUndoGrouping()
+                controller.removeKept(.pinned(mark.id))
+                undo.endUndoGrouping()
+                #expect(there.currentTabs.first === page && page.bookmarkID == nil, "\(mark.title)")
+                switch since {
+                case .nothing: break
+                case .moved: there.move(page, to: 1)
+                case .nested:
+                    there.move(other, to: 0)
+                    #expect(there.nest(page, deeper: true), "\(mark.title)")
+                case .grouped: there.makeGroup(with: [page], name: "Group")
+                case .split: there.makeSplit(other, with: page)
+                }
+                undo.undo()
+                #expect(controller.tabManager.bookmarkTab(for: mark.id) != nil, "\(mark.title)")
+                #expect(there.bookmarkTab(for: mark.id) === (stays ? nil : page), "\(mark.title)")
+                #expect(there.currentTabs.contains(where: { $0 === page }) == stays, "\(mark.title)")
+                #expect(there.selectedTab === page && page.isFavorite == (!stays && mark.id == favorite.id), "\(mark.title)")
+                switch since {
+                case .nothing, .moved: break
+                case .nested: there.nest(page, deeper: false)
+                case .grouped: there.setGroup(of: page, to: nil)
+                case .split: there.unsplit(page)
+                }
+                #expect(page.parentID == nil && page.groupID == nil && (!stays || there.split(for: page) == nil), "\(mark.title)")
+                Library.shared.addFolder(named: "Later", with: [], in: space)
+                #expect(there.bookmarkTab(for: mark.id) === (stays ? nil : page), "\(mark.title), later")
+            }
+        }
+    }
+
+    enum SinceThePinnedSplitLeft: String, CaseIterable, Sendable { case nothing, moved, swapped }
+
+    /// The same with a pinned split: both pages go back in it, still side by side, or both stay tabs if it was moved or
+    /// they traded places since.
+    @Test(arguments: SinceThePinnedSplitLeft.allCases) func aPinnedSplitPutBackIsWholeInTheOtherWindow(since: SinceThePinnedSplitLeft) throws {
+        try inWindow(["A"]) { controller, _ in
+            let there = TabManager(spaceID: space)
+            defer { there.invalidate() }
+            let marks = try ["a", "b"].map { try #require(Library.shared.addBookmark(url: URL(string: "http://127.0.0.1:9/back/\($0)")!, title: $0, to: space)) }
+            let layout = try #require(TabManager.SplitPair(ids: marks.map(\.id), shape: TileShape(regions: [.left, .right], column: 0.5)))
+            Library.shared.addPinnedSplits([PinnedSplit(layout: layout)], in: space)
+            there.openBookmark(marks[0])
+            let pages = try marks.map { try #require(there.bookmarkTab(for: $0.id)) }
+            controller.removeKept(.pinned(marks[0].id))
+            #expect(there.currentTabs.count == 2 && there.split(for: pages[0])?.ids == pages.map(\.id))
+            switch since {
+            case .nothing: break
+            case .moved: there.move(pages[0], to: 1)
+            case .swapped: there.swapSplit(for: pages[0])
+            }
+            controller.sidebarUndo.undo()
+            if since == .swapped { there.swapSplit(for: pages[0]) }
+            Library.shared.addFolder(named: "Later", with: [], in: space)
+            #expect(there.currentTabs.count == (since == .nothing ? 0 : 2) && there.split(for: pages[0])?.ids == pages.map(\.id))
+            #expect(zip(marks, pages).allSatisfy { there.bookmarkTab(for: $0.id) === (since == .nothing ? $1 : nil) })
+        }
+    }
+
+    /// Move to Space on the pinned page you're on: the window stays in the space and goes on as when the page closes, to
+    /// the tab beside it, else the page you were on before. One ⌘Z brings it back in front.
+    @Test(arguments: [true, false]) func movingThePinnedPageYouAreOnToAnotherSpaceGoesOnAsClosingItDoes(besideATab: Bool) throws {
+        try inWindow(["A", "B", "C"]) { controller, tabs in
+            let manager = controller.tabManager
+            let other = Library.shared.addSpace(name: "Other").id
+            let pinned = try #require(Library.shared.addBookmark(url: URL(string: "http://127.0.0.1:9/move/pinned")!, title: "Pinned", to: space))
+            manager.openBookmark(pinned)
+            let page = try #require(manager.bookmarkTab(for: pinned.id))
+            if besideATab { manager.makeSplit(page, with: tabs[2]) }
+            manager.select(tabs[1])
+            manager.select(page)
+            let undo = controller.sidebarUndo
+            undo.groupsByEvent = false
+            defer { undo.groupsByEvent = true }
+            undo.beginUndoGrouping()
+            controller.moveToSpace(.pinned(pinned.id), with: [], to: other)
+            undo.endUndoGrouping()
+            #expect(page.spaceID == other && !page.isClosed)
+            #expect(manager.currentSpaceID == space)
+            #expect(manager.selectedTab === (besideATab ? tabs[2] : tabs[1]))
+            #expect(manager.panes(of: page).count == 1)
+            undo.undo()
+            #expect(page.spaceID == space)
+            #expect(manager.selectedTab === page)
+            #expect(manager.panes(of: page).count == (besideATab ? 2 : 1))
+        }
+    }
+
+    /// The tab a space was on, closed or moved away while you're in another space (by sync, an extension, an AI app, a
+    /// drag, or a favorite closed there): the space goes on to its most recent tab, not the empty page.
+    @Test func aSpaceWhoseTabLeftWhileYouWereElsewhereShowsItsMostRecent() throws {
+        try inWindow(["A", "B", "C"]) { controller, tabs in
+            let manager = controller.tabManager
+            let other = Library.shared.addSpace(name: "Other").id
+            manager.select(tabs[2])
+            manager.select(tabs[1])
+            manager.switchToSpace(other)
+            manager.close(tabs[1])
+            #expect(manager.currentSpaceID == other && manager.selectedTab == nil)
+            #expect(manager.selectedTab(in: space) === tabs[2])
+            // A favorite chosen in both spaces, closed in the other one.
+            manager.switchToSpace(space)
+            let favorite = Library.shared.addFavorite(url: URL(string: "http://127.0.0.1:9/elsewhere/favorite")!, title: "Favorite",
+                                                      in: Library.shared.profileID(ofSpace: space))
+            manager.openBookmark(favorite)
+            manager.switchToSpace(other)
+            manager.openBookmark(favorite)
+            controller.closeTab(nil)
+            #expect(manager.currentSpaceID == other && manager.selectedTab == nil)
+            #expect(manager.selectedTab(in: space) === tabs[2])
+            // Carried by a drag to the space it opened.
+            manager.moveTabToSpace(tabs[2], spaceID: other)
+            #expect(manager.selectedTab(in: space) === tabs[0])
+            manager.switchToSpace(space)
+            #expect(manager.selectedTab === tabs[0])
+        }
+    }
+
+    /// A favorite chosen in two spaces belongs to the one you're in, however you got there: ⌘T then ⌘W comes back to
+    /// it, and ⌘W on it stays in the space.
+    @Test(arguments: [true, false]) func aFavoriteUsedInTwoSpacesClosesInTheSpaceYouAreIn(byDrag: Bool) throws {
+        try inWindow(["A", "B"]) { controller, tabs in
+            let manager = controller.tabManager
+            let other = Library.shared.addSpace(name: "Other").id
+            manager.adopt([Tab(url: nil, title: "C", spaceID: other)], in: other)
+            let favorite = Library.shared.addFavorite(url: URL(string: "http://127.0.0.1:9/two/favorite")!, title: "Favorite",
+                                                      in: Library.shared.profileID(ofSpace: space))
+            manager.openBookmark(favorite)
+            let page = try #require(manager.bookmarkTab(for: favorite.id))
+            manager.switchToSpace(other)
+            manager.openBookmark(favorite)
+            #expect(manager.currentSpaceID == other && page.spaceID == other)
+            // Back by a switch, or by a drag that opened the space and was dropped in it.
+            if byDrag {
+                manager.showSpaceKeepingPage(space)
+                controller.listDropFinished()
+            } else {
+                manager.switchToSpace(space)
+            }
+            #expect(manager.selectedTab === page && page.spaceID == space)
+            let opened = manager.newTab(url: nil, spaceID: space, select: true)
+            controller.closeTab(nil)
+            #expect(opened.isClosed)
+            #expect(manager.selectedTab === page)
+            controller.closeTab(nil)
+            #expect(page.isClosed)
+            #expect(manager.currentSpaceID == space)
+            #expect(manager.selectedTab === tabs[0])
+        }
+    }
+
+    /// ⌘Z of a change made in another space leaves the favorite you're on in the space you're in: ⌘W on it stays there.
+    @Test func undoLeavesTheFavoriteYouAreOnInTheSpace() throws {
+        try inWindow(["A", "B"]) { controller, tabs in
+            let manager = controller.tabManager
+            let other = Library.shared.addSpace(name: "Other").id
+            let favorite = Library.shared.addFavorite(url: URL(string: "http://127.0.0.1:9/two/undo")!, title: "Favorite",
+                                                      in: Library.shared.profileID(ofSpace: space))
+            manager.openBookmark(favorite)
+            let page = try #require(manager.bookmarkTab(for: favorite.id))
+            let before = manager.arrangement
+            manager.move(tabs[1], to: 0)
+            let after = manager.arrangement
+            manager.switchToSpace(other)
+            manager.openBookmark(favorite)
+            manager.restore(before, undoing: after)
+            #expect(manager.tabs(in: space).map(\.id) == tabs.map(\.id))
+            #expect(manager.currentSpaceID == other && manager.selectedTab === page)
+            controller.closeTab(nil)
+            #expect(page.isClosed && manager.currentSpaceID == other)
+        }
+    }
+
+    /// A split kept in Favorites, opened in another space than it was open in, stays side by side there when the library
+    /// changes.
+    @Test func aSplitFavoriteStaysWholeInAnotherSpace() throws {
+        try inWindow(["A"]) { controller, _ in
+            let manager = controller.tabManager
+            let other = Library.shared.addSpace(name: "Other").id
+            let marks = ["left", "right"].map { Bookmark(url: URL(string: "http://127.0.0.1:9/two/split/\($0)")!, title: $0) }
+            Library.shared.addFavoriteSplit(marks, as: PinnedSplit(left: marks[0].id, right: marks[1].id), in: Library.shared.profileID(ofSpace: space))
+            manager.openBookmark(marks[0])
+            let page = try #require(manager.bookmarkTab(for: marks[0].id))
+            let pair = manager.panes(of: page).map(\.id)
+            #expect(pair.count == 2)
+            manager.switchToSpace(other)
+            manager.openBookmark(marks[0])
+            Library.shared.addBookmark(url: URL(string: "http://127.0.0.1:9/two/pinned")!, title: "Pinned", to: other)
+            #expect(manager.selectedTab === page && manager.panes(of: page).map(\.id) == pair)
+        }
+    }
+
+    /// A favorite shown beside a tab of one space comes alone to another space, whether that space already had it chosen or
+    /// it's clicked there, and is beside the tab again back in the tab's space, whichever of the two you were on.
+    @Test(arguments: [true, false]) func aFavoriteBesideATabComesAloneToAnotherSpace(clicked: Bool) throws {
+        try inWindow(["A", "B"]) { controller, tabs in
+            let manager = controller.tabManager
+            let other = Library.shared.addSpace(name: "Other").id
+            let favorite = Library.shared.addFavorite(url: URL(string: "http://127.0.0.1:9/two/pair")!, title: "Favorite",
+                                                      in: Library.shared.profileID(ofSpace: space))
+            if !clicked {
+                manager.switchToSpace(other)
+                manager.openBookmark(favorite)
+                manager.switchToSpace(space)
+            }
+            manager.openBookmark(favorite)
+            let page = try #require(manager.bookmarkTab(for: favorite.id))
+            manager.makeSplit(page, with: tabs[1])
+            let pair = [page.id, tabs[1].id]
+            #expect(manager.panes(of: page).map(\.id) == pair)
+            for front in [page, tabs[1]] {
+                manager.select(front)
+                manager.switchToSpace(other)
+                if clicked { manager.openBookmark(favorite) }
+                #expect(manager.selectedTab === page && manager.panes(of: page).count == 1)
+                #expect(manager.tabs(in: space).map(\.id) == tabs.map(\.id))
+                // As a swipe shows them, before you're there.
+                #expect(manager.split(for: page, in: space)?.ids == pair)
+                Library.shared.addBookmark(url: URL(string: "http://127.0.0.1:9/two/pinned")!, title: "Pinned", to: other)
+                manager.switchToSpace(space)
+                #expect(manager.selectedTab === front)
+                #expect(manager.panes(of: page).map(\.id) == pair && manager.panes(of: tabs[1]).map(\.id) == pair)
+            }
+            // Closed in the other space, it's gone from beside the tab too.
+            manager.switchToSpace(other)
+            controller.closeTab(nil)
+            #expect(page.isClosed && manager.currentSpaceID == other)
+            manager.switchToSpace(space)
+            #expect(manager.selectedTab === tabs[1] && manager.split(for: tabs[1]) == nil)
+        }
+    }
+
+    /// A favorite put beside a tab here leaves the one it was beside in another space. The space of the tab it's beside,
+    /// removed by a change elsewhere, leaves it on its own.
+    @Test func aFavoriteIsBesideOneTabAtATime() throws {
+        try inWindow(["A", "B"]) { controller, tabs in
+            let manager = controller.tabManager
+            let other = Library.shared.addSpace(name: "Other").id
+            let elsewhere = Tab(url: nil, title: "C", spaceID: other)
+            manager.adopt([elsewhere], in: other)
+            let favorite = Library.shared.addFavorite(url: URL(string: "http://127.0.0.1:9/two/one")!, title: "Favorite",
+                                                      in: Library.shared.profileID(ofSpace: space))
+            manager.openBookmark(favorite)
+            let page = try #require(manager.bookmarkTab(for: favorite.id))
+            manager.makeSplit(page, with: tabs[1])
+            manager.switchToSpace(other)
+            manager.openBookmark(favorite)
+            manager.makeSplit(page, with: elsewhere)
+            #expect(manager.panes(of: page).map(\.id) == [page.id, elsewhere.id])
+            manager.switchToSpace(space)
+            #expect(manager.split(for: tabs[1]) == nil)
+            manager.openBookmark(favorite)
+            #expect(manager.panes(of: page).count == 1)
+            Library.shared.removeSpace(other)
+            #expect(elsewhere.isClosed && !page.isClosed)
+            #expect(manager.selectedTab === page && manager.split(for: page) == nil)
         }
     }
 

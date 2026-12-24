@@ -326,6 +326,34 @@ struct PageFullScreenTests {
         #expect(try await page("return document.fullscreenElement", in: webView) is NSNull)
     }
 
+    /// A page WebKit keeps for Back or Forward never starts again, so it gives everything back as it goes.
+    @Test func goingToAnotherPageLeavesFullScreen() async throws {
+        let heard = Heard()
+        let webView = await load(Self.page, heard: heard)
+        try await page("await document.getElementById('player').requestFullscreen()", in: webView)
+        #expect(heard.said.last == true)
+        let left = try await page("""
+        window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
+        const player = document.getElementById('player');
+        return [document.fullscreenElement, player.hasAttribute('data-zigzag-fullscreen'), getComputedStyle(player).position]
+        """, in: webView) as? [Any]
+        let values = try #require(left)
+        #expect(values[0] is NSNull)
+        #expect(values[1] as? Bool == false)
+        #expect(values[2] as? String == "relative")
+        #expect(heard.said.last == false)
+    }
+
+    /// The tab doesn't wait for the page to say so: the one that filled itself may already be asleep in WebKit's cache.
+    @Test func aNewPageInTheTabIsNeverInFullScreen() throws {
+        let tab = Tab(url: URL(string: "http://127.0.0.1:1/video"), spaceID: UUID())
+        let webView = tab.ensureWebView()
+        defer { tab.close() }
+        tab.isInPageFullScreen = true
+        tab.webView(webView, didCommit: nil)
+        #expect(!tab.isInPageFullScreen)
+    }
+
     /// A click or key gives one entry, as the spec's consumed user activation: asked again in the same one, from its
     /// fullscreenchange as Esc leaves, or right after its own exit, the page isn't filled and WebKit isn't asked.
     @Test func eachClickOrKeyFillsThePageOnce() async throws {
@@ -548,6 +576,80 @@ struct WholeScreenLayoutTests {
         // Setting it to what it already is says nothing.
         tab.isInPageFullScreen = false
         #expect(host.heard == [true, false])
+    }
+
+    /// A window already in full screen, so nothing asks macOS for the Space, whose first page has The Whole Screen.
+    private func withWholeScreen(_ manager: TabManager, _ tabs: [Tab], _ body: (BrowserWindowController) throws -> Void) throws {
+        manager.adopt(tabs, in: Library.shared.spaces[0].id)
+        manager.select(tabs[0])
+        let controller = BrowserWindowController(tabManager: manager, frame: NSRect(x: -6000, y: 200, width: 900, height: 600))
+        defer { controller.window?.close() }
+        let window = try #require(controller.window as? BrowserWindow)
+        window.fullScreenPhase = .fullScreen
+        tabs[0].isInPageFullScreen = true
+        #expect(controller.hasWholeScreen(tabs[0]))
+        #expect(controller.root.isImmersive)
+        try body(controller)
+    }
+
+    private func page(_ name: String) throws -> Tab {
+        Tab(url: try #require(URL(string: "https://page.invalid/\(name)")), title: name, spaceID: Library.shared.spaces[0].id)
+    }
+
+    /// ⌘W on the only tab while its video has the whole screen: the sidebar and bar come back around the empty page.
+    @Test func closingTheOnlyTabEndsTheWholeScreen() throws {
+        let manager = TabManager(spaceID: Library.shared.spaces[0].id)
+        defer { manager.invalidate() }
+        let video = try page("video")
+        try withWholeScreen(manager, [video]) { controller in
+            manager.close(video)
+            #expect(manager.selectedTab == nil)
+            #expect(!controller.hasWholeScreen(video))
+            #expect(!controller.root.isImmersive)
+        }
+    }
+
+    /// A page put beside a full-screen video: the video keeps filling, in its pane, and the window has its chrome back.
+    @Test func aVideoThatGoesIntoASplitKeepsItsFill() throws {
+        let manager = TabManager(spaceID: Library.shared.spaces[0].id)
+        defer { manager.invalidate() }
+        let video = try page("video"), beside = try page("beside")
+        try withWholeScreen(manager, [video, beside]) { controller in
+            manager.makeSplit(video, with: beside)
+            #expect(manager.selectedTab === beside)
+            #expect(video.isInPageFullScreen)
+            #expect(!controller.hasWholeScreen(video))
+            #expect(!controller.root.isImmersive)
+        }
+    }
+
+    /// Another tab instead: the video leaves its full screen as it leaves the screen.
+    @Test func aVideoYouLeaveLeavesItsFullScreen() throws {
+        let manager = TabManager(spaceID: Library.shared.spaces[0].id)
+        defer { manager.invalidate() }
+        let video = try page("video"), other = try page("other")
+        try withWholeScreen(manager, [video, other]) { controller in
+            manager.select(other)
+            #expect(!video.isInPageFullScreen)
+            #expect(!controller.hasWholeScreen(video))
+            #expect(!controller.root.isImmersive)
+        }
+    }
+
+    /// With tabs shared between windows, a full-screen video chosen in another window goes there, and the window it
+    /// left has its sidebar and bar back.
+    @Test func aVideoTakenByAnotherWindowEndsTheWholeScreenHere() throws {
+        let space = Library.shared.spaces[0].id
+        let store = TabStore()
+        let manager = TabManager(spaceID: space, store: store), there = TabManager(spaceID: space, store: store)
+        defer { there.invalidate(); manager.invalidate() }
+        let video = try page("video")
+        try withWholeScreen(manager, [video]) { controller in
+            there.select(video)
+            #expect(manager.selectedTab === video && manager.isShownElsewhere(video))
+            #expect(!controller.hasWholeScreen(video))
+            #expect(!controller.root.isImmersive)
+        }
     }
 
     /// Plain Esc in a window in macOS full screen with no page filling itself stays with the page (#942).

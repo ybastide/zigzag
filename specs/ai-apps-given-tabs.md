@@ -16,8 +16,9 @@ then reach only tabs you give them and the tabs they open.
   Test: GivenTabsTests.privateAndOwnPagesCantBeGiven
 - A private window, Zigzag's own pages, an empty tab or any choice but this one → nothing to give.
   Test: GivenTabsTests.privateAndOwnPagesCantBeGiven
-- A given tab → AI apps' pointer glyph (#631; it was sparkles) after its title in the sidebar, in the title's quieter ink, no stock tooltip; clicking it takes the tab back.
+- A given tab → AI apps' pointer glyph (#631; it was sparkles) after its title in the sidebar, in the title's quieter ink, no stock tooltip; clicking it takes the tab back. On a split's row it's after the title of the page you gave; in a part too tight for that beside the ×'s place it's at the part's end, stepping aside for the × and the ⌘ number, and a part that shows its icon alone has none.
   Test: AIAppsShots.shotsOfTheSettingAndARow
+  Test: AIUseStripShots.eachPageOfASplitHasItsOwnPointer
 - A given tab in front → the strip at the top of its page (#631, in place of the bar over the page) says you gave it to AI apps, with Take Back; while an app uses it, Take Back sits beside Stop.
   Test: GivenTabsTests.theBarSaysSoWithTakeBack
 
@@ -42,6 +43,21 @@ then reach only tabs you give them and the tabs they open.
   Test: GivenTabsTests.openTabNeedsAWindowOfYours
 - A tab an app opened → on the AI Apps profile, wherever it moves: signed in only to sites you allowed with request_sign_in, never as you; it doesn't come back after quitting or with Reopen Closed Tab. A tab you gave stays in your profile.
   Test: GivenTabsTests.appTabsAreNotSignedInAsYou
+- An app's click, key or typing opens a new tab or window from a tab it opened → a tab behind the one you're on, the app's too: on the AI Apps profile and within the same limits. Past them nothing opens, and the app is told.
+  Test: GivenTabsTests.anAppsClickInItsOwnTabOpensOneOfItsOwn
+  Test: GivenTabsTests.anAppsClickPastTheLimitOpensNothing
+- The same from a tab you gave → a tab behind the one you're on, in your profile and not given, its row sliding out while the sidebar is hidden; a site that always opens in a space opens there, and you stay where you are, with the command bar still open if it was.
+  Test: GivenTabsTests.anAppsClickInATabYouGaveOpensBehindYou
+  Test: GivenTabsTests.anAppsClickNeverTakesYouElsewhere
+- Such a page opens its window a moment after the app's click, with Zigzag Mini kept for its pop-ups → a tab behind all the same.
+  Test: GivenTabsTests.anAppsLateWindowOpensBehindWhateverIsKept
+- You click a link in one of those tabs, middle-click it or press ⌘↩ on it, or answer the page's question about a new window → it opens as it does from any tab, even while an app works there.
+  Test: GivenTabsTests.yourOwnClickOpensAsAlways
+  Test: GivenTabsTests.everyPressOfYoursIsYours
+  Test: GivenTabsTests.yourAnswerToAPagesQuestionIsYours
+- A new tab that a page on the AI Apps profile asks for itself, from a tab, a pop-up or Zigzag Mini → stays on that profile in your spaces, never signed in as you.
+  Test: GivenTabsTests.yourOwnClickOpensAsAlways
+  Test: GivenTabsTests.aPagesTabStaysOnTheAIAppsProfile
 
 ## When a grant ends
 - Take Back while a tool runs → the tool stops before it acts again, and its answer says nothing of where the tab went.
@@ -67,10 +83,23 @@ In every choice but their own window, in the background.
   Test: MCPUploadPageTests.dropsOnAZone
 - The first upload to a site → Zigzag's question on the tab names the app, the site and each file, and with one file where it really is, links followed; neither answer is the default: Return does nothing, Escape is Don't Allow, and Allow takes no click for its first second.
   Test: MCPUploadTests.theCardNamesTheAppSiteAndFiles
+- Several files → the question lists every one, a name on each line, a long one cut in its middle so its ending shows.
+  Test: MCPUploadTests.theCardShowsEveryFile
+- Two uploads asked at once → a question for each set of files, one after the other; Allow covers only the files its own question names. The very same upload asked twice shares one question.
+  Test: MCPUploadTests.eachSetOfFilesHasItsOwnQuestion
+  Test: MCPUploadTests.onlyTheSameUploadSharesAQuestion
 - Don't Allow, Escape, or no answer in 50 seconds → nothing is read or uploaded, and the app is told in plain words.
   Test: MCPUploadTests.deniedUploadSendsNothing
+- A page that was slow to load → the question waits only what's left of the minute a call may take, and the app is told how long that was.
+  Test: MCPUploadTests.theQuestionNeverOutlastsTheCall
+- Stop, Take Back or AI apps off while the question waits → it goes at once, nothing is uploaded, and nothing pressed on it is kept. One not up yet never comes up.
+  Test: MCPUploadTests.theQuestionGoesWithStopAndTakeBack
+  Test: MCPUploadTests.noQuestionOnceTheAppLostTheTab
+- Stop, Take Back or AI apps off after Allow, while the files are read → nothing reaches the page.
+  Test: MCPUploadTests.takenBackDuringTheReadUploadsNothing
 - Don't ask again for this site until Zigzag quits, checked → that app uploads to that site without asking until its session ends, Stop, Reset Key, AI apps off or quitting.
   Test: MCPUploadTests.allowedUploadSetsTheFiles
+  Test: MCPUploadTests.dontAskAgainAnswersTheQuestionBehind
 - A folder, a path that isn't whole, a file that isn't there or isn't a regular file, or one the account can't read → refused before anyone is asked, saying why.
   Test: MCPUploadFilesTests.refusedPaths
   Test: MCPUploadTests.deniedUploadSendsNothing
@@ -103,8 +132,10 @@ In every choice. It replaces the bar that floated over the page.
   Test: AIUseStripShots.toastsMoveWithTheStrip
 - Switching tabs → the strip comes and goes with its page at once; it slides only when an app starts or finishes on the tab in front.
   Test: AIUseStripShots.instantOnTabSwitches
-- While an app works in a tab → its card's edge is a thin line in the space's accent, and its sidebar row shows AI apps' moving pointer glyph after the title in the title's quieter ink, no stock tooltip, in every sidebar; on a tab you gave, clicking it takes the tab back.
+- While an app works in a tab → its card's edge is a thin line in the space's accent, and its sidebar row shows AI apps' moving pointer glyph after the title in the title's quieter ink, no stock tooltip, in every sidebar; on a tab you gave, clicking it takes the tab back, and on any other it goes to that tab, pressed with VoiceOver or the keyboard too. On a split's row it's after the title of the page the app is in, placed as on a page you gave, and that page's speaker stays where it is.
   Test: AIUseStripShots.theRowShowsItWhileItWorks
+  Test: AIUseStripShots.eachPageOfASplitHasItsOwnPointer
+  Test: AIUseStripShots.aPressOnAPointerPicksItsPage
 - No tool for 10 seconds, the app's session ending, or Stop → the strip says “*App* is done”, the edge and the row's pointer go, and a moment later the strip slides away and the page takes its room back; after the 10 seconds the tab stays in use for the five minutes, so nothing puts it away.
   Test: AIUseStripShots.doneThenGone
 - Stop, and Take Back on a tab you gave → on the strip whenever it shows, while it says done too.

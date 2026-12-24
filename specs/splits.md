@@ -105,6 +105,15 @@
 - A tab and a kept page (pinned, in a folder or a favorite), each in no split, brought side by side by Open in Split View, New Split View or a drop on the page → the two are shown together and nothing kept changes: the kept page stays kept as it was and the tab a tab. This is the one pair that isn't kept, the same for a pinned page and a favorite, whichever of the two you were on. It shows in the pinned page's row; beside a favorite or a pinned tile, the tab keeps its own row.
   Test: ItemConsistencyTests.everyActionComesOutTheSame
   Test: SplitDropTests.whatOpensSideBySide
+- Add to Favorites on either page of that pair → that page alone goes to Favorites: the tab leaves the kept page, which stays where it's kept; the kept page stays beside the tab. One ⌘Z puts it back.
+  Test: PageItemTests.addToFavoritesOnATabBesideAPinnedPageTakesThatPageAlone
+- Move to Space on the tab of that pair → the tab goes alone, and the kept page stays on screen, whichever of the two you were on.
+  Test: TabCloseSelectionTests.movingTheTabBesideAPinnedPageKeepsThatPageOnScreen
+- A favorite beside a tab, and you open that favorite in another space, or go to one where it's the page you were on → it shows there alone and the tab stays in its own space; back in that space, the two are side by side again. Closing the favorite, or putting it beside another tab, ends the pair.
+  Test: TabCloseSelectionTests.aFavoriteBesideATabComesAloneToAnotherSpace
+  Test: TabCloseSelectionTests.aFavoriteIsBesideOneTabAtATime
+- A favorite split open in one space, opened in another → it shows whole there, and pinning or moving something doesn't end it.
+  Test: TabCloseSelectionTests.aSplitFavoriteStaysWholeInAnotherSpace
 - That pair takes no third page. A tab dropped in its tab's middle on the page, or a kept page in its kept page's, takes that page's place.
   Test: SplitDropTests.thePairOnScreenOnlyTakesNoThird
 - A page dropped on the page beside a pinned or favorite split → it joins as on the split's row, kept there, up to four; in a page's middle it takes that page's place, and the page that was there stays kept on its own. A kept page dropped on the page beside another kept page → the two are a split kept where the one on screen is.
@@ -132,14 +141,19 @@
 ## Resizing
 - Plain drag on a line → the whole line moves; in a grid of four, ⇧-drag on either line moves only the segment between two pages.
   Test: DragZoneTests.aPlainDragMovesTheWholeLineAndShiftMovesOneSegment
+  It goes as far as the pointer, from where it was; the press alone moves nothing and leaves you in the page you're in.
+  Test: DragZoneTests.aLineGoesAsFarAsThePointer
+  Test: DragZoneTests.aPressOnTheLineKeepsThePageYoureIn
 - In a grid of four, one line is parted at a time → a parted line's segments drag on their own; the other line moves whole, even with ⇧.
   Test: TileLayoutTests.onlyShiftOrAPartedLineMovesASegmentAlone
 - Release a segment near the middle of a parted grid → it snaps to the middle, unless ⇧ is held.
   Test: DragZoneTests.aNearEvenLineSnapsOnReleaseUnlessShiftHoldsIt
 - Release a segment near the other segment of its line → it snaps there instead, whichever is nearer.
   Test: TileLayoutTests.aSegmentSnapsToTheOtherColumnsLineAndTheMiddle
-- Double-click a line → that line goes to the middle; lines the other way stay put.
+- Double-click a line → that line goes to the middle; lines the other way stay put. A slip of the pointer before the
+  second release doesn't take it back.
   Test: DragZoneTests.aPlainDragOutsideAPartedGridIsTheDragItAlwaysWas
+  Test: DragZoneTests.aDoubleClickOnALineOutlastsASlip
 - Drag a corner where lines meet → both lines move together, keeping the grab offset.
   Test: DragZoneTests.aCornerIsEasyToCatchAndNeverJumps
 - Reset Tile Layout on the pane strip (only when a line is parted) → every line back to the middle.
@@ -174,12 +188,24 @@
   Test: PaneHeaderTests.aFileShowsItsNameAndAWebPageItsAddress
 - Reader up over one page of a split, the other page focused → the address's Reader button shows it on, as the menu bar and Site Controls do; a press closes it.
   Test: ReaderInSplitTests.everyPlaceSaysReaderIsOnInTheOtherPane
+- Reader up over one page of a split, over to the other page and back → Reader stays on, and the article has the keyboard again.
+  Test: ReaderInSplitTests.goingBackToItsOwnPaneKeepsReader
+- Reader up over a page whose split is made, swapped, moved or parted → the article goes with its page to the pane it's in now; a page that leaves the screen takes Reader with it.
+  Test: ReaderInSplitTests.readerGoesWhereItsPageGoes
+  Test: ReaderInSplitTests.readerLeavesWithItsPage
+- With tabs shared between windows, Reader up and its page, or the one beside it, chosen in another window → Reader closes in the window the page left, and Show Here brings back the page itself.
+  Test: ReaderInSplitTests.readerClosesWhereAnotherWindowTakesItsPage
 - Show All Tabs (⇧⌘\) → a split's card shows each page as it rests in the window, scaled down: its strip as its card has it (none with the bars off), the page under it, and the gap and corners between them; the strips there are only pictures.
   Test: SpaceSwitchLookTests.theOverviewDrawsASplitsStripsAsTheyRest
+- ⌘-click or ⇧-click either page of a split's card there → the whole card is picked; a plain click with nothing picked opens the page clicked.
+  Test: TabSwitcherGridTests.eitherHalfOfASplitsCardPicksTheCard
+  Test: TabSwitcherGridTests.aPlainClickOnASplitsCardOpensTheHalfClicked
 
 ## Closing and suspending one page
 - Close one page of a split of two (⌘W, or × on its strip or row part) → the one left takes the split row's place as a plain tab.
   Test: SplitCloseTests.closingTheLeftPageLeavesTheOtherInItsPlace
   Test: EverydayFlowsTests.splitViewOpensClosesOnePageAndSeparates
+- ⌘W on a page a link opened in front from a page of a split, after going to the split's other page and back → the page the link came from is in its place again and you're on it, the split still on screen.
+  Test: TabCloseSelectionTests.aLinksPageInASplitClosesBackToTheSplit
 - Suspend Page on one page of a split → that page leaves the split and sleeps; the other stays shown.
   Test: SidebarRowMenuTests.onePageOfASplitSleepsAndTheOtherStaysShown

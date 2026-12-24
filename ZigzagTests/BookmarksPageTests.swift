@@ -23,7 +23,7 @@ struct BookmarksPageTests {
         return (store.tree(profile), { store.restore(before) })
     }
 
-    /// Stands in for the browser: answers from the store and keeps what the page asked for.
+    /// Stands in for the browser: answers from the store, deletes from it, and keeps what the page asked for.
     private final class Browser: NSObject, WKScriptMessageHandlerWithReply {
         var asked: [[String: Any]] = []
 
@@ -34,6 +34,11 @@ struct BookmarksPageTests {
             if action == "list" {
                 replyHandler(BookmarksPage.list(profile: BookmarksPageTests.profile, folder: (body["folder"] as? String).flatMap(UUID.init(uuidString:)),
                                                 query: body["query"] as? String ?? ""), nil)
+            } else if action == "delete" {
+                let ids = (body["ids"] as? [String] ?? []).compactMap(UUID.init(uuidString:))
+                BookmarkStore.shared.update(BookmarksPageTests.profile) { $0.remove(ids) }
+                message.webView?.evaluateJavaScript("window.zigzagRefresh()")
+                replyHandler(true, nil)
             } else {
                 replyHandler(true, nil)
             }
@@ -42,17 +47,19 @@ struct BookmarksPageTests {
         func asked(_ action: String) -> [[String: Any]] { asked.filter { $0["action"] as? String == action } }
     }
 
-    private func load() async throws -> (WKWebView, NSWindow, Browser) {
+    private func load(width: CGFloat = 900) async throws -> (WKWebView, NSWindow, Browser) {
         let browser = Browser()
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         configuration.userContentController.addScriptMessageHandler(browser, contentWorld: .page, name: BookmarksPage.Bridge.messageName)
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 900, height: 700), configuration: configuration)
+        let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: width, height: 700), configuration: configuration)
         window.contentView = webView
         webView.loadHTMLString(BookmarksPage.html(for: webView), baseURL: nil)
         for _ in 0..<100 where try await rows(webView).count < 3 { try await Task.sleep(for: .milliseconds(50)) }
+        // The search field takes the keyboard as the page first draws; on a busy Mac that's after the rows, and a row would lose it.
+        for _ in 0..<40 where try await run(webView, "return document.activeElement?.id") as? String != "query" { try await Task.sleep(for: .milliseconds(50)) }
         return (webView, window, browser)
     }
 
@@ -71,6 +78,13 @@ struct BookmarksPageTests {
             target.dispatchEvent(new KeyboardEvent('keydown', { key: '\(key)', shiftKey: \(shift), metaKey: \(meta), bubbles: true, cancelable: true }));
             await new Promise((r) => setTimeout(r, 30));
             """)
+    }
+
+    /// Shows a folder, and waits until `count` rows of it are drawn.
+    private func show(_ folder: UUID, in webView: WKWebView, rows count: Int) async throws {
+        _ = try await run(webView, "window.zigzagShowFolder('\(folder.uuidString)');")
+        for _ in 0..<100 where try await rows(webView).count != count { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(try await rows(webView).count == count)
     }
 
     private func settle() async throws { try await Task.sleep(for: .milliseconds(200)) }
@@ -99,6 +113,68 @@ struct BookmarksPageTests {
         #expect(try await rows(webView) == ["Plan", "Wiki"])
         let work = BookmarksPage.list(profile: Self.profile, folder: nil, query: "")
         #expect((work["folder"] as? String) == tree.bar.uuidString)
+        withExtendedLifetime(window) {}
+    }
+
+    /// With no room for the column, the heading is a button: its menu has every folder, the one shown checked, and
+    /// the one chosen shows in the list.
+    @Test func aNarrowPageKeepsItsWayBetweenFolders() async throws {
+        await BookmarkStoreTests.loaded()
+        let (tree, done) = Self.seed()
+        defer { done() }
+        let drawn = "return [document.querySelector('nav'), document.getElementById('folderButton')].map((e) => e.getClientRects().length > 0)"
+        let (wide, wideWindow, _) = try await load()
+        #expect(try await run(wide, drawn) as? [Bool] == [true, false])
+        let (webView, window, browser) = try await load(width: Tokens.Page.narrowWidth)
+        #expect(try await run(webView, drawn) as? [Bool] == [false, true])
+        let named = "return document.getElementById('folderButton').textContent"
+        #expect(try await run(webView, named) as? String == BookmarkStore.barName)
+        _ = try await run(webView, "document.getElementById('folderButton').click();")
+        try await settle()
+        #expect(browser.asked("folders").last?["folder"] as? String == tree.bar.uuidString)
+        // What the browser's menu does with the folder chosen.
+        _ = try await run(webView, "window.zigzagShowFolder('\(tree.other.uuidString)');")
+        try await settle()
+        #expect(try await rows(webView) == ["Recipes"])
+        #expect(try await run(webView, named) as? String == BookmarkStore.otherName)
+        var chosen: UUID?
+        let items = BookmarksPage.folderMenu(profile: Self.profile, shown: tree.other) { chosen = $0 }
+            .compactMap { entry -> MenuPanel.Item? in if case .item(let item) = entry { item } else { nil } }
+        #expect(items.map(\.title) == BookmarkPanel.folderChoices(in: tree).map(\.title))
+        #expect(items.map(\.isChecked) == [false, false, true])
+        items.first?.action()
+        #expect(chosen == tree.bar)
+        withExtendedLifetime((window, wideWindow)) {}
+    }
+
+    /// The column's folders are set as `ListItem` is in Settings: a list row's height and text, a gap between, the
+    /// chosen one's icon in the accent, and the first on the line of the heading beside it.
+    @Test func theFoldersAreSetAsSettingsPlacesAre() async throws {
+        await BookmarkStoreTests.loaded()
+        let (_, done) = Self.seed()
+        defer { done() }
+        let (webView, window, _) = try await load()
+        let found = try await run(webView, """
+            const boxes = [...document.querySelectorAll('.place')].map((p) => p.getBoundingClientRect());
+            const heading = document.createRange(); heading.selectNodeContents(document.getElementById('head'));
+            const text = heading.getBoundingClientRect();
+            return [boxes[0].height, parseFloat(getComputedStyle(document.querySelector('.place')).fontSize), boxes[1].top - boxes[0].bottom,
+                    boxes[0].top + boxes[0].height / 2 - text.top - text.height / 2];
+            """) as? [Double]
+        let measured = try #require(found)
+        let measures = measured.map { CGFloat($0) }
+        #expect(measures[0] == Tokens.Page.rowHeight)
+        #expect(measures[1] == Tokens.TypeSize.row)
+        #expect(measures[2] == Tokens.Metric.rowGap)
+        #expect(abs(measures[3]) < 1, "the first folder's middle is \(measures[3])pt off the heading's")
+        let colors = try await run(webView, """
+            const probe = document.createElement('span'); probe.style.color = 'var(--accent)'; document.body.append(probe);
+            const accent = getComputedStyle(probe).color; probe.remove();
+            return [accent, ...[...document.querySelectorAll('.place .glyph')].map((g) => getComputedStyle(g).color)];
+            """) as? [String]
+        #expect(colors?.count == 4)
+        #expect(colors?[1] == colors?[0])
+        #expect(colors?[2] != colors?[0])
         withExtendedLifetime(window) {}
     }
 
@@ -138,6 +214,28 @@ struct BookmarksPageTests {
         let (webView, window, _) = try await load()
         _ = try await run(webView, "const q = document.getElementById('query'); q.value = 'example'; q.dispatchEvent(new Event('input')); await new Promise((r) => setTimeout(r, 400));")
         #expect(try await rows(webView).count == 5)
+        withExtendedLifetime(window) {}
+    }
+
+    /// Return before the search typed is drawn opens its first match, never a row of the list shown before (#1057).
+    @Test func returnRightAfterTypingOpensTheMatch() async throws {
+        await BookmarkStoreTests.loaded()
+        let (tree, done) = Self.seed()
+        defer { done() }
+        let (webView, window, browser) = try await load()
+        // At once, then with the search asked for and not answered yet.
+        for (title, wait) in [("Wiki", 0), ("Recipes", 120)] {
+            _ = try await run(webView, """
+                const q = document.getElementById('query');
+                q.focus(); q.value = '\(title)'; q.dispatchEvent(new Event('input'));
+                if (\(wait)) await new Promise((r) => setTimeout(r, \(wait)));
+                q.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+                """)
+            try await settle()
+            let match = try #require(tree.allPages.first { $0.title == title })
+            #expect(browser.asked("open").last?["ids"] as? [String] == [match.id.uuidString])
+        }
+        #expect(browser.asked("open").count == 2)
         withExtendedLifetime(window) {}
     }
 
@@ -181,6 +279,66 @@ struct BookmarksPageTests {
         withExtendedLifetime(window) {}
     }
 
+    /// A long list drawn again after a change stays where it was scrolled (#1057).
+    @Test func aChangeKeepsALongListsPlace() async throws {
+        await BookmarkStoreTests.loaded()
+        let (tree, done) = Self.seed()
+        defer { done() }
+        var ids: [UUID] = []
+        BookmarkStore.shared.update(Self.profile) { tree in
+            for i in 0..<700 {
+                let item = BookmarkItem.page(URL(string: "https://long.example.com/\(i)")!, title: "Page \(i)")
+                tree.add(item, to: tree.other)
+                ids.append(item.id)
+            }
+        }
+        let (webView, window, _) = try await load()
+        try await show(tree.other, in: webView, rows: 200)
+        // Select All draws every row, as scrolling down does.
+        let before = try await run(webView, "window.zigzagSelectAll(); scrollTo(0, document.querySelectorAll('#rows .row')[600].offsetTop); return scrollY;") as? Double
+        #expect((before ?? 0) > 500 * Tokens.Page.rowHeight)
+        BookmarkStore.shared.update(Self.profile) { $0.remove([ids[600]]) }
+        let after = try await run(webView, "await window.zigzagRefresh(); document.body.offsetHeight; return scrollY;") as? Double
+        #expect(after == before)
+        // Another folder starts with its first rows only.
+        try await show(tree.bar, in: webView, rows: 3)
+        try await show(tree.other, in: webView, rows: 200)
+        #expect(try await run(webView, "return scrollY") as? Double == 0)
+        withExtendedLifetime(window) {}
+    }
+
+    /// ⌘A from the search field or a button: Esc and Delete act on every row it chose (#1057).
+    @Test func afterSelectAllDeleteAndEscActOnEveryRow() async throws {
+        await BookmarkStoreTests.loaded()
+        let (tree, done) = Self.seed()
+        defer { done() }
+        let (webView, window, browser) = try await load()
+        for start in ["window.zigzagFocusSearch()", "document.getElementById('moreButton').focus()"] {
+            _ = try await run(webView, "\(start); window.zigzagSelectAll();")
+            #expect(try await rows(webView) == ["Docs*", "Work*", "Café news*"])
+            try await press(webView, "Escape")
+            #expect(try await rows(webView) == ["Docs", "Work", "Café news"])
+        }
+        _ = try await run(webView, "window.zigzagFocusSearch(); window.zigzagSelectAll();")
+        // Esc that closes the ⋯ menu leaves them chosen.
+        _ = try await run(webView, "document.getElementById('moreButton').click();")
+        try await press(webView, "Escape")
+        #expect(try await rows(webView) == ["Docs*", "Work*", "Café news*"])
+        // Return opens nothing, as no row has the keyboard.
+        _ = try await run(webView, "document.activeElement.blur();")
+        try await press(webView, "Enter")
+        try await press(webView, "Enter", meta: true)
+        #expect(browser.asked("open").isEmpty)
+        // A bookmark that comes in after ⌘A isn't one of them.
+        BookmarkStore.shared.update(Self.profile) { $0.add(.page(URL(string: "https://new.example.com/")!, title: "New"), to: tree.bar) }
+        _ = try await run(webView, "await window.zigzagRefresh();")
+        try await press(webView, "Backspace")
+        try await settle()
+        #expect((browser.asked("delete").last?["ids"] as? [String])?.count == 3)
+        #expect(try await rows(webView) == ["New*"])
+        withExtendedLifetime(window) {}
+    }
+
     @Test func deletingTakesTheChosenAndUndoPutsThemBack() async throws {
         await BookmarkStoreTests.loaded()
         let (controller, done) = BookmarkStoreTests.window()
@@ -205,6 +363,86 @@ struct BookmarksPageTests {
         try await press(webView, "ArrowDown")
         try await press(webView, "Backspace")
         #expect((browser.asked("delete").last?["ids"] as? [String])?.count == 1)
+        withExtendedLifetime(window) {}
+    }
+
+    /// After Delete the next row has the keyboard as well as the choice, so the keys carry on from it (#1057).
+    @Test func deletingCarriesOnFromTheNextRow() async throws {
+        await BookmarkStoreTests.loaded()
+        let (_, done) = Self.seed()
+        defer { done() }
+        let (webView, window, browser) = try await load()
+        try await press(webView, "ArrowDown")
+        for (key, left) in [("Backspace", ["Work*", "Café news"]), ("ArrowDown", ["Work", "Café news*"]), ("Backspace", ["Work*"]), ("Backspace", [])] {
+            try await press(webView, key)
+            try await settle()
+            #expect(try await rows(webView) == left)
+        }
+        #expect(browser.asked("delete").count == 3)
+        withExtendedLifetime(window) {}
+    }
+
+    /// A change made elsewhere draws the list again: the row with the keyboard keeps it, and what's chosen stays (#1057).
+    @Test func aChangeElsewhereLeavesTheKeyboardOnItsRow() async throws {
+        await BookmarkStoreTests.loaded()
+        let (tree, done) = Self.seed()
+        defer { done() }
+        let (webView, window, _) = try await load()
+        try await press(webView, "ArrowDown")
+        try await press(webView, "ArrowDown", shift: true)
+        BookmarkStore.shared.update(Self.profile) { $0.add(.page(URL(string: "https://new.example.com/")!, title: "New"), to: tree.bar, at: 0) }
+        _ = try await run(webView, "await window.zigzagRefresh();")
+        #expect(try await rows(webView) == ["New", "Docs*", "Work*", "Café news"])
+        try await press(webView, "ArrowDown", shift: true)
+        #expect(try await rows(webView) == ["New", "Docs*", "Work*", "Café news*"])
+        // With its own row gone, the first one still chosen has the keys.
+        BookmarkStore.shared.update(Self.profile) { tree in tree.remove(tree.allPages.filter { $0.title == "Café news" }.map(\.id)) }
+        _ = try await run(webView, "await window.zigzagRefresh();")
+        try await press(webView, "ArrowUp")
+        #expect(try await rows(webView) == ["New*", "Docs", "Work"])
+        withExtendedLifetime(window) {}
+    }
+
+    /// The mouse down on a row, as a drag starts, chooses it without giving it the keyboard: Delete does nothing (#1057).
+    @Test func aRowPressedWithTheMouseLeavesDeleteAlone() async throws {
+        await BookmarkStoreTests.loaded()
+        let (_, done) = Self.seed()
+        defer { done() }
+        let (webView, window, browser) = try await load()
+        let down = "document.activeElement.blur(); document.querySelectorAll('#rows .row')[2].dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));"
+        _ = try await run(webView, down)
+        #expect(try await rows(webView) == ["Docs", "Work", "Café news*"])
+        try await press(webView, "Backspace")
+        // The same when another row had the keyboard as the list was drawn again.
+        try await press(webView, "ArrowDown")
+        _ = try await run(webView, "await window.zigzagRefresh(); \(down)")
+        #expect(try await rows(webView) == ["Docs", "Work", "Café news*"])
+        try await press(webView, "Backspace")
+        #expect(browser.asked("delete").isEmpty)
+        withExtendedLifetime(window) {}
+    }
+
+    /// A change while you type in the page beside this one, in a split, leaves the keyboard there (#1057).
+    @Test func aChangeLeavesTheKeyboardInThePageBeside() async throws {
+        await BookmarkStoreTests.loaded()
+        let (tree, done) = Self.seed()
+        defer { done() }
+        let (webView, window, _) = try await load()
+        let beside = WKWebView(frame: webView.frame)
+        let both = NSView(frame: webView.frame)
+        window.contentView = both
+        both.addSubview(webView)
+        both.addSubview(beside)
+        #expect(window.makeFirstResponder(webView))
+        try await press(webView, "ArrowDown")
+        #expect(window.makeFirstResponder(beside))
+        BookmarkStore.shared.update(Self.profile) { $0.add(.page(URL(string: "https://new.example.com/")!, title: "New"), to: tree.bar, at: 0) }
+        _ = try await run(webView, "await window.zigzagRefresh();")
+        try await settle()
+        #expect(window.firstResponder === beside)
+        // Back on the list, the keys carry on from the same row.
+        try await press(webView, "ArrowDown")
+        #expect(try await rows(webView) == ["New", "Docs", "Work*", "Café news"])
         withExtendedLifetime(window) {}
     }
 

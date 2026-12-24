@@ -72,9 +72,9 @@ enum BookmarkExchange {
             guard BookmarkAddress.canBookmark(page.url) else { continue }
             let target = folder(Array(page.folders.prefix(32)), under: page.onBar ? tree.bar : tree.other)
             if known[target] == nil {
-                known[target] = Set(tree.children(of: target).compactMap { $0.url.map(BookmarkAddress.key) })
+                known[target] = Set(tree.children(of: target).compactMap { $0.url.map(BookmarkAddress.keyWithFragment) })
             }
-            let key = BookmarkAddress.key(page.url)
+            let key = BookmarkAddress.keyWithFragment(page.url)
             guard known[target]?.insert(key).inserted == true else { continue }
             if let id = tree.add(.page(page.url, title: page.title), to: target) {
                 added.pages.append(id)
@@ -170,10 +170,10 @@ enum BookmarkExchange {
         let choice = DropdownButton()
         choice.options = found.map { DropdownButton.Option(title: $0.name, image: ImportCoordinator.Source(kind: $0.kind, name: $0.name, bundleID: $0.bundleID).icon) }
             + [DropdownButton.Option(title: String(localized: "Bookmarks File…", comment: "The last choice in the sheet that imports bookmarks: an HTML bookmarks file exported from another browser, chosen next."),
-                                     image: Tokens.Symbol.image("doc", size: Tokens.Symbol.row))]
+                                     image: Tokens.Symbol.image("doc"))]
         FormSheet.show(in: controller.root.overlay, title: String(localized: "Import Bookmarks", comment: "Title of the sheet that imports bookmarks from another browser or a file."), symbol: "square.and.arrow.down",
                        message: String(localized: "A browser’s bookmarks bar comes into your Bookmarks Bar and the rest into Other Bookmarks. Nothing already here is added twice.", comment: "Under the title of the sheet that imports bookmarks."),
-                       rows: [FormSheet.Row(label: String(localized: "bookmarks.import-from", defaultValue: "From", comment: "Label of the menu of browsers in the sheet that imports bookmarks: where they come from."), view: choice, fills: true)],
+                       rows: [FormSheet.Row(label: String(localized: "bookmarks.import-from", defaultValue: "From", comment: "Label of the menu of browsers in the sheet that imports bookmarks: where they come from."), view: choice)],
                        confirmTitle: String(localized: "Import", comment: "Button of the sheet that imports bookmarks.")) { [weak controller] confirmed in
             guard confirmed, let controller else { return }
             if found.indices.contains(choice.selectedIndex) {

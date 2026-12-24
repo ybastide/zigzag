@@ -293,6 +293,53 @@ struct MCPUploadTests {
         try await body(controller, manager, folder)
     }
 
+    private func until(_ seconds: Double = 5, _ condition: () -> Bool) async -> Bool {
+        for _ in 0..<Int(seconds / 0.02) {
+            if condition() { return true }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        return condition()
+    }
+
+    /// `base` loaded in a tab in front and given to AI apps, for the real card.
+    private func front(_ base: URL, in manager: TabManager) async -> Tab {
+        let tab = manager.newTab(url: base, select: true)
+        let page = tab.ensureWebView()
+        #expect(await until(10) { !page.isLoading && page.title == "Upload" })
+        AgentControl.shared.give(tab, isPrivate: false)
+        return tab
+    }
+
+    /// Small files at `names` in `folder`, their paths.
+    private func write(_ names: [String], in folder: URL) throws -> [String] {
+        try names.map { name in
+            let file = folder.appendingPathComponent(name)
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("hello".utf8).write(to: file)
+            return file.path
+        }
+    }
+
+    /// Allow on the card showing, pressed until it takes it (not in its first second).
+    private func allow(remember: Bool = false, in controller: BrowserWindowController) async {
+        let waiting = PermissionPrompt.questionsWaiting(in: controller)
+        #expect(await until {
+            PermissionPrompt.debugAnswer(PermissionAnswer(action: "allow", remember: remember), in: controller)
+            return PermissionPrompt.questionsWaiting(in: controller) < waiting
+        })
+    }
+
+    private final class Access { var isOn = true }
+
+    /// Every permission question in the window, up or waiting its turn.
+    private func cards(in controller: BrowserWindowController) -> [PermissionPrompt] {
+        controller.promptOverlay.subviews.compactMap { $0 as? PermissionPrompt }.filter { !$0.dismissing }
+    }
+
+    private func file(_ name: String, in folder: URL) -> MCPUploadFiles.File {
+        MCPUploadFiles.File(url: folder.appendingPathComponent(name), name: name, size: 5, type: "text/plain")
+    }
+
     private func said(_ result: MCPToolResult) -> String {
         result.content.compactMap { $0["text"]?.string }.joined() + (result.structured?.text ?? "")
     }
@@ -335,7 +382,7 @@ struct MCPUploadTests {
                 MCPUpload.testAnswer = { _, _ in answer }
                 let result = await MCPBrowser.run(.upload(Scripting.id(for: tab.id), .selector("#one"), paths: [path]), client: app)
                 #expect(result.isError)
-                #expect(said(result) == (answer == .declined ? MCPUploadText.declined(site: "127.0.0.1") : MCPUploadText.unanswered(site: "127.0.0.1")))
+                #expect(said(result) == (answer == .declined ? MCPUploadText.declined(site: "127.0.0.1") : MCPUploadText.unanswered(site: "127.0.0.1", after: 50)))
             }
             let seen = try await tab.webView?.evaluateJavaScript("seen") as? [String]
             #expect(seen == [])
@@ -345,6 +392,257 @@ struct MCPUploadTests {
             #expect(refused.isError && said(refused).contains("never uploads from"))
             let folderRefused = await MCPBrowser.run(.upload(Scripting.id(for: tab.id), nil, paths: [folder.path]), client: app)
             #expect(folderRefused.isError && said(folderRefused).contains("is a folder"))
+        }
+    }
+
+    /// Two uploads asked at once: Allow covers only the files its card names, and the others get a card of their own.
+    @Test func eachSetOfFilesHasItsOwnQuestion() async throws {
+        let server = try PageServer(MCPUploadPageTests.form)
+        let base = try await server.start()
+        defer { server.stop() }
+        try await withWindow { controller, manager, folder in
+            let tab = await front(base, in: manager)
+            let id = Scripting.id(for: tab.id)
+            // Several files in each, and one name in two folders.
+            for (these, those) in [(["a.txt", "b.txt"], ["c.txt", "d.txt"]), (["one/report.txt"], ["two/report.txt"])] {
+                let paths = try write(these, in: folder), others = try write(those, in: folder)
+                let first = Task { await MCPBrowser.run(.upload(id, .selector("#many"), paths: paths), client: app) }
+                #expect(await until { PermissionPrompt.isShowing(in: controller) })
+                let second = Task { await MCPBrowser.run(.upload(id, .selector("#many"), paths: others), client: app) }
+                #expect(await until { PermissionPrompt.questionsWaiting(in: controller) == 2 }, "\(those) shared the card of \(these)")
+                await allow(in: controller)
+                let allowed = await first.value
+                #expect(!allowed.isError, "\(said(allowed))")
+                #expect(await until { PermissionPrompt.isShowing(in: controller) })
+                PermissionPrompt.debugAnswer(PermissionAnswer(action: "deny", remember: false), in: controller)
+                #expect(said(await second.value) == MCPUploadText.declined(site: "127.0.0.1"))
+            }
+            let seen = try await tab.webView?.evaluateJavaScript("seen") as? [String]
+            #expect(seen == ["many:2", "many:1"])
+        }
+    }
+
+    /// The height `label`'s whole text takes at its width.
+    private func needed(_ label: Label) -> CGFloat {
+        let probe = NSTextField(wrappingLabelWithString: label.stringValue)
+        probe.font = label.font
+        return probe.sizeThatFits(NSSize(width: label.frame.width, height: 10_000)).height
+    }
+
+    /// The card is as tall as its files need: a line for each of ten, and all of a question with one long name.
+    @Test func theCardShowsEveryFile() async throws {
+        let server = try PageServer(MCPUploadPageTests.form)
+        let base = try await server.start()
+        defer { server.stop() }
+        try await withWindow { controller, manager, folder in
+            let tab = await front(base, in: manager)
+            let origin = try #require(SiteOrigin.of(base))
+            let ten = (1...10).map { "Report \($0).pdf" }, long = "Quarterly report for the whole finance team, signed copy.pdf"
+            for names in [ten, [long]] {
+                let files = names.map { MCPUploadFiles.File(url: folder.appendingPathComponent($0), name: $0, size: 5, type: "application/pdf") }
+                let app = MCPClient(key: "upload-test", name: "An App With Quite a Long Name")
+                let asked = Task { await MCPUpload.ask(client: app, origin: origin, site: "uploads.example.com", files: files, tab: tab, in: controller) { true } }
+                #expect(await until { PermissionPrompt.isShowing(in: controller) })
+                let card = try #require(controller.promptOverlay.subviews.compactMap { $0 as? PermissionPrompt }.first { !$0.isHidden && !$0.dismissing })
+                card.layoutSubtreeIfNeeded()
+                // A panel holds its parts in its surface.
+                let parts = card.subviews.flatMap(\.subviews)
+                let labels = parts.compactMap { $0 as? Label }
+                let question = try #require(labels.first { $0.stringValue.hasSuffix("uploads.example.com?") })
+                #expect(question.frame.height >= needed(question), "\(question.frame) needs \(needed(question))")
+                if names.count > 1 {
+                    let list = try #require(labels.first { $0.stringValue == names.joined(separator: "\n") })
+                    #expect(list.frame.height >= needed(list), "\(list.frame) needs \(needed(list))")
+                    #expect(list.frame.minY >= question.frame.maxY)
+                    let buttons = parts.compactMap { $0 as? PillButton }
+                    #expect(buttons.count == 2 && buttons.allSatisfy { $0.frame.minY >= list.frame.maxY && $0.frame.maxY <= card.bounds.maxY })
+                } else {
+                    #expect(question.stringValue.contains(long))
+                    let place = try #require(labels.first { $0.stringValue.hasPrefix("uploads.example.com\n") })
+                    #expect(place.frame.height >= needed(place), "\(place.frame) needs \(needed(place))")
+                }
+                PermissionPrompt.debugAnswer(nil, in: controller)
+                #expect(await asked.value == .declined)
+            }
+        }
+    }
+
+    /// In the lower page of a split, ten files' card moves up so its answers stay in the window; a short one stays at
+    /// its page's top.
+    @Test func theCardStaysInTheWindow() async throws {
+        let server = try PageServer(MCPUploadPageTests.form)
+        let base = try await server.start()
+        defer { server.stop() }
+        try await withWindow { controller, manager, folder in
+            let above = try #require(manager.selectedTab)
+            let tab = await front(base, in: manager)
+            manager.makeSplit(above, with: tab, vertical: true)
+            controller.window?.setContentSize(NSSize(width: 900, height: 540))
+            controller.root.layoutSubtreeIfNeeded()
+            let origin = try #require(SiteOrigin.of(base))
+            let window = controller.promptOverlay.bounds, gap = Tokens.Space.x3
+            for count in [1, 10] {
+                let files = (1...count).map { file("Report \($0).txt", in: folder) }
+                let asked = Task { await MCPUpload.ask(client: app, origin: origin, site: "127.0.0.1", files: files, tab: tab, in: controller) { true } }
+                #expect(await until { PermissionPrompt.isShowing(in: controller) })
+                let card = try #require(cards(in: controller).first)
+                let page = try #require(controller.pageFrame(showing: tab))
+                let top = page.minY + controller.promptTopRoom(for: tab) + gap
+                #expect(page.minY > window.midY - gap, "\(page) isn't the lower page of \(window)")
+                #expect(card.frame.minY >= gap && card.frame.maxY <= window.maxY - gap, "\(count): \(card.frame) in \(window)")
+                #expect(count == 1 ? card.frame.minY == top : card.frame.minY < top, "\(count): \(card.frame) from \(top)")
+                PermissionPrompt.debugAnswer(nil, in: controller)
+                #expect(await asked.value == .declined)
+            }
+        }
+    }
+
+    /// The very same upload asked twice shares one card; another app, site or file never does.
+    @Test func onlyTheSameUploadSharesAQuestion() {
+        func key(_ paths: [String], app: MCPClient, origin: String = "https://example.com") -> String {
+            MCPUpload.answerKey(client: app, origin: origin, files: paths.map {
+                MCPUploadFiles.File(url: URL(fileURLWithPath: $0), name: ($0 as NSString).lastPathComponent, size: 5, type: "text/plain")
+            })
+        }
+        let one = key(["/x/report.pdf"], app: app)
+        #expect(one == key(["/x/report.pdf"], app: app))
+        #expect(one != key(["/y/report.pdf"], app: app))
+        #expect(one != key(["/x/report.pdf", "/y/report.pdf"], app: app))
+        #expect(one != key(["/x/report.pdf"], app: app, origin: "https://other.example"))
+        #expect(one != key(["/x/report.pdf"], app: MCPClient(key: "another", name: app.name)))
+    }
+
+    /// Don't ask again, checked while another upload to the site waits behind: that one is allowed with it, its card
+    /// never up.
+    @Test func dontAskAgainAnswersTheQuestionBehind() async throws {
+        let server = try PageServer(MCPUploadPageTests.form)
+        let base = try await server.start()
+        defer { server.stop() }
+        try await withWindow { controller, manager, folder in
+            let tab = await front(base, in: manager)
+            let id = Scripting.id(for: tab.id)
+            let paths = try write(["a.txt", "b.txt"], in: folder), others = try write(["c.txt"], in: folder)
+            let first = Task { await MCPBrowser.run(.upload(id, .selector("#many"), paths: paths), client: app) }
+            #expect(await until { PermissionPrompt.isShowing(in: controller) })
+            let second = Task { await MCPBrowser.run(.upload(id, .selector("#many"), paths: others), client: app) }
+            #expect(await until { cards(in: controller).count == 2 })
+            let behind = try #require(cards(in: controller).first { $0.isHidden })
+            await allow(remember: true, in: controller)
+            #expect(behind.isHidden)
+            #expect(await until { PermissionPrompt.questionsWaiting(in: controller) == 0 })
+            PermissionPrompt.debugAnswer(nil, in: controller)
+            let results = [await first.value, await second.value]
+            #expect(results.allSatisfy { !$0.isError }, "\(results.map(said))")
+        }
+    }
+
+    /// The question waits 50 seconds, or what a slow page left of the call, and says how long it was.
+    @Test func theQuestionNeverOutlastsTheCall() async throws {
+        let now = Date()
+        #expect(MCPUploadFiles.answerTime(since: now, now: now) == 50)
+        #expect(MCPUploadFiles.answerTime(since: now.addingTimeInterval(-20), now: now) == 35)
+        #expect(MCPUploadFiles.answerTime(since: now.addingTimeInterval(-45), now: now) == 10)
+        #expect(MCPUploadFiles.answerTime(since: now.addingTimeInterval(-90), now: now) == 0)
+        #expect(MCPUploadText.unanswered(site: "example.com", after: 34.8).contains("in 35 seconds"))
+        let server = try PageServer(MCPUploadPageTests.form)
+        let base = try await server.start()
+        defer { server.stop() }
+        try await withWindow { controller, manager, folder in
+            let tab = await front(base, in: manager)
+            let file = MCPUploadFiles.File(url: folder.appendingPathComponent("notes.txt"), name: "notes.txt", size: 5, type: "text/plain")
+            let origin = try #require(SiteOrigin.of(base))
+            let asked = Task { await MCPUpload.ask(client: app, origin: origin, site: "127.0.0.1", files: [file], tab: tab, in: controller, wait: 1) { true } }
+            #expect(await until { PermissionPrompt.isShowing(in: controller) })
+            #expect(await until { !PermissionPrompt.isShowing(in: controller) })
+            PermissionPrompt.debugAnswer(nil, in: controller)
+            #expect(await asked.value == .unanswered)
+        }
+    }
+
+    /// AI apps turned off, or the tab taken back, while the question is up: it goes, and nothing is uploaded or kept.
+    @Test func theQuestionGoesWithStopAndTakeBack() async throws {
+        let server = try PageServer(MCPUploadPageTests.form)
+        let base = try await server.start()
+        defer { server.stop() }
+        try await withWindow { controller, manager, folder in
+            let tab = await front(base, in: manager)
+            let id = Scripting.id(for: tab.id), origin = try #require(SiteOrigin.of(base))
+            let path = folder.appendingPathComponent("notes.txt").path
+            let control = AgentControl.shared
+            let ends: [() -> Void] = [{ control.takeBack(tab.id) }, { control.reset() }]
+            for end in ends {
+                control.give(tab, isPrivate: false)
+                let upload = Task { await MCPBrowser.run(.upload(id, .selector("#one"), paths: [path]), client: app) }
+                #expect(await until { PermissionPrompt.isShowing(in: controller) })
+                end()
+                #expect(!PermissionPrompt.isShowing(in: controller))
+                PermissionPrompt.debugAnswer(nil, in: controller)
+                let result = await upload.value
+                #expect(result.isError && said(result) == MCPSafety.message(.notGiven), "\(said(result))")
+            }
+            // Allow, pressed just as the app loses the tab, keeps nothing for later.
+            let access = Access()
+            let file = MCPUploadFiles.File(url: URL(fileURLWithPath: path), name: "notes.txt", size: 5, type: "text/plain")
+            let asked = Task { await MCPUpload.ask(client: app, origin: origin, site: "127.0.0.1", files: [file], tab: tab, in: controller) { access.isOn } }
+            #expect(await until { PermissionPrompt.isShowing(in: controller) })
+            access.isOn = false
+            await allow(remember: true, in: controller)
+            #expect(await asked.value == .declined)
+            #expect(!control.mayUpload(app, to: origin))
+            let seen = try await tab.webView?.evaluateJavaScript("seen") as? [String]
+            #expect(seen == [])
+        }
+    }
+
+    /// The app lost the tab before its question was asked, or while it waited behind another: no card comes up for it.
+    @Test func noQuestionOnceTheAppLostTheTab() async throws {
+        let server = try PageServer(MCPUploadPageTests.form)
+        let base = try await server.start()
+        defer { server.stop() }
+        try await withWindow { controller, manager, folder in
+            let tab = await front(base, in: manager)
+            let origin = try #require(SiteOrigin.of(base))
+            let access = Access()
+            @MainActor func ask(_ name: String, wait: TimeInterval) async -> MCPUpload.Answer {
+                await MCPUpload.ask(client: app, origin: origin, site: "127.0.0.1", files: [file(name, in: folder)], tab: tab, in: controller,
+                                    wait: wait) { access.isOn }
+            }
+            let first = Task { await ask("a.txt", wait: 30) }
+            #expect(await until { PermissionPrompt.isShowing(in: controller) })
+            let second = Task { await ask("b.txt", wait: 30) }
+            #expect(await until { cards(in: controller).count == 2 })
+            let behind = try #require(cards(in: controller).first { $0.isHidden })
+            access.isOn = false
+            PermissionPrompt.debugAnswer(nil, in: controller)
+            #expect(behind.isHidden)
+            #expect(await first.value == .declined)
+            #expect(await second.value == .declined)
+
+            var asked = false
+            let waiting = PermissionPrompt.waitingChanged.observe { if PermissionPrompt.questionsWaiting(in: controller) > 0 { asked = true } }
+            defer { waiting.cancel() }
+            #expect(await ask("c.txt", wait: 1) == .declined)
+            #expect(!asked)
+        }
+    }
+
+    /// The tab taken back after Allow, while the files are read: nothing reaches the page.
+    @Test func takenBackDuringTheReadUploadsNothing() async throws {
+        let server = try PageServer(MCPUploadPageTests.form)
+        let base = try await server.start()
+        defer { server.stop() }
+        try await withWindow { controller, manager, folder in
+            let tab = await front(base, in: manager)
+            // Runs once the tool waits for the files.
+            MCPUpload.testAnswer = { _, _ in
+                Task { AgentControl.shared.takeBack(tab.id) }
+                return .allowed
+            }
+            let path = folder.appendingPathComponent("notes.txt").path
+            let result = await MCPBrowser.run(.upload(Scripting.id(for: tab.id), .selector("#one"), paths: [path]), client: app)
+            #expect(result.isError && said(result) == MCPSafety.message(.notGiven), "\(said(result))")
+            let seen = try await tab.webView?.evaluateJavaScript("seen") as? [String]
+            #expect(seen == [])
         }
     }
 
@@ -384,22 +682,27 @@ struct MCPUploadTests {
 
     /// The same question about other files isn't answered by the first one's card.
     @Test func differentFilesAskApart() {
-        let key = MCPUpload.answerKey(origin: "https://example.com", files: [file("/x/a/report.pdf")])
-        #expect(key == MCPUpload.answerKey(origin: "https://example.com", files: [file("/x/a/report.pdf")]))
-        #expect(key != MCPUpload.answerKey(origin: "https://example.com", files: [file("/x/b/report.pdf")]))
-        #expect(key != MCPUpload.answerKey(origin: "https://example.org", files: [file("/x/a/report.pdf")]))
+        let app = MCPClient(key: "upload-test", name: "Test App")
+        let key = MCPUpload.answerKey(client: app, origin: "https://example.com", files: [file("/x/a/report.pdf")])
+        #expect(key == MCPUpload.answerKey(client: app, origin: "https://example.com", files: [file("/x/a/report.pdf")]))
+        #expect(key != MCPUpload.answerKey(client: app, origin: "https://example.com", files: [file("/x/b/report.pdf")]))
+        #expect(key != MCPUpload.answerKey(client: app, origin: "https://example.org", files: [file("/x/a/report.pdf")]))
     }
 
     /// The card: the app, the site and the files in its words; no default answer, and Allow waits a second.
     @Test func theCardNamesTheAppSiteAndFiles() {
         #expect(MCPUploadWords.question(app: "Test App", site: "example.com", files: ["report.pdf"]) == "Let Test App upload “report.pdf” to example.com")
         #expect(MCPUploadWords.question(app: nil, site: "example.com", files: ["a.png", "b.png"]) == "Let an AI app upload these files to example.com")
-        #expect(MCPUploadWords.detail(site: "example.com", files: [file("/x/a.png"), file("/x/b.png")]) == "a.png, b.png")
+        #expect(MCPUploadWords.detail(site: "example.com", files: [file("/x/a.png"), file("/x/b.png")]) == "a.png\nb.png")
         // One file: the site and where the file really is, not the link's name, with ~ for the home folder.
         #expect(MCPUploadWords.detail(site: "example.com", files: [file("/x/real.txt", name: "link.txt")]) == "example.com\n/x/real.txt")
         #expect(MCPUploadWords.detail(site: "example.com", files: [file(NSHomeDirectory() + "/Documents/report.pdf")]) == "example.com\n~/Documents/report.pdf")
-        let long = MCPUploadWords.location("/start/" + String(repeating: "folder/", count: 40) + "report.pdf")
-        #expect(long.count == 70 && long.hasPrefix("/start/") && long.contains("…") && long.hasSuffix("/report.pdf"))
+        let place = MCPUploadWords.location("/start/" + String(repeating: "folder/", count: 40) + "report.pdf")
+        #expect(place.count == 70 && place.hasPrefix("/start/") && place.contains("…") && place.hasSuffix("/report.pdf"))
+        // A long name keeps its ending, and no name makes a line of its own.
+        let long = String(repeating: "a", count: 240) + ".pdf"
+        #expect(MCPUploadWords.clipped(long).count == 60 && MCPUploadWords.clipped(long).hasSuffix("a.pdf"))
+        #expect(MCPUploadWords.detail(site: "example.com", files: [file("/x/" + long), file("/x/b.png", name: "b\nc.png")]) == long + "\nb c.png")
         #expect(SignInCard.allowDelay == 1)
         // Escape is Don't Allow (nothing answered is no); Return answers only on a card with a default.
         #expect(PermissionPrompt.keyAction(keyCode: 53, modified: false, focused: false) == .cancel)

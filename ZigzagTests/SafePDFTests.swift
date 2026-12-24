@@ -15,7 +15,8 @@ import WebKit
 
     /// A PDF drawn with CoreGraphics: a red square at each page's top left, a line of text, a web link over the text
     /// on page 1 and a link to page 2, and contents. Pages 300 by 400 points.
-    static func pdf(pages: Int = 2, title: String? = "Zigzag Test", text: String = "Hello world") -> Data {
+    static func pdf(pages: Int = 2, title: String? = "Zigzag Test", text: String = "Hello world",
+                    link: URL = URL(string: "https://example.com/a")!) -> Data {
         let data = NSMutableData()
         var box = CGRect(x: 0, y: 0, width: 300, height: 400)
         var info: [CFString: Any] = [:]
@@ -32,7 +33,7 @@ import WebKit
             context.textPosition = CGPoint(x: 40, y: 260)
             CTLineDraw(second, context)
             if page == 0 {
-                context.setURL(URL(string: "https://example.com/a")! as CFURL, for: CGRect(x: 40, y: 295, width: 100, height: 25))
+                context.setURL(link as CFURL, for: CGRect(x: 40, y: 295, width: 100, height: 25))
                 context.setDestination("second" as CFString, for: CGRect(x: 40, y: 100, width: 100, height: 40))
             }
             if page == 1 { context.addDestination("second" as CFString, at: CGPoint(x: 0, y: 200)) }
@@ -1024,6 +1025,58 @@ import WebKit
         #expect(info.pageSizes.count == 2)
         // Not an address the viewer fetches.
         #expect(await PDFViewerView.load(URL(string: "ftp://example.com/a.pdf")!, from: webView, userAgent: nil) == nil)
+    }
+
+    /// The viewer showing `data` as the PDF at `address`, in a window out of sight.
+    @MainActor private func viewer(_ address: String, _ data: Data) async throws -> (PDFViewerView, NSWindow) {
+        let viewer = PDFViewerView(url: try #require(URL(string: address)), isPrivate: false)
+        let window = NSWindow(contentRect: NSRect(x: -6000, y: 200, width: 800, height: 600), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = viewer
+        let (document, info) = try #require(await PDFViewerView.open(data))
+        viewer.show(document, info: info)
+        return (viewer, window)
+    }
+
+    /// The saved places in PDFs, put back as they were after `body`.
+    @MainActor private func withPlaces(_ body: () async throws -> Void) async rethrows {
+        let before = PDFViewerView.takePlaces()
+        defer { _ = PDFViewerView.takePlaces(); PDFViewerView.putBackPlaces(before) }
+        try await body()
+    }
+
+    /// PDFs told apart only by the address's query each open where you left them, and the query is never saved.
+    @Test @MainActor func pdfsAtOneAddressKeepTheirOwnPlaces() async throws {
+        try await withPlaces {
+            func places() -> [String: Any] { (UserDefaults.standard.dictionary(forKey: "pdfPlaces") ?? [:]).filter { $0.key.hasPrefix("https://example.com/pdf") } }
+            let paper = Self.pdf(pages: 4), other = Self.pdf(pages: 5)
+            let (read, first) = try await viewer("https://example.com/pdf?id=AAA&token=secret", paper)
+            defer { first.close() }
+            read.pdfView.go(toPage: 2, y: nil, animated: false)
+            for _ in 0..<60 where !places().values.contains(where: { ($0 as? [Any])?.first as? Int == 2 }) { try await Task.sleep(for: .milliseconds(50)) }
+            #expect(places().count == 1 && places().keys.allSatisfy { !$0.contains("AAA") && !$0.contains("secret") })
+            let (unread, second) = try await viewer("https://example.com/pdf?id=BBB", other)
+            defer { second.close() }
+            #expect(unread.pdfView.currentPage == 0)
+            // The same file again, signed in anew.
+            let (again, third) = try await viewer("https://example.com/pdf?id=AAA&token=newer", paper)
+            defer { third.close() }
+            #expect(again.pdfView.currentPage == 2)
+        }
+    }
+
+    /// A place kept before each PDF at an address had its own goes to the first one opened there, once.
+    @Test @MainActor func anOlderPlaceGoesToTheFirstPDFOpenedAtItsAddress() async throws {
+        try await withPlaces {
+            UserDefaults.standard.set(["https://example.com/pdf": [2, 1_000.0]], forKey: "pdfPlaces")
+            let (first, one) = try await viewer("https://example.com/pdf?id=AAA", Self.pdf(pages: 4))
+            defer { one.close() }
+            #expect(first.pdfView.currentPage == 2)
+            let (second, two) = try await viewer("https://example.com/pdf?id=BBB", Self.pdf(pages: 5))
+            defer { two.close() }
+            #expect(second.pdfView.currentPage == 0)
+            #expect(UserDefaults.standard.dictionary(forKey: "pdfPlaces")?["https://example.com/pdf"] == nil)
+        }
     }
 
     /// A file past the limit isn't read in to find out: its size says so. (A sparse file: nothing written.)

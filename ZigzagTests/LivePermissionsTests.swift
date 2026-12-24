@@ -64,6 +64,28 @@ struct LivePermissionsTests {
         #expect(heard.contains { $0.0 == .location && $0.1 == site })
     }
 
+    /// Forget and Reset All… in Settings reach the open pages, as a change to Ask does.
+    @Test func forgettingInSettingsReachesTheOpenPages() async throws {
+        let suite = "zigzag-live-permissions-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        let was = SitePermissions.defaults
+        SitePermissions.defaults = defaults
+        defer {
+            SitePermissions.defaults = was
+            defaults.removePersistentDomain(forName: suite)
+        }
+        for forget in [{ SitePermissions.forgetEverything(origin: site, profile: Profile.defaultID) },
+                       { SitePermissions.forgetAll(profile: Profile.defaultID) }] {
+            SitePermissions.setChoice(.block, for: .location, origin: site, profile: Profile.defaultID)
+            var heard: [(SitePermission, String)] = []
+            let token = SitePermissions.choiceChanged.observe { heard.append(($0, $1)) }
+            defer { token.cancel() }
+            forget()
+            #expect(heard.contains { $0.0 == .location && $0.1 == site })
+            #expect(LivePermissions.isAllowedNow(.location, origin: site, profile: Profile.defaultID) == nil)
+        }
+    }
+
     @Test func onlyABlockTakesSomethingAway() async throws {
         // Ask and Reset Permissions end nothing the page holds: it's asked on its next request. A Block cuts, an
         // Allow hands back.
@@ -86,6 +108,47 @@ struct LivePermissionsTests {
         SitePermissions.setChoice(.block, for: .camera, origin: site, profile: Profile.defaultID)
         SitePermissions.reset(origin: site, profile: Profile.defaultID)
         #expect(LivePermissions.isAllowedNow(.camera, origin: site, profile: Profile.defaultID) == nil)
+    }
+
+    /// An embedded frame's kept Don't Allow is its own: the site's Allow still reaches its pages as an Allow.
+    @Test func anEmbeddedFramesNoLeavesTheSitesAllow() async throws {
+        let suite = "zigzag-live-permissions-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        let was = SitePermissions.defaults
+        SitePermissions.defaults = defaults
+        defer {
+            SitePermissions.defaults = was
+            defaults.removePersistentDomain(forName: suite)
+        }
+        let profile = Profile.defaultID, frame = site + "|embed:https://maps.example.net"
+        for (permission, kind) in [(SitePermission.camera, "camera"), (.microphone, "microphone"), (.location, "location")] {
+            SitePermissions.rememberAnswer(PermissionAnswer(action: "deny", remember: true), subject: kind, origin: frame,
+                                           tab: nil, isPrivate: false, profile: profile)
+            #expect(LivePermissions.isAllowedNow(permission, origin: site, profile: profile) == nil)
+            SitePermissions.rememberAnswer(PermissionAnswer(action: "allow", remember: true), subject: kind, origin: site,
+                                           tab: nil, isPrivate: false, profile: profile)
+            #expect(LivePermissions.isAllowedNow(permission, origin: site, profile: profile) == true)
+            #expect(SitePermissions.action(kind, origin: frame, profile: profile) == "deny")
+            // Block in Site Controls is the site's own, and still cuts.
+            SitePermissions.setChoice(.block, for: permission, origin: site, profile: profile)
+            #expect(LivePermissions.isAllowedNow(permission, origin: site, profile: profile) == false)
+        }
+    }
+
+    /// An Allow given for the page only, by it or by a frame on it, doesn't come back once the site was blocked.
+    @Test func aBlockEndsTheAnswersGivenOnThePage() throws {
+        let tab = Tab(url: URL(string: site + "/"), spaceID: UUID())
+        tab.ensureWebView()
+        let frame = site + "|embed:https://call.example.net"
+        for key in [site, frame] {
+            tab.permissionAnswers.note(true, key: key, kind: "camera")
+            tab.permissionAnswers.note(true, key: key, kind: "microphone")
+        }
+        LivePermissions.apply(.camera, origin: site, to: try #require(LivePermissions.Page(tab: tab)), allowed: false)
+        for key in [site, frame] {
+            #expect(tab.permissionAnswers.answer(key: key, kind: "camera") == nil)
+            #expect(tab.permissionAnswers.answer(key: key, kind: "microphone") == true)
+        }
     }
 
     @Test func aBlockClosesTheCallsThatAreUp() async throws {
@@ -159,6 +222,22 @@ struct LiveBlockTests {
         return webView
     }
 
+    /// Runs `body` on the site's page in an installed app's window, one of the app's open pages, so a kept answer
+    /// changing reaches it as it does in use.
+    private func withInstalledApp(_ body: (Tab, WKWebView) async throws -> Void) async throws {
+        try await scratch {
+            LivePermissions.start()
+            let space = Library.shared.spaces[0].id
+            // Its own id: an app asked for again right after its window closed doesn't open.
+            let app = WebApp(id: UUID().uuidString, name: "Meet", url: URL(string: site + "/")!,
+                             profileID: Library.shared.profileID(ofSpace: space), spaceID: space, bundlePath: "/nonexistent/Meet.app", created: Date())
+            WebAppWindowController.show(app)
+            let controller = try #require(WebAppWindowController.controller(for: app.id))
+            defer { controller.window?.close() }
+            try await body(controller.tab, load("", in: controller.tab))
+        }
+    }
+
     /// Evaluates `script` until it gives `wanted`, or two seconds pass; returns the last answer.
     private func poll(_ script: String, in webView: WKWebView, until wanted: String) async throws -> String {
         var answer = ""
@@ -219,6 +298,16 @@ struct LiveBlockTests {
         #expect(try await poll("window.peer.signalingState", in: webView, until: "closed") == "closed")
     }
 
+    /// An installed app's window is reached by a kept Block as a tab is.
+    @Test func aBlockReachesAnInstalledAppsPage() async throws {
+        guard WebRTCProtection.isAvailable, !WebRTCProtection.isOn else { return }
+        try await withInstalledApp { tab, webView in
+            _ = try await webView.evaluateJavaScript("window.peer = new RTCPeerConnection(); 1")
+            SitePermissions.setChoice(.block, for: .webRTC, origin: site, profile: tab.profile.id)
+            #expect(try await poll("window.peer.signalingState", in: webView, until: "closed") == "closed")
+        }
+    }
+
     @Test func aRememberedDontAllowReachesOtherTabs() async throws {
         try await scratch {
             var heard: [(SitePermission, String)] = []
@@ -233,6 +322,32 @@ struct LiveBlockTests {
                                            origin: site + "|embed:https://zoom.example.com", tab: nil, isPrivate: false, profile: Profile.defaultID)
             // An embedded frame's own answer ends nothing live: cutting the page would end the page's own call.
             #expect(heard.isEmpty)
+        }
+    }
+
+    /// The open page's `Notification.permission` follows every change, so Ask after a Block lets it ask again.
+    @Test func anOpenPageHearsItsNotificationAnswerChange() async throws {
+        try await withInstalledApp { (tab, webView) async throws in
+            #expect(try await poll("Notification.permission", in: webView, until: "default") == "default")
+            for (choice, wanted) in [(PermissionChoice.block, "denied"), (.ask, "default"), (.allow, "granted")] {
+                SitePermissions.setChoice(choice, for: .notifications, origin: site, profile: tab.profile.id)
+                #expect(try await poll("Notification.permission", in: webView, until: wanted) == wanted)
+            }
+        }
+    }
+
+    /// Reset Permissions after an answer given for the page only: the open page can ask again too.
+    @Test func resetPermissionsLetsThePageAskForNotificationsAgain() async throws {
+        try await withInstalledApp { tab, webView in
+            let panel = try #require(SitePanel.forTesting(tab: tab))
+            defer { panel.close() }
+            for (allowed, told) in [(false, "denied"), (true, "granted")] {
+                tab.permissionAnswers.note(allowed, key: site, kind: PermissionSubject.notifications)
+                _ = try await webView.evaluateJavaScript("Notification.requestPermission(); 1")
+                #expect(try await poll("Notification.permission", in: webView, until: told) == told)
+                panel.debugPermissionRow("reset")
+                #expect(try await poll("Notification.permission", in: webView, until: "default") == "default")
+            }
         }
     }
 

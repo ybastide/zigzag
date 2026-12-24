@@ -386,7 +386,7 @@ struct ReaderToggleTests {
 
 /// Reader up over one page of a split, with the other page focused: the address's button, the menu bar and Site
 /// Controls all say it's on, since pressing any of them closes it.
-@MainActor
+@MainActor @Suite(.serialized)
 struct ReaderInSplitTests {
     @Test func everyPlaceSaysReaderIsOnInTheOtherPane() throws {
         let before = Library.shared.snapshot
@@ -414,6 +414,150 @@ struct ReaderInSplitTests {
         button.onClick?(NSEvent())
         #expect(!controller.isShowingReader)
         #expect(!button.isSelected)
+    }
+
+    /// Its page went to another address while you were in the other half: back on it, Reader is gone, not on the old story.
+    @Test func readerGoesOnceItsPageMovedOnBehindTheOtherPane() async throws {
+        try await inWindow(split: true) { shown in
+            let (controller, manager) = (shown.controller, shown.manager)
+            manager.select(shown.other)
+            #expect(controller.isShowingReader)
+            let next = try #require(shown.story.url).deletingLastPathComponent().appendingPathComponent("other.html")
+            shown.story.load(next)
+            #expect(await until { shown.story.url == next })
+            manager.select(shown.story)
+            #expect(!controller.isShowingReader)
+        }
+    }
+
+    private struct Shown {
+        let controller: BrowserWindowController
+        let manager: TabManager
+        let story: Tab
+        let other: Tab
+        var reader: ReaderView? { controller.readerHere }
+        /// The article is over the pane its page is in, and over no other.
+        var isOverItsPage: Bool {
+            guard let index = controller.paneIndex(of: story) else { return false }
+            return controller.root.paneCards.enumerated().allSatisfy { ($1.overlay is ReaderView) == ($0 == index) }
+        }
+    }
+
+    private func until(_ seconds: Double = 10, _ condition: () -> Bool) async -> Bool {
+        for _ in 0..<Int(seconds / 0.02) {
+            if condition() { return true }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        return condition()
+    }
+
+    /// The story, in Reader, and another page, the story alone or on the left of a split with it.
+    private func inWindow(split: Bool, _ body: (Shown) async throws -> Void) async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("reader-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let page = folder.appendingPathComponent("story.html"), beside = folder.appendingPathComponent("other.html")
+        try "<title>Story</title><p>story".write(to: page, atomically: true, encoding: .utf8)
+        try "<title>Other</title><p>other".write(to: beside, atomically: true, encoding: .utf8)
+        let before = Library.shared.snapshot
+        defer { Library.shared.restore(before) }
+        let space = Library.shared.spaces[0].id
+        let manager = TabManager(spaceID: space)
+        defer { manager.invalidate() }
+        let story = Tab(url: page, title: "Story", spaceID: space)
+        let other = Tab(url: beside, title: "Other", spaceID: space)
+        manager.adopt([story, other], in: space)
+        if split { manager.makeSplit(story, with: other) }
+        manager.select(story)
+        let controller = BrowserWindowController(tabManager: manager, frame: NSRect(x: 0, y: 0, width: 900, height: 600))
+        defer { controller.window?.close() }
+        (controller.window as? BrowserWindow)?.debugActsKey = true
+        #expect(await until {
+            (split ? [story, other] : [story]).allSatisfy { $0.webView?.url?.lastPathComponent == $0.url?.lastPathComponent && $0.webView?.isLoading == false }
+        })
+        let article = Reader.Article(title: "T", byline: "", site: "S", content: "<p>x</p>", length: 1, lang: "en")
+        controller.showReader(article, in: story, from: try #require(story.url), store: .nonPersistent())
+        let shown = Shown(controller: controller, manager: manager, story: story, other: other)
+        #expect(shown.isOverItsPage)
+        try await body(shown)
+    }
+
+    /// Over to the other page and back into the article: Reader is still on, and the article has the keyboard.
+    @Test func goingBackToItsOwnPaneKeepsReader() async throws {
+        try await inWindow(split: true) { shown in
+            let (controller, manager) = (shown.controller, shown.manager)
+            let reader = try #require(shown.reader)
+            manager.select(shown.other)
+            #expect(controller.isShowingReader)
+            #expect(await until { controller.window?.firstResponder === shown.other.webView })
+            manager.select(shown.story)
+            #expect(shown.reader === reader)
+            #expect(shown.isOverItsPage)
+            #expect(await until { controller.window?.firstResponder === reader.webView })
+            let field = AddressView()
+            controller.sidebar.dressAddress?(field, manager.currentSpaceID)
+            #expect(field.readerButton.isSelected)
+            manager.unsplit(shown.story)
+            manager.select(shown.other)
+            #expect(!controller.isShowingReader, "off the screen, its page takes Reader with it")
+        }
+    }
+
+    /// A page dropped on the left, the two swapped, and one of them closed: the same article is always over its own
+    /// page, and once you're in it, it keeps the keyboard.
+    @Test func readerGoesWhereItsPageGoes() async throws {
+        try await inWindow(split: false) { shown in
+            let (controller, manager) = (shown.controller, shown.manager)
+            let reader = try #require(shown.reader)
+            manager.makeSplit(shown.story, with: shown.other, otherOnRight: false)
+            #expect(controller.paneIndex(of: shown.story) == 1)
+            #expect(shown.isOverItsPage)
+            manager.select(shown.story)
+            #expect(await until { controller.window?.firstResponder === reader.webView })
+            manager.swapSplit(for: shown.story)
+            #expect(controller.paneIndex(of: shown.story) == 0)
+            #expect(shown.isOverItsPage)
+            #expect(controller.window?.firstResponder === reader.webView)
+            manager.swapSplit(for: shown.story)
+            #expect(shown.isOverItsPage)
+            manager.close(shown.other)
+            #expect(controller.paneIndex(of: shown.story) == 0)
+            #expect(shown.isOverItsPage)
+            #expect(shown.reader === reader)
+            #expect(controller.window?.firstResponder === reader.webView)
+        }
+    }
+
+    /// Its page parted from the split while you're in the other one: Reader goes, and says so.
+    @Test func readerLeavesWithItsPage() async throws {
+        try await inWindow(split: true) { shown in
+            let (controller, manager) = (shown.controller, shown.manager)
+            manager.select(shown.other)
+            #expect(controller.isShowingReader)
+            manager.unsplit(shown.story, keep: shown.other)
+            #expect(!controller.isShowingReader)
+            #expect(!controller.sidebar.address.readerButton.isSelected)
+        }
+    }
+
+    /// With tabs shared between windows, its page chosen in another one, or the page beside it: nothing of Reader is
+    /// left behind Show Here, and the page's own questions are the page's again.
+    @Test(arguments: [false, true]) func readerClosesWhereAnotherWindowTakesItsPage(split: Bool) async throws {
+        try await inWindow(split: split) { shown in
+            let (controller, manager, story) = (shown.controller, shown.manager, shown.story)
+            let there = TabManager(spaceID: manager.currentSpaceID, store: manager.store)
+            defer { there.invalidate() }
+            there.select(split ? shown.other : story)
+            #expect(manager.selectedTab === story && manager.isShownElsewhere(story))
+            #expect(!controller.isShowingReader)
+            #expect(!controller.sidebar.address.readerButton.isSelected)
+            #expect(controller.findableWebView == nil)
+            #expect(story.pageCover == nil)
+            controller.showHere(story)
+            #expect(!manager.isShownElsewhere(story))
+            #expect(!controller.isShowingReader)
+            #expect(controller.findableWebView === story.webView)
+        }
     }
 }
 

@@ -1,6 +1,11 @@
 import AppKit
 import WebKit
 
+/// What Back does in a tab: move through its history, go back to its opener, or close the docked Mini showing it.
+enum BackAction: Equatable {
+    case history, returnToOpener, closeMini, none
+}
+
 /// What a tab asks of the window that shows it.
 protocol TabHost: AnyObject {
     var hostWindow: NSWindow? { get }
@@ -14,6 +19,10 @@ protocol TabHost: AnyObject {
     func tabDidClose(_ tab: Tab)
     /// Back from a tab a link opened, with no page before this one in it.
     func tabWantsToReturnToOpener(_ tab: Tab)
+    /// What Back does in `tab`, decided once here for every button, menu item and swipe.
+    func tabBackAction(_ tab: Tab) -> BackAction
+    /// Back was asked to close a docked Mini that is at the root of its history.
+    func tabWantsToCloseOnBack(_ tab: Tab)
     func tab(_ tab: Tab, hoveringLink url: URL?)
     /// Its floating video's Return button: bring it on screen, so the video can go back into the page.
     func tabWantsToBeShown(_ tab: Tab)
@@ -34,6 +43,11 @@ protocol TabHost: AnyObject {
 extension TabHost {
     func tabWantsFocus(_ tab: Tab) {}
     func tabDidClose(_ tab: Tab) {}
+    func tabBackAction(_ tab: Tab) -> BackAction {
+        if tab.canGoBack || tab.webView?.canGoBack == true { return .history }
+        return tab.returnsToOpener ? .returnToOpener : .none
+    }
+    func tabWantsToCloseOnBack(_ tab: Tab) {}
     func tab(_ tab: Tab, openInPageMini url: URL, configuration: WKWebViewConfiguration?, by sender: Tab.LoadSender) -> Bool { false }
     func tab(_ tab: Tab, routesLink url: URL, arrival: SiteRoutes.Arrival, inBackground: Bool) -> Bool { false }
     /// No space of the window's own for the page here (a web app, Zigzag Mini): The Whole Screen is WebKit's, as before.
@@ -91,18 +105,22 @@ final class Tab: NSObject {
             refreshChosenIcon()
         }
     }
+    /// The pin or favorite its page was open in when that left the library, with the split it was in then: if the pin
+    /// comes back, its page goes back in it (`TabManager.libraryDidChange`). Nil once the tab is moved, nested, grouped
+    /// or put in a split.
+    var formerPin: (id: UUID, split: [UUID]?)?
     /// Set when this tab is the live page behind a favorite tile.
     var isFavorite = false { didSet { if isFavorite != oldValue { settleProfile() } } }
-    /// Opened by an AI app while you give them tabs (#607): its page stays in the AI Apps profile, whatever space
-    /// it's in, so it's signed in to nothing of yours.
+    /// Opened by an AI app while you give them tabs (#607), or by a page on the AI Apps profile: its page stays in that
+    /// profile, whatever space it's in, so it's signed in to nothing of yours.
     var keepsToAIApps = false { didSet { if keepsToAIApps != oldValue { settleProfile() } } }
     /// The tab this one sits under in the list (nested tabs); nil at the top level. Pinned pages and favorites never
     /// have one. TabManager keeps it right (see TabTree).
-    var parentID: UUID?
+    var parentID: UUID? { didSet { if parentID != nil { formerPin = nil } } }
     /// The tabs under this one are folded away in the sidebar.
     var isCollapsed = false
     /// Its tab group (#209), or nil. Pinned tabs and favorites never have one; TabManager maintains it (see TabGroups).
-    var groupID: UUID?
+    var groupID: UUID? { didSet { if groupID != nil { formerPin = nil } } }
 
     private(set) var url: URL? {
         didSet {
@@ -185,6 +203,8 @@ final class Tab: NSObject {
     fileprivate var documentZooms: [URL: CGFloat] = [:]
     /// The bar over a Markdown, text, code, JSON or CSV file's page; nil for any other page.
     private(set) var fileHeader: FileHeaderView?
+    /// What a file's bar takes of the page's top: a viewed file's, a document's or a PDF's on your Mac.
+    var fileBarHeight: CGFloat { fileHeader != nil || quickLookViewer != nil ? FileHeaderView.height : pdfViewer?.headerHeight ?? 0 }
     /// The page is a PDF, in either viewer: saved as itself, not as a web archive.
     private(set) var showsPDF = false
     /// The viewer's fetch, cancelled when the viewer goes.
@@ -197,19 +217,26 @@ final class Tab: NSObject {
     /// than ours trying again and flashing its blank over it.
     private var pdfFailed: Set<URL> = []
     /// The main frame's last navigation: anything but Back or Forward builds the viewer again, even for the same
-    /// address (Reload); and a form's reply, sent by POST, is never fetched a second time, so WebKit's viewer shows it.
+    /// address (Reload).
     private var pdfFreshLoad = false
+    /// The last navigation WebKit asked about went to its address anew, not by Reload, Back or Forward: a PDF opens on
+    /// the page its link names.
+    private var pdfNewVisit = false
+    /// Whether that navigation asks by GET.
+    private var loadIsGet = true
+    /// Whether the page here was asked for by GET: a form's reply, sent by POST, is never fetched a second time, so
+    /// WebKit's viewer shows it.
     private var pageIsGet = true
     /// The main frame's last response was a PDF, at this address: known before the page can be asked.
     private var pdfResponseURL: URL?
-    /// The PDF name from `Content-Disposition`, if any.
-    private var pdfResponseName: String?
+    /// What servers named this tab's PDFs (`Content-Disposition`), by address: Back brings one back with no response.
+    private var pdfNames: [URL: String] = [:]
     /// The PDF is over Zigzag's viewer limit: WebKit's viewer shows it and its bytes are never copied or refetched.
     private var pdfResponseTooLarge = false
     /// Settings, over the page while the tab is at zigzag://settings; nil for any other page.
     private(set) var settingsView: SettingsView?
     /// Reader's web view while it covers the page; snapshots use it.
-    weak var readerWebView: WKWebView?
+    weak var readerWebView: WKWebView? { didSet { changed.send(.reader) } }
     /// The profile Settings was asked to show before this tab had its page: shown once it has.
     private var settingsProfileAsked: UUID?
     /// The extension Settings was asked to open before this tab had its page: opened once it has.
@@ -224,6 +251,7 @@ final class Tab: NSObject {
             pictureTurn += 1
             snapshotIsDark = snapshot == nil ? nil : webView?.effectiveAppearance.isDark
             pictureIsOfError = false
+            sharpCopy = .none
             // Its card in the tab overview gets the new picture ready ahead of the next open.
             ReadyPictures.renew(snapshot, replacing: oldValue, in: webView?.window)
             TabPictures.note(self)
@@ -234,6 +262,11 @@ final class Tab: NSObject {
     /// Whether the app was dark when the snapshot was taken; nil when unknown (read from disk). A mismatch makes it
     /// stale.
     private(set) var snapshotIsDark: Bool?
+    /// The full-size copy of `snapshot`, kept compressed for a page wider than a picture is taken: what a woken page
+    /// shows (`wakeSharpPicture`). In its own file on disk, in memory only for a private tab.
+    /// `asKept`: `snapshot` came from disk, and its file says whether there's one.
+    private enum SharpCopy { case none, asKept, onDisk(stamp: String), inMemory(Data) }
+    private var sharpCopy = SharpCopy.none
     /// The picture is of Zigzag's error page, see-through as it lies on its card's ground.
     private var pictureIsOfError = false
     /// `snapshot` as a bitmap drawn off the main thread, ready to show at once (a swipe back to this tab); nil until
@@ -306,9 +339,13 @@ final class Tab: NSObject {
     /// The profile its page belongs in: its space's, or for a favorite, the profile the favorite is kept in,
     /// whichever of that profile's spaces it was last opened from.
     var homeProfile: Profile {
-        if keepsToAIApps { return Profiles.shared.profile(Library.shared.profileID(ofSpace: Library.shared.headlessSpace().id)) }
+        if keepsToAIApps { return Self.aiAppsProfile }
         let favorite = isFavorite ? bookmarkID.flatMap { Library.shared.isFavorite($0) ? $0 : nil } : nil
         return Profiles.shared.profile(Library.shared.directory.profileID(ofPageIn: spaceID, favorite: favorite))
+    }
+
+    private static var aiAppsProfile: Profile {
+        Profiles.shared.profile(Library.shared.profileID(ofSpace: Library.shared.headlessSpace().id))
     }
 
     /// Rebuilds the page in another profile: that profile's sign-ins and extensions, the same back and forward
@@ -390,7 +427,15 @@ final class Tab: NSObject {
         // In another window the opener is no longer beside it (shared tabs still count, #162).
         return opener.spaceID == spaceID && (opener.host === host || (store != nil && opener.store === store))
     }
-    var canGoBackOrReturn: Bool { canGoBack || returnsToOpener }
+    /// What Back does in this tab now: history, its opener, closing its docked Mini, or nothing.
+    var backAction: BackAction {
+        guard let host else {
+            if canGoBack || webView?.canGoBack == true { return .history }
+            return returnsToOpener ? .returnToOpener : .none
+        }
+        return host.tabBackAction(self)
+    }
+    var canGoBackOrReturn: Bool { backAction != .none }
 
     /// The window that made it, or with shared tabs (#162) the one that last showed it. Links and extensions use it.
     weak var host: TabHost?
@@ -405,10 +450,12 @@ final class Tab: NSObject {
     var isUnattended: Bool { host?.isUnattended ?? false }
     /// Where its prompts show; nil with no one there, so each is answered no.
     private var promptWindow: NSWindow? { isUnattended ? nil : host?.hostWindow }
+    /// For its alerts, confirms and prompts: none while it's asked whether it may close, as it couldn't answer that.
+    private var scriptWindow: NSWindow? { leaving.isAsking ? nil : promptWindow }
 
     /// Something a page asked with no one there, answered no for it.
     struct Unanswered: Equatable {
-        enum Kind: String { case alert, confirm, prompt, filePicker = "file picker", print, signIn = "sign-in", certificate, app = "open an app", permission, leave = "leave page" }
+        enum Kind: String { case alert, confirm, prompt, filePicker = "file picker", print, signIn = "sign-in", certificate, app = "open an app", permission, leave = "leave page", resend = "send a form again" }
         let kind: Kind
         /// What the page said, in its own words, or what it asked for.
         var message = ""
@@ -451,7 +498,10 @@ final class Tab: NSObject {
     /// The origin `sessionScript` puts its sessionStorage back on.
     private var sessionScriptOrigin: String?
     /// The page is loading again after it slept or stopped: once it's here, `pageState` puts it back.
-    private var restoresPageState = false
+    private var restoresPageState: Bool { keptState != nil }
+    /// What was kept for that page from before the document now in its web view, less what was read of that one since:
+    /// a field that had your text there and is empty again is one you sent or cleared.
+    private var keptState: PageState?
     /// Its history was just restored, so WebKit's cached copy of its page is loaded again once it commits.
     private enum RestoredPage { case waiting, reloads }
     private var restoredPage: RestoredPage?
@@ -490,7 +540,7 @@ final class Tab: NSObject {
 
     private(set) var webView: BrowserWebView?
     /// Waiting on the page's answer to whether it may close (`askToLeave`).
-    private var leaveAnswer: ((Bool) -> Void)?
+    private let leaving = LeaveAsk()
     /// The handler a page's loopback calls come through, so its sockets can be ended when it leaves.
     private weak var localReceivers: LocalReceiverMessages?
     /// Whether this tab made its web view's configuration, so the loopback door's script and handler are its to change.
@@ -516,7 +566,7 @@ final class Tab: NSObject {
     private let videosReported = Coalescer()
 
     init(id: UUID = UUID(), url: URL?, title: String? = nil, spaceID: UUID, configuration: WKWebViewConfiguration? = nil,
-         interactionState: Data? = nil, lastActivated: Date = Date(), createdAt: Date = Date()) {
+         interactionState: Data? = nil, lastActivated: Date = Date(), createdAt: Date = Date(), keepsToAIApps: Bool = false) {
         self.id = id
         // A web view WebKit made for a page's new window shows no address until its first page arrives: the page
         // that opened it can write into it while a load that never finishes would name another site over it.
@@ -524,8 +574,11 @@ final class Tab: NSObject {
         self.title = title ?? (SettingsPage.isSettings(self.url) ? String(localized: "Settings", comment: "The name of the tab showing Zigzag's Settings.") : self.url?.host() ?? String(localized: "New Tab", comment: "The name of a tab with no page yet."))
         self.spaceID = spaceID
         // A page WebKit made for another page's new window is in that page's profile, whatever space it lands in.
-        let profile = configuration.flatMap { Profiles.shared.profile(ofStore: $0.websiteDataStore) } ?? Profiles.shared.profile(forSpace: spaceID)
+        let made = configuration.flatMap { Profiles.shared.profile(ofStore: $0.websiteDataStore) }
+        let profile = made ?? (keepsToAIApps ? Self.aiAppsProfile : Profiles.shared.profile(forSpace: spaceID))
         self.profile = profile
+        // One of AI Apps' pages in a space of yours stays on their profile, never moved into yours.
+        self.keepsToAIApps = keepsToAIApps || (made?.isHeadless == true && !Library.shared.isAIAppsSpace(spaceID))
         // AI apps' tabs start muted, each page with them (`ensureWebView`).
         self.isMuted = profile.isHeadless
         self.pendingConfiguration = configuration
@@ -538,6 +591,7 @@ final class Tab: NSObject {
         isDevelopment = DeveloperTools.applies(to: self.url)
         snapshot = SnapshotStore.load(id)
         packedSnapshot = snapshot
+        if snapshot != nil { sharpCopy = .asKept }
         if #available(macOS 15.4, *) {
             extensionToken = changed.observe { [weak self] change in
                 guard let self else { return }
@@ -618,11 +672,9 @@ final class Tab: NSObject {
     var customIcon: String? { didSet { if oldValue != customIcon { refreshChosenIcon() } } }
     /// The chosen icon, or the site's (`SiteIcons`); nil for the favicon. Posts `.favicon` on change.
     private(set) var chosenIcon: String?
-    /// The link under the pointer in its page, as the hover script last said: where Pin Link in the page's menu
-    /// saves from (#326).
-    private(set) var hoveredLink: URL?
-    /// The text of the link the pointer is over: what Pin Link names the pinned page after.
-    private(set) var hoveredLinkTitle: String?
+    /// The link last under the pointer in its page and its text, as the hover script said: what Pin Link in the page's
+    /// menu names the pin after (#326). Kept once the hover ends, as the press that opens the menu ends it.
+    private(set) var lastHoveredLink: (url: URL, text: String)?
 
     /// A development tab (#141): Developer tools is on and the page it shows is on a site you develop
     /// (`DevelopmentSites`). The page it shows is the one last committed; before any, the address it's going to, so
@@ -864,10 +916,12 @@ final class Tab: NSObject {
             loadOwn(url, in: webView)
         } else if let state = pendingInteractionState {
             restoredPage = .waiting
+            keepsPlace = true
             putSessionBack(in: webView)
             restoreState(state, in: webView)
             pendingInteractionState = nil
-            restoresPageState = pageState?.belongs(to: webView.url ?? url) == true
+            takeKeptPlace()
+            keptState = pageState?.belongs(to: webView.url ?? url) == true ? pageState : nil
             // Interaction state restores history but may not start a load on its own.
             if webView.url == nil, let url { loadOwn(url, in: webView) }
         } else if let url, !fromWebKit {
@@ -934,7 +988,7 @@ final class Tab: NSObject {
 
     /// How long `suspend` waits for the page's answer, which carries its sessionStorage (#502).
     static func answerWait(chosen: Bool, because reason: String?) -> TimeInterval {
-        if chosen || reason == EnergyWatch.sleepReason { return 2 }
+        if chosen || reason == EnergyWatch.sleepReason || reason == TabSleep.extensionReason { return 2 }
         return reason == TabSleep.memoryReason ? 10 : 30
     }
 
@@ -983,18 +1037,24 @@ final class Tab: NSObject {
         }
         // Let a loading page finish (a redirect after wake, #305); retry next time. Not one stuck in a loop.
         guard !webView.isLoading || chosen || reason == EnergyWatch.sleepReason else { return }
-        // Shown again while the page was asked: it stays.
-        if chosen || reason != EnergyWatch.sleepReason, !TabManager.mayStillSleep(self) { return }
+        guard mayGoOnToSleep(because: reason, chosen: chosen) else { return }
         // WebKit's copy of every origin's and frame's sessionStorage comes from its network process, so a page too busy
         // to answer still keeps it (#502).
         let sleep = { [weak self] (whole: Data?) in
             guard let self, self.webView === webView else { return }
             self.captureSnapshot { [weak self] in
-                guard let self, self.webView === webView else { return }
+                guard let self, self.webView === webView, self.mayGoOnToSleep(because: reason, chosen: chosen) else { return }
                 self.goToSleep(webView, state: state, whole: whole, because: reason, chosen: chosen)
             }
         }
         if hasLoadedOnce { WholeSession.fetch(webView, sleep) } else { sleep(nil) }
+    }
+
+    /// Not once it's shown again since it was to sleep (while its page was asked, or its last picture taken), unless its
+    /// page is stuck in a loop.
+    private func mayGoOnToSleep(because reason: String?, chosen: Bool) -> Bool {
+        if !chosen, reason == EnergyWatch.sleepReason { return true }
+        return TabManager.mayStillSleep(self)
     }
 
     private func goToSleep(_ webView: BrowserWebView, state: PageState?, whole: Data?, because reason: String?, chosen: Bool) {
@@ -1024,17 +1084,30 @@ final class Tab: NSObject {
     /// `includingSession`: its sessionStorage too, for a tab going to sleep.
     func readPageState(includingSession: Bool = false, _ completion: ((PageState?) -> Void)? = nil) {
         guard let webView, hasLoadedOnce, !Self.isExtensionPage(url), pdfViewer == nil, quickLookViewer == nil, settingsView == nil else { completion?(pageState); return }
-        webView.evaluateJavaScript(includingSession ? PageState.sleepReader : PageState.reader, in: nil, in: .defaultClient) { [weak self, weak webView] result in
-            guard let self, let webView, self.webView === webView else { completion?(nil); return }
-            // A page that won't say (still loading, or its process gone) keeps what was read before.
-            // The sessionStorage goes only to the caller: a tab that then stays awake keeps none of it.
-            if case .success(let value) = result, let state = PageState(value, url: webView.url) {
-                self.pageState = state.withoutSession
-                self.chosenFileAt = state.hasChosenFile ? (self.chosenFileAt ?? Date()) : nil
-                completion?(state)
-                return
+        let commit = documentCommits
+        PageFrames.shared.holdTypedText(in: webView) { [weak self, weak webView] typedInFrame in
+            guard let webView else { completion?(nil); return }
+            webView.evaluateJavaScript(includingSession ? PageState.sleepReader : PageState.reader, in: nil, in: .defaultClient) { [weak self, weak webView] result in
+                guard let self, let webView, self.webView === webView else { completion?(nil); return }
+                // Another page came meanwhile: the answer may be the last one's.
+                guard commit == self.documentCommits else { self.readPageState(includingSession: includingSession, completion); return }
+                // A page that won't say (still loading, or its process gone) keeps what was read before.
+                // The sessionStorage goes only to the caller: a tab that then stays awake keeps none of it.
+                if case .success(let value) = result, var state = PageState(value, url: webView.url, typedInFrame: typedInFrame) {
+                    // Its page is still loading back: what was kept for it may not be in it yet.
+                    if let kept = self.keptState, kept.belongs(to: state.url) {
+                        let missing = kept.missing(from: state, inPlace: self.isInPlace(at: state.scroll))
+                        self.keptState = missing
+                        state = state.adding(missing)
+                    }
+                    self.pageState = state.withoutSession
+                    self.place = PagePlace(state)
+                    self.chosenFileAt = state.hasChosenFile ? (self.chosenFileAt ?? Date()) : nil
+                    completion?(state)
+                    return
+                }
+                completion?(self.pageState)
             }
-            completion?(self.pageState)
         }
     }
 
@@ -1121,11 +1194,113 @@ final class Tab: NSObject {
     }
 
     private func restorePageState(in webView: WKWebView) {
-        guard restoresPageState else { return }
-        restoresPageState = false
+        // WebKit's copy of the page, about to be asked for again, or an error page: what's kept is for the page that comes.
+        guard let kept = keptState, !awaitsReload, !showsErrorDocument else { return }
+        keptState = nil
         defer { pageState = nil }
-        guard let state = pageState, state.belongs(to: webView.url) else { return }
+        // On screen, what was read of this document as you left it is in it still, or you've sent or cleared it.
+        guard var state = webView.window == nil ? pageState : kept, state.belongs(to: webView.url) else { return }
+        if placedCommit == documentCommits || !keepsPlace { state = state.withoutScroll }
         webView.callAsyncJavaScript(PageState.restorer, arguments: state.restoreArguments, in: nil, in: .defaultClient) { _ in }
+    }
+
+    // MARK: Back where you were (#1044)
+
+    /// Where you were on the page when it was last read, kept with the session for the next launch.
+    var place: PagePlace?
+    /// A restored page arrives first as WebKit kept it, then is asked for again: it isn't shown before the page asked for.
+    private var awaitsReload = false
+    /// The document being scrolled back to where you were as it loads, nil once it's there, or you or the page moved it.
+    private var placingCommit: Int?
+    /// The last document `putBackPlace` took on: `restorePageState` leaves its scroll alone.
+    private var placedCommit: Int?
+    /// The last document `putBackPlace` is done with: it's where you were, or you or the page moved it.
+    private var settledCommit: Int?
+    /// The restored page was seen before it was asked for again: you may have moved it since, so it stays where it is.
+    private var keepsPlace = true
+    /// The page has drawn, and is shown as soon as it's where you were.
+    private var showsOncePlaced = false
+    /// Longest a page that has drawn waits, under its picture, to be where you were; and with no picture over it.
+    static let longestPlacing: TimeInterval = 1.5, longestPlacingUnpictured: TimeInterval = 0.25
+
+    /// Made from the last session: where you were on its page, for its first load.
+    private func takeKeptPlace() {
+        guard let place, place.x > 0 || place.y > 0, pageState.map({ $0.scroll == .zero && $0.fields.isEmpty }) ?? true else { return }
+        let state = PageState(url: place.url, scroll: CGPoint(x: place.x, y: place.y), placesItself: place.placesItself, session: pageState?.session)
+        if state.belongs(to: url) { pageState = state }
+    }
+
+    /// The page coming back is here, empty yet: scrolled to where you were as soon as it's long enough. One that handles
+    /// its own scrolling is left to do so first (`restorePageState`).
+    private func putBackPlace(in webView: WKWebView) {
+        placingCommit = nil
+        showsOncePlaced = false
+        guard restoresPageState, keepsPlace, let state = pageState, state.belongs(to: webView.url), !state.placesItself, state.scroll != .zero else { return }
+        let commit = documentCommits
+        placingCommit = commit
+        placedCommit = commit
+        webView.callAsyncJavaScript(PageState.placer, arguments: ["x": Double(state.scroll.x), "y": Double(state.scroll.y)], in: nil, in: .defaultClient) { [weak self, weak webView] _ in
+            guard let self, let webView else { return }
+            self.settledCommit = commit
+            guard self.placingCommit == commit else { return }
+            self.placed(webView)
+        }
+    }
+
+    /// Whether a page loading back, read at `scroll`, is where it stays: put back, or seen and moved since.
+    private func isInPlace(at scroll: CGPoint) -> Bool {
+        guard pageShows, !showsErrorDocument else { return false }
+        if placedCommit == documentCommits { return settledCommit == documentCommits }
+        return !keepsPlace || scroll != .zero
+    }
+
+    /// The page is where you were, or has waited for that long enough.
+    private func placed(_ webView: WKWebView) {
+        placingCommit = nil
+        guard showsOncePlaced else { return }
+        showsOncePlaced = false
+        showPage(in: webView)
+    }
+
+    /// Whether the page that has drawn waits to be shown until it's where you were.
+    private func waitsToBePlaced(_ webView: WKWebView) -> Bool {
+        guard let commit = placingCommit, webView.window != nil else { return false }
+        guard !showsOncePlaced else { return true }
+        showsOncePlaced = true
+        let longest = pageHolder?.picture != nil ? Self.longestPlacing : Self.longestPlacingUnpictured
+        DispatchQueue.main.asyncAfter(deadline: .now() + longest) { [weak self, weak webView] in
+            guard let self, let webView, self.placingCommit == commit, self.showsOncePlaced else { return }
+            self.placed(webView)
+        }
+        return true
+    }
+
+    /// You scrolled the page: once it rests, where it is is read for the session.
+    func scrolled() {
+        scrolledSinceSave = true
+        scrolledAt = ProcessInfo.processInfo.systemUptime
+        guard !readsPlace, !isPrivate else { return }
+        readsPlace = true
+        readPlace(after: Self.placeRest)
+    }
+    private var scrolledAt: TimeInterval = 0
+    private var readsPlace = false
+    private static let placeRest: TimeInterval = 0.5
+
+    private func readPlace(after wait: TimeInterval) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait) { [weak self] in
+            guard let self else { return }
+            let left = self.scrolledAt + Self.placeRest - ProcessInfo.processInfo.systemUptime
+            guard left <= 0.01 else { self.readPlace(after: left); return }
+            self.readsPlace = false
+            guard let webView = self.webView, self.pageShows, self.hasLoadedOnce else { return }
+            let commit = self.documentCommits
+            webView.evaluateJavaScript(PagePlace.reader, in: nil, in: .defaultClient) { [weak self, weak webView] result in
+                guard let self, let webView, self.webView === webView, self.documentCommits == commit, let url = webView.url,
+                      case .success(let value) = result, let place = PagePlace(value, url: url) else { return }
+                self.place = place
+            }
+        }
     }
 
     /// Freed without closing, it still lets go of its page on the main run loop.
@@ -1143,6 +1318,7 @@ final class Tab: NSObject {
         // Given to AI apps (#607): the grant ends with the tab.
         AgentControl.shared.forget(id)
         pageState = nil
+        keptState = nil
         for tab in openedHere.allObjects where !tab.canGoBack { tab.changed.send(.navigation) }
         // Sound stops the moment it closes, whatever may still hold the page for a moment.
         webView?.pauseAllMediaPlayback(completionHandler: nil)
@@ -1180,7 +1356,7 @@ final class Tab: NSObject {
         }
         PageDialogSheet.cancel(for: webView)
         // Closed or put to sleep another way while asked: whoever asked doesn't close it again.
-        answerLeave(false)
+        leaving.callOff()
         observations.forEach { $0.invalidate() }
         observations = []
         if observingAudio {
@@ -1205,9 +1381,14 @@ final class Tab: NSObject {
         webView.removeFromSuperview()
         self.webView = nil
         PageRetirement.retire(webView)
+        translationOffer = .unread
         isLoading = false
         isLeavingPage = false
+        extensionWait = nil
+        awaitedLoad = nil
+        pendingLoadWaits = false
         isPlayingAudio = false
+        reloadWhenShown = false
         forgetPageErrors()
     }
 
@@ -1230,7 +1411,9 @@ final class Tab: NSObject {
     /// as translated (#197).
     /// `sameDocument`: the page moved to another of its own routes (pushState); it stays as it's shown.
     private func leavePage(for url: URL, sameDocument: Bool = false) {
-        guard url != self.url, !(sameDocument && isTranslated), foreignLanguage != nil || isTranslated else { return }
+        guard url != self.url, !(sameDocument && isTranslated) else { return }
+        translationOffer = .unread
+        guard foreignLanguage != nil || isTranslated else { return }
         foreignLanguage = nil
         isTranslated = false
         changed.send(.language)
@@ -1270,12 +1453,15 @@ final class Tab: NSObject {
         }
         // The page that opened this tab can still write into the one showing: the address waits for the new page.
         // So does one a page asked for: it shows once it arrives, as any page's own navigation does.
-        if webView == nil || (!openedByPage && sender != .page) {
+        pendingLoadWaits = webView != nil && (openedByPage || sender == .page)
+        if !pendingLoadWaits {
             self.url = url
             changed.send(.url)
         }
         let webView = ensureWebView()
         let navigation = load(url, in: webView, by: sender, httpFallback: httpFallback)
+        // Nothing went to WebKit to be decided.
+        if navigation == nil { pendingLoadWaits = false }
         refreshSettingsPage()
         refreshQuickLook()
         refreshFileHeader()
@@ -1332,11 +1518,33 @@ final class Tab: NSObject {
     fileprivate var languageCheck = 0
     /// The page's text is shown translated.
     var isTranslated = false
+    /// Where the page is with being offered for translation, or translated on its own, which happens once a page.
+    enum TranslationOffer {
+        /// Not known to be in another language.
+        case unread
+        /// In another language, and still to be offered or translated.
+        case due
+        /// Offered, translated, or left alone as your choices say.
+        case made
+    }
+    var translationOffer = TranslationOffer.unread
 
     /// True while the web view was built for an extension's own pages (settings, dashboards).
     private var showsExtensionPage = false
-    /// A navigation the page started is on its way: its address waits until it commits (see followAddress).
-    private var addressWaitsForCommit = false
+    /// Held while its address, an extension's page, waits for that extension to load. Any other load ends it.
+    private var extensionWait: SignalToken?
+    /// The load the page started that is on its way: its address waits until it commits (see followAddress).
+    private var awaitedLoad: AwaitedLoad?
+    private struct AwaitedLoad {
+        /// Nil where WebKit doesn't say which it is.
+        let navigation: WKNavigation?
+        let url: URL
+    }
+    /// Zigzag started a load whose address waits, as one a page asked for. WebKit names it before it's decided; the
+    /// decision ends this.
+    private var pendingLoadWaits = false
+    /// The address stays the page's, whatever WebKit names.
+    private var addressWaits: Bool { awaitedLoad != nil || pendingLoadWaits }
     /// A click on AMO's file link, from the click until its response.
     private var addonsClick: ExtensionStore.AddonsClick?
     /// That file, checked against AMO's API, until it becomes a download.
@@ -1414,11 +1622,6 @@ final class Tab: NSObject {
         return profile.extensions.context(forPage: url)?.webViewConfiguration
     }
 
-    /// The profile a page is in: its tab's, or for a page that isn't a tab's (a pop-up window), the one it was made in.
-    private static func profile(of webView: WKWebView) -> Profile {
-        Profiles.shared.profile(ofPage: webView)
-    }
-
     /// Starts this tab with another tab's back/forward list, then navigates: used for search folding.
     func restoreHistory(_ state: Data, thenLoad url: URL, by sender: LoadSender = .zigzag) {
         if let webView {
@@ -1459,13 +1662,14 @@ final class Tab: NSObject {
         let url = viewer ?? url
         let sender: LoadSender = viewer != nil && sender == .page ? .zigzag : sender
         startsQuietly = false
+        extensionWait = nil
         ownLoadPending = sender == .page ? nil : OwnLoad(sender: sender, url: url)
         if httpFallback {
             pendingHTTPFallback = Self.overHTTP(url).map { HTTPFallback(secure: url, plain: $0, sender: sender) }
         } else if let pending = pendingHTTPFallback, !Self.sameAddress(pending.secure, url) {
             pendingHTTPFallback = nil
         }
-        return Self.load(url, in: webView)
+        return load(url, in: webView)
     }
 
     /// The sender of a main-frame navigation: the pending own load only if it's for the same URL. WebKit may normalize
@@ -1535,29 +1739,24 @@ final class Tab: NSObject {
     }
 
     /// Local files need read access granted to their folder; everything else is a plain request.
-    @discardableResult
-    static func load(_ url: URL, in webView: WKWebView) -> WKNavigation? {
+    private func load(_ url: URL, in webView: WKWebView) -> WKNavigation? {
         // WebKit quietly ignores a page from an extension it doesn't have; say what happened instead.
-        let profile = Self.profile(of: webView)
-        if isExtensionPage(url), extensionConfiguration(for: url, in: profile) == nil {
+        if Self.isExtensionPage(url), Self.extensionConfiguration(for: url, in: profile) == nil {
             // Opened by an extension that's still loading (1Password's welcome page, right after it installs):
-            // wait for it, briefly, before saying the page is unavailable. One that isn't installed says so at once.
-            if #available(macOS 15.4, *), url.host().map(profile.installs.hasRecord) == true {
-                var token: SignalToken?
-                var waited = false
-                token = profile.extensions.changed.observe { [weak webView] in
-                    guard let webView, !waited, extensionConfiguration(for: url, in: profile) != nil else { return }
-                    waited = true
-                    token = nil
-                    (webView as? BrowserWebView)?.owner?.load(url)
+            // wait for it, briefly, before saying the page is unavailable. One that's off or isn't installed says so
+            // at once.
+            if #available(macOS 15.4, *), url.host().map(profile.installs.isEnabled) == true {
+                let wait = profile.extensions.changed.observe { [weak self] in
+                    guard let self, Self.extensionConfiguration(for: url, in: self.profile) != nil else { return }
+                    self.extensionWait = nil
+                    self.load(url)
                 }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak webView] in
-                    guard !waited, let webView else { return }
-                    waited = true
-                    token = nil
+                extensionWait = wait
+                DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self, weak webView, weak wait] in
+                    guard let self, let webView, let wait, self.extensionWait === wait else { return }
+                    self.extensionWait = nil
                     ErrorPage.show(error: NSError(domain: NSURLErrorDomain, code: NSURLErrorResourceUnavailable), url: url, in: webView)
                 }
-                _ = token
                 return nil
             }
             ErrorPage.show(error: NSError(domain: NSURLErrorDomain, code: NSURLErrorResourceUnavailable), url: url, in: webView)
@@ -1585,10 +1784,17 @@ final class Tab: NSObject {
         FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask) + [DownloadManager.folder]
     }
 
+    /// The awaited load came or failed. The end of one it took the place of doesn't end the wait.
+    private func endAddressWait(by navigation: WKNavigation?) {
+        if let awaited = awaitedLoad?.navigation, awaited !== navigation { return }
+        awaitedLoad = nil
+    }
+
     /// Takes the web view's address as the tab's: the page shown now, or one Zigzag itself is loading.
     private func followAddress(of wv: WKWebView) {
         Freezes.mark("address change")
-        guard let url = wv.url else { return }
+        // `url` can already be the awaited load's.
+        guard let url = addressWaits ? WebKitPrivateAPI.committedURL(of: wv) ?? wv.url : wv.url else { return }
         let siteChanged = FaviconStore.siteKey(for: url) != self.url.flatMap { FaviconStore.siteKey(for: $0) }
         if url != self.url, self.isArticle { self.isArticle = false; self.changed.send(.reader) }
         // Not loading: a route of the same page, which a translated page keeps translating.
@@ -1615,11 +1821,18 @@ final class Tab: NSObject {
     }
 
     func goBack() {
-        if canGoBack {
+        switch backAction {
+        case .history:
             keepPictureForSwipes()
             ownHistoryTarget = webView?.backForwardList.backItem?.url
             webView?.goBack()
-        } else if returnsToOpener { host?.tabWantsToReturnToOpener(self) }
+        case .returnToOpener:
+            host?.tabWantsToReturnToOpener(self)
+        case .closeMini:
+            host?.tabWantsToCloseOnBack(self)
+        case .none:
+            break
+        }
     }
     func goForward() {
         keepPictureForSwipes()
@@ -1678,7 +1891,9 @@ final class Tab: NSObject {
     func reloadFromOrigin() { webView?.reloadFromOrigin() }
     func stopLoading() {
         webView?.stopLoading()
+        if let webView { PageDialogs.loadStopped(webView) }
         // Nothing more is coming: the last picture of the page goes.
+        awaitsReload = false
         pageHolder?.endStandIn()
     }
 
@@ -1743,12 +1958,29 @@ final class Tab: NSObject {
 
     /// Pauses (or resumes) everything the page is playing, through WebKit's own media control.
     private(set) var isPlaybackPaused = false
+    /// A video or audio file played when it was paused.
+    private var pausedFile = false
 
     func setPlaybackPaused(_ paused: Bool) {
         guard let webView else { return }
         isPlaybackPaused = paused
+        if paused {
+            pausedFile = false
+            CaptureSound.shared.hold(in: webView) { [weak self] in self?.pausedFile = true }
+        }
         webView.setAllMediaPlaybackSuspended(paused) { }
         changed.send(.audio)
+    }
+
+    /// You pressed in the page: a file its Now Playing card paused stays paused, and the page can play it again, before
+    /// it gets the press. A call or a game has no Play on its page, so its sound goes on. `refused`: the page had the
+    /// press already, and couldn't play what it asked to.
+    func givePlaybackBack(refused: Bool = false) {
+        guard isPlaybackPaused, let webView else { return }
+        // Paused first, or WebKit plays the file again on resuming. That stops what's live too, so it's started after.
+        if pausedFile { webView.pauseAllMediaPlayback(completionHandler: nil) }
+        setPlaybackPaused(false)
+        if pausedFile || refused { CaptureSound.shared.goOn(in: webView, withRefused: refused) }
     }
 
     // MARK: Camera and microphone
@@ -1847,7 +2079,8 @@ final class Tab: NSObject {
 
     // MARK: Snapshots
 
-    /// Pictures the page as it is after each of `delays`, unless a swipe is under way or the page is loading then.
+    /// Pictures the page as it is after each of `delays`, unless a swipe is under way, the page is loading or it asks
+    /// something then: asking on the way back, WebKit's history is already at the page gone to.
     func refreshPictureForSwipes(after delays: TimeInterval...) {
         pictureRefresh.forEach { $0.cancel() }
         guard SwipeNavigator.anyOn else { pictureRefresh = []; return }
@@ -1857,7 +2090,7 @@ final class Tab: NSObject {
         pictureRefresh = delays.map { delay in
             let work = DispatchWorkItem { [weak self] in
                 guard let self, let webView = self.webView as? BrowserWebView, webView.window != nil, !webView.isLoading,
-                      !webView.swipeNavigator.isBusy else { return }
+                      !webView.swipeNavigator.isBusy, !PageDialogSheet.isUp(on: webView) else { return }
                 self.keepPictureForSwipes()
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
@@ -1884,6 +2117,9 @@ final class Tab: NSObject {
 
     /// A page Zigzag draws itself (Settings, a PDF, a Quick Look file): on screen as soon as it's shown.
     var drawsItself: Bool { settingsView != nil || pdfViewer != nil || quickLookViewer != nil }
+
+    /// What lies over its page and hides all of it: Reader, or what Zigzag draws itself.
+    var pageCover: NSView? { readerWebView?.superview ?? pdfViewer ?? quickLookViewer ?? settingsView }
 
     @objc(_webView:renderingProgressDidChange:)
     func webView(_ webView: WKWebView, renderingProgressDidChange events: UInt) {
@@ -1914,8 +2150,12 @@ final class Tab: NSObject {
         webView != nil && !drawsItself && readerWebView == nil && (!pageShows || showsErrorDocument) && pageHolder?.picture == nil
     }
 
-    /// Nothing of the page is there yet, nor a picture of it: its card says what's coming (`LoadingCardView`).
-    var isAwaited: Bool { showsSpaceSurface && !pageShows }
+    /// Nothing of the page is there yet, nor a picture of it, nor a question it asks: its card says what's coming
+    /// (`LoadingCardView`).
+    var isAwaited: Bool {
+        guard showsSpaceSurface, !pageShows, let webView else { return false }
+        return !PageDialogSheet.isUp(on: webView)
+    }
 
     /// Shown now, the card's own ground would be in the page's place: a page not shown yet with no picture to stand in,
     /// or Zigzag's error page. A space swipe draws it so, as the landing shows it.
@@ -2026,9 +2266,10 @@ final class Tab: NSObject {
     /// Whatever WebKit says of its drawing, a page that has come is seen after `longestUnshown`.
     private func boundUnshown(in webView: WKWebView) {
         guard webView === self.webView, !pageShows else { return }
-        let turn = pageShowTurn
+        let turn = pageShowTurn, commit = documentCommits
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.longestUnshown) { [weak self, weak webView] in
-            guard let self, let webView else { return }
+            // Another page came since: it has its own wait.
+            guard let self, let webView, self.documentCommits == commit else { return }
             self.reveal(webView, turn: turn)
         }
     }
@@ -2036,6 +2277,7 @@ final class Tab: NSObject {
     private func reveal(_ webView: WKWebView, turn: Int) {
         guard webView === self.webView, pageShowTurn == turn, !pageShows else { return }
         asksAboutError = false
+        if awaitsReload { keepsPlace = false }
         pageShows = true
         unshownSince = nil
         webView.alphaValue = 1
@@ -2055,11 +2297,13 @@ final class Tab: NSObject {
     /// Shows the web view once what its page drew is on screen, so its first frame isn't WebKit's blank one.
     private func showPage(in webView: WKWebView) {
         if webView === self.webView, asksAboutError { drewWhileAsked = true; return }
-        guard webView === self.webView, !pageShows, !revealAsked else { return }
+        guard webView === self.webView, !pageShows, !revealAsked, !awaitsReload, !waitsToBePlaced(webView) else { return }
         revealAsked = true
-        let turn = pageShowTurn
+        let turn = pageShowTurn, commit = documentCommits
         let reveal = { [weak self, weak webView] in
             guard let self, let webView else { return }
+            // Another page came before this one's frame did: that one is shown once it has drawn.
+            guard self.documentCommits == commit else { return }
             self.reveal(webView, turn: turn)
         }
         // Out of sight there's no frame to wait for.
@@ -2082,12 +2326,13 @@ final class Tab: NSObject {
         }
         // A file page's switch is its own page: its address shows at once, Back's too.
         if webView === self.webView, FilePage.isViewer(webView.url) {
-            addressWaitsForCommit = false
+            awaitedLoad = nil
             if webView.url != url { followAddress(of: webView) }
         }
         // A route the page took over itself (the Navigation API) never commits: with no load on its way, it's here (#611).
-        if webView === self.webView, addressWaitsForCommit, !isLeavingPage {
-            addressWaitsForCommit = false
+        // At another address, the awaited load has yet to start.
+        if webView === self.webView, addressWaits, !isLeavingPage {
+            if (WebKitPrivateAPI.committedURL(of: webView) ?? webView.url) == awaitedLoad?.url { awaitedLoad = nil }
             if webView.url != url { followAddress(of: webView) }
         }
         if type == 3, webView === self.webView, webView === restoredHistory { loadRouteIfNotDrawn(in: webView) }
@@ -2170,10 +2415,12 @@ final class Tab: NSObject {
         }
         let config = WKSnapshotConfiguration()
         config.afterScreenUpdates = false
-        config.snapshotWidth = NSNumber(value: Double(min(shown.bounds.width, 1280)))
         // A tab switch shows only a picture of the page itself, not Reader, nor an error page, which is see-through and
         // never stands in for the page at its address.
         let ofError = shown === webView && showsErrorDocument
+        // Wider than a picture is kept: taken whole, for a sharp copy too (#1044).
+        let isWide = keep && shown === webView && !ofError && shown.bounds.width > PageHolder.pictureWidth
+        config.snapshotWidth = NSNumber(value: Double(isWide ? shown.bounds.width : min(shown.bounds.width, PageHolder.pictureWidth)))
         // Named for the page that's here: `url` can be of one still on its way.
         let address = shown === webView && !ofError ? WebKitPrivateAPI.committedURL(of: webView) : nil
         let showTurn = pageShowTurn
@@ -2188,15 +2435,19 @@ final class Tab: NSObject {
             // Gone from view meanwhile (it stopped, another came): the picture may be of a blank page.
             guard let image, inReader || showTurn == self.pageShowTurn else { self.picturesAsked -= 1; completion?(); return }
             let window = (inReader ? self.readerWebView : self.webView)?.window
+            let about = isWide ? SnapshotStore.Kept(url: address, dark: self.webView?.effectiveAppearance.isDark, stamp: UUID().uuidString) : nil
             // WebKit's picture is read back and converted the first time it's drawn: done here, off the main thread.
-            self.settlePicture(image, in: window) { picture in
+            self.settlePicture(image, in: window, sharp: about) { picture in
                 self.picturesAsked -= 1
                 self.snapshot = picture.image
                 self.readySnapshot = picture.ready
                 // A page that arrived or finished loading out of sight meanwhile isn't the one pictured.
                 if let address, commits == self.pageCommits { self.pictured = (address, taken) }
                 self.pictureIsOfError = ofError
-                if keep { self.savePicture() }
+                if let sharp = picture.sharp, let stamp = about?.stamp, commits == self.pageCommits {
+                    self.sharpCopy = self.isPrivate ? .inMemory(sharp) : .onDisk(stamp: stamp)
+                }
+                if keep { self.savePicture(sharp: picture.sharp) }
                 self.changed.send(.snapshot)
                 completion?()
             } dropped: { self.picturesAsked -= 1; completion?() }
@@ -2204,13 +2455,20 @@ final class Tab: NSObject {
     }
 
     /// `image` drawn into a plain bitmap off the main thread, then `use`d, unless a newer picture came meanwhile.
-    private func settlePicture(_ image: NSImage, in window: NSWindow?, use: @escaping @MainActor ((image: NSImage, ready: CGImage)) -> Void,
+    /// `sharp`: what a wide one is of; it's brought down to `PageHolder.pictureWidth`, and comes with a compressed copy at its own size.
+    private func settlePicture(_ image: NSImage, in window: NSWindow?, sharp: SnapshotStore.Kept? = nil,
+                               use: @escaping @MainActor ((image: NSImage, ready: CGImage, sharp: Data?)) -> Void,
                                dropped: @escaping @MainActor () -> Void) {
         pictureTurn += 1
         let turn = pictureTurn
-        ReadyPictures.settle(image, in: window) { [weak self] picture, ready in
+        let settled: @MainActor (NSImage?, CGImage?, Data?) -> Void = { [weak self] picture, ready, sharp in
             guard let self, self.pictureTurn == turn, let picture, let ready else { dropped(); return }
-            use((picture, ready))
+            use((picture, ready, sharp))
+        }
+        if let sharp {
+            ReadyPictures.settle(wide: image, to: PageHolder.pictureWidth, about: sharp, in: window, completion: settled)
+        } else {
+            ReadyPictures.settle(image, in: window) { settled($0, $1, nil) }
         }
     }
 
@@ -2224,12 +2482,36 @@ final class Tab: NSObject {
     }
 
     /// Writes the picture to disk, unless the tab is private.
-    private func savePicture() {
+    private func savePicture(sharp: Data? = nil) {
         guard let snapshot, !isPrivate else { return }
         // What it's of goes with it, so after a relaunch it stands in only for that page (#1029).
         // An error page is see-through and a JPEG isn't: it's kept on its space's color.
         let ground = pictureIsOfError ? Library.shared.space(spaceID).map { $0.inOwnLook($0.background) } : nil
-        SnapshotStore.save(snapshot, for: id, of: pictured?.url, dark: snapshotIsDark, on: ground)
+        var stamp: String?
+        if case .onDisk(let kept) = sharpCopy { stamp = kept }
+        SnapshotStore.save(snapshot, for: id, of: pictured?.url, dark: snapshotIsDark, on: ground, stamp: stamp, sharp: stamp == nil ? nil : sharp)
+    }
+
+    /// The full-size copy of `wakePicture`, decoded off the main thread for `window`; nil when there's none of it.
+    func wakeSharpPicture(in window: NSWindow, _ use: @escaping @MainActor (CGImage) -> Void) {
+        let data: Data?, stamp: String?
+        switch sharpCopy {
+        case .none: return
+        case .asKept: (data, stamp) = (nil, SnapshotStore.about(id)?.stamp)
+        case .onDisk(let kept): (data, stamp) = (nil, kept)
+        case .inMemory(let kept): (data, stamp) = (kept, nil)
+        }
+        let turn = pictureTurn, id = id, space = ReadyPictures.colorSpace(of: window)
+        nonisolated(unsafe) let use = use
+        DispatchQueue.global(qos: .userInitiated).async {
+            guard let kept = data ?? stamp.flatMap({ SnapshotStore.sharp(id, stamp: $0) }),
+                  let source = CGImageSourceCreateWithData(kept as CFData, nil), let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
+                  let ready = ReadyPictures.render(image, width: nil, in: space) else { return }
+            nonisolated(unsafe) let picture = ready
+            DispatchQueue.main.async { [weak self] in
+                MainActor.assumeIsolated { if self?.pictureTurn == turn { use(picture) } }
+            }
+        }
     }
 
     /// The bytes its drawn picture takes: `readySnapshot`, else `snapshot` unless it's kept compressed.
@@ -2278,12 +2560,13 @@ final class Tab: NSObject {
                     guard let packed, let image = NSImage(data: packed) else { return }
                     image.size = size
                     TabThumbnailView.remember(image, blank: blank)
-                    let dark = self.snapshotIsDark, pictured = self.pictured, ofError = self.pictureIsOfError
+                    let dark = self.snapshotIsDark, pictured = self.pictured, ofError = self.pictureIsOfError, sharp = self.sharpCopy
                     self.packedSnapshot = image
                     self.snapshot = image
                     self.snapshotIsDark = dark
                     self.pictured = pictured
                     self.pictureIsOfError = ofError
+                    self.sharpCopy = sharp
                     SnapshotStore.letGo(self.id)
                 }
             }
@@ -2498,7 +2781,7 @@ final class Tab: NSObject {
                     // What you chose for this tab with the developer tools is for a development page: the page the
                     // web view is going to gets it, or goes without, before it starts.
                     if let self, !self.developer.isUnchanged { self.applyDeveloperState() }
-                    guard let self, !(self.addressWaitsForCommit && wv.isLoading), !(self.openedByPage && self.ownLoadPending != nil) else { return }
+                    guard let self, !(self.addressWaits && wv.isLoading), !(self.openedByPage && self.ownLoadPending != nil) else { return }
                     self.followAddress(of: wv)
                 }
             },
@@ -2575,7 +2858,13 @@ final class Tab: NSObject {
             guard let self, let webView, page === webView, self.webView === webView else { return }
             self.refreshCaptureOnly()
         }
-        captureSoundTokens = [CaptureSound.shared.changed.observe(heard), PageVideos.shared.reported.observe(heard)]
+        // VoiceOver presses a page's button without a click on the web view.
+        let refused = { [weak self, weak webView] (page: WKWebView) in
+            guard let self, let webView, page === webView, self.webView === webView, webView.window != nil else { return }
+            self.givePlaybackBack(refused: true)
+        }
+        captureSoundTokens = [CaptureSound.shared.changed.observe(heard), PageVideos.shared.reported.observe(heard),
+                              CaptureSound.shared.refused.observe(refused)]
         watchVideos(of: webView)
     }
 
@@ -2761,8 +3050,9 @@ extension Tab: WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, preferences: WKWebpagePreferences) async -> (WKNavigationActionPolicy, WKWebpagePreferences) {
         // The page about to be left is pictured as it is now, before anything of the next one shows. Back and Forward
-        // picture it before going: by now WebKit's history is already at the page gone to (#611).
-        if navigationAction.targetFrame?.isMainFrame == true, navigationAction.navigationType != .backForward { keepPictureForSwipes() }
+        // picture it before going: by now WebKit's history is already at the page gone to (#611). One that would send a
+        // form again comes here as that instead.
+        if navigationAction.targetFrame?.isMainFrame == true, ![.backForward, .formResubmitted].contains(navigationAction.navigationType) { keepPictureForSwipes() }
         if webView === self.webView, navigationAction.targetFrame?.isMainFrame == true { goesBackForward = navigationAction.navigationType == .backForward }
         // The last session's session cookies go back in before its first request, and those an ended network process took.
         let dataStore = webView.configuration.websiteDataStore
@@ -2772,6 +3062,7 @@ extension Tab: WKNavigationDelegate {
         // The own load ends at the next main-frame decision so it never lingers. Only a decision for its URL counts as
         // own.
         let decidesMainFrame = navigationAction.targetFrame?.isMainFrame == true
+        defer { if decidesMainFrame { pendingLoadWaits = false } }
         let ownSender = decidesMainFrame ? Self.ownSender(of: ownLoadPending, for: navigationAction.request.url) : nil
         let ownLoad = ownSender != nil
         let keyHistory = navigationAction.navigationType == .backForward && keyHistoryTarget.map {
@@ -2784,7 +3075,7 @@ extension Tab: WKNavigationDelegate {
             // A route loaded because its page never drew it never sends a form again.
             if loadsRestoredRoute {
                 loadsRestoredRoute = false
-                if [.reload, .formResubmitted].contains(navigationAction.navigationType), (navigationAction.request.httpMethod ?? "GET").uppercased() != "GET" {
+                if PageDialogs.sendsFormAgain(navigationAction) {
                     (webView as? BrowserWebView)?.swipeNavigator.pageArrived()
                     return (.cancel, preferences)
                 }
@@ -2819,6 +3110,19 @@ extension Tab: WKNavigationDelegate {
             // The http fallback ends when the main frame goes elsewhere.
             if let pending = pendingHTTPFallback, !(navigationAction.request.url.map { Self.sameAddress(pending.secure, $0) } ?? false) {
                 pendingHTTPFallback = nil
+            }
+            // A form is sent again only once you say so. Going anywhere else takes the question away.
+            if PageDialogs.sendsFormAgain(navigationAction) {
+                // A swipe's picture would lie over the question.
+                (webView as? BrowserWebView)?.swipeNavigator.pageArrived()
+                noteUnanswered(.resend)
+                let sends = await PageDialogs.sendFormAgain(webView, window: promptWindow)
+                if sends != true {
+                    if sends == false { formNotSent(to: navigationAction.request.url, in: webView) }
+                    return (.cancel, preferences)
+                }
+            } else {
+                PageDialogs.endFormQuestion(webView, overtaken: true)
             }
         }
         if let frame = navigationAction.targetFrame, !frame.isMainFrame {
@@ -2889,7 +3193,12 @@ extension Tab: WKNavigationDelegate {
                 let request = navigationAction.request
                 DispatchQueue.main.async { [weak self, weak webView] in
                     guard let self, let webView, self.webView === webView else { return }
-                    if let ownSender { self.load(url, in: webView, by: ownSender) } else { webView.load(request) }
+                    if let ownSender {
+                        self.load(url, in: webView, by: ownSender)
+                    } else {
+                        self.pendingLoadWaits = true
+                        webView.load(request)
+                    }
                 }
                 return (.cancel, preferences)
             }
@@ -2996,12 +3305,8 @@ extension Tab: WKNavigationDelegate {
                 return (.cancel, preferences)
             }
             switch activation {
-            case .newTab(let inFront):
-                host?.tab(self, openURL: url, disposition: inFront ? .foregroundTab : .backgroundTab)
-                return (.cancel, preferences)
-            case .mini:
-                if host?.tab(self, openInPageMini: url, configuration: nil, by: .page) == true { return (.cancel, preferences) }
-                host?.tab(self, openURL: url, disposition: .mini)
+            case .newTab, .mini:
+                openApart(url, as: activation)
                 return (.cancel, preferences)
             case .download:
                 if DownloadManager.shared.bringForwardStarting(url, in: webView) { return (.cancel, preferences) }
@@ -3033,7 +3338,8 @@ extension Tab: WKNavigationDelegate {
         }
         if isMainFrame {
             pdfFreshLoad = navigationAction.navigationType != .backForward
-            pageIsGet = (navigationAction.request.httpMethod ?? "GET").uppercased() == "GET"
+            pdfNewVisit = ![.backForward, .reload].contains(navigationAction.navigationType)
+            loadIsGet = (navigationAction.request.httpMethod ?? "GET").uppercased() == "GET"
             // The page's ad blocking follows where it's going: allowed sites load without it. Only now, once it's
             // going there: a link opened elsewhere leaves this page's blocking as it was.
             if !showsExtensionPage { ContentBlocker.apply(to: webView, for: url) }
@@ -3043,8 +3349,11 @@ extension Tab: WKNavigationDelegate {
             // Set WebRTC for the destination before its page is created (`WebRTCProtection`).
             WebRTCProtection.apply(to: webView, for: url, in: self)
             // Only back/forward and own loads show the address before commit. Reloads wait too: a redirect that never
-            // commits mustn't show its name.
-            addressWaitsForCommit = openedByPage || (!ownLoad && navigationAction.navigationType != .backForward)
+            // commits mustn't show its name. A new window's load isn't this page's.
+            if decidesMainFrame {
+                let waits = openedByPage || (!ownLoad && navigationAction.navigationType != .backForward)
+                awaitedLoad = waits ? AwaitedLoad(navigation: WebKitPrivateAPI.mainFrameNavigation(of: navigationAction), url: url) : nil
+            }
         }
         // The community lists' scriptlets for the document's site, in place before it starts (a frame's follow the
         // page it's in, as the blocklist does).
@@ -3082,6 +3391,37 @@ extension Tab: WKNavigationDelegate {
             return .page
         }
         return followed ?? .page
+    }
+
+    /// Opens a clicked link in its new tab or Zigzag Mini.
+    private func openApart(_ url: URL, as activation: LinkActivation) {
+        switch activation {
+        case .newTab(let inFront):
+            host?.tab(self, openURL: url, disposition: inFront ? .foregroundTab : .backgroundTab)
+        case .mini:
+            if host?.tab(self, openInPageMini: url, configuration: nil, by: .page) == true { return }
+            host?.tab(self, openURL: url, disposition: .mini)
+        case .page, .download:
+            break
+        }
+    }
+
+    /// A web link clicked in a PDF: ⌘, ⇧ and the middle button open it where they do on a page; any other click opens
+    /// it in this tab.
+    func openPDFLink(_ url: URL, click: NSEvent) {
+        // Your own click, though the page's web view never hears it.
+        if let webView { PageInput.notePress(in: webView) }
+        let activation = Self.linkActivation(type: .linkActivated, isMainFrame: true, modifiers: click.modifierFlags,
+                                             buttonNumber: click.buttonNumber == 2 ? 4 : 0)
+        switch activation {
+        case .newTab(let inFront):
+            if host?.tab(self, routesLink: url, arrival: .linkNewTab, inBackground: !inFront) == true { return }
+            openApart(url, as: activation)
+        case .mini:
+            openApart(url, as: activation)
+        case .page, .download:
+            load(url, by: .page)
+        }
     }
 
     /// A ⇧-click the page handled itself: no web view comes back for WebKit's configuration to belong to, so the Mini
@@ -3193,7 +3533,7 @@ extension Tab: WKNavigationDelegate {
             return .cancel
         }
         // Markdown, text, code, JSON or CSV: shown by Zigzag's viewer instead, at the file's own address (#566).
-        if navigationResponse.isForMainFrame, let kind = FilePage.kind(for: response, isGet: pageIsGet), let source = response.url,
+        if navigationResponse.isForMainFrame, let kind = FilePage.kind(for: response, isGet: loadIsGet), let source = response.url,
            !fileViewerFailures.contains(source.withoutFragment) {
             DispatchQueue.main.async { [weak self, weak webView] in
                 guard let self, let webView, self.webView === webView else { return }
@@ -3202,7 +3542,7 @@ extension Tab: WKNavigationDelegate {
             return .cancel
         }
         // An Office or Apple document from the web: fetched again and shown in Quick Look, at its own address (#566).
-        if navigationResponse.isForMainFrame, let name = QuickLookPage.shows(response, isGet: pageIsGet), let source = response.url {
+        if navigationResponse.isForMainFrame, let name = QuickLookPage.shows(response, isGet: loadIsGet), let source = response.url {
             DispatchQueue.main.async { [weak self, weak webView] in
                 guard let self, let webView, self.webView === webView else { return }
                 self.load(QuickLookPage.address(for: source, name: name), by: .zigzag)
@@ -3213,7 +3553,7 @@ extension Tab: WKNavigationDelegate {
         // A PDF on its way: Zigzag's viewer covers the page as soon as it commits, before WebKit's own shows.
         if navigationResponse.isForMainFrame {
             pdfResponseURL = mime == "application/pdf" ? response.url : nil
-            pdfResponseName = mime == "application/pdf" ? HistoryStore.suggestedName(of: response) : nil
+            if mime == "application/pdf", let address = response.url?.withoutFragment { pdfNames[address] = HistoryStore.suggestedName(of: response) }
             pdfResponseTooLarge = mime == "application/pdf" && PDFViewerView.isTooLarge(said: response.expectedContentLength)
         }
         let disposition = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Disposition") ?? ""
@@ -3455,6 +3795,7 @@ extension Tab: WKNavigationDelegate {
         // load must not bring the preview back.
         hoveredLinkChanged(nil)
         isLeavingPage = true
+        extensionWait = nil
         // The page is going: a socket it opened to this Mac goes with it.
         localReceivers?.closeAllSockets()
         // Ended while the page is still in its process: the next page may get a new one (#348).
@@ -3470,6 +3811,9 @@ extension Tab: WKNavigationDelegate {
         if webView === self.webView {
             pageArrived = true
             documentCommits += 1
+            pageIsGet = loadIsGet
+            // The page that filled itself is gone; one from the back/forward cache doesn't say it isn't in full screen.
+            isInPageFullScreen = false
         }
         // The picture taken for a tab switch is of the page before.
         if webView === self.webView { forgetPictured() }
@@ -3477,6 +3821,8 @@ extension Tab: WKNavigationDelegate {
         if webView === self.webView {
             CaptureSound.shared.forget(webView)
             refreshCaptureOnly()
+            // In a tab you're on, the new page isn't held by what you paused on the one before.
+            if isPlaybackPaused, webView.window != nil { setPlaybackPaused(false) }
         }
         loadTimings.committed(navigation)
         isLeavingPage = false
@@ -3487,7 +3833,24 @@ extension Tab: WKNavigationDelegate {
         (webView as? BrowserWebView)?.swipeNavigator.pageCommitted()
         (webView as? BrowserWebView)?.snapshots.settle()
         let isErrorPage = ErrorPage.committed(navigation, in: webView)
-        if webView === self.webView { asksAboutError = false }
+        if webView === self.webView {
+            asksAboutError = false
+            // In place of WebKit's copy of it, or an error page: what you typed into the one before is kept for the next.
+            if restoresPageState, awaitsReload || isErrorPage { keptState = pageState }
+            awaitsReload = restoredPage == .reloads
+            // Loaded again since it stopped: only an error page is still asked for again as the tab is shown.
+            if !isErrorPage { reloadWhenShown = false }
+            revealAsked = false
+            if !awaitsReload { if isErrorPage { placingCommit = nil } else { putBackPlace(in: webView) } }
+            if !restoresPageState {
+                place = nil
+                // What was read of the page before went with it. Not under an error page: Back may still have what you typed.
+                if !isErrorPage {
+                    pageState = nil
+                    chosenFileAt = nil
+                }
+            }
+        }
         // An error page come back to is known a moment later.
         var asked = false
         if webView === self.webView {
@@ -3521,11 +3884,12 @@ extension Tab: WKNavigationDelegate {
         forgetPageErrors()
         // A new document, even at the same address: nothing translated is in it.
         isTranslated = false
+        translationOffer = .unread
         changed.send(.document)
         // A click on the page before doesn't let this one open a pop-up.
         PopupNotice.forgetInput(in: webView)
         // The new page is here: its address shows.
-        addressWaitsForCommit = false
+        endAddressWait(by: navigation)
         // Before the address updates, so a pinned page isn't marked as moved on.
         noteLanding(webView.url)
         if webView.url != url { followAddress(of: webView) }
@@ -3538,7 +3902,7 @@ extension Tab: WKNavigationDelegate {
         // Answers to the last page's questions were for that page: this one asks again.
         permissionAnswers.forget()
         // A sign-in menu belongs to the page it opened on.
-        Autofill.shared.hide()
+        Autofill.shared.pageChanged(in: webView)
         // Its dialogs start over: blocking them was for the page you blocked, not a reload of it.
         PageDialogs.pageLoaded(webView)
         // Back after its page stopped: why, if it's something you'd otherwise wonder about.
@@ -3653,7 +4017,6 @@ extension Tab: WKNavigationDelegate {
         }
         // The page is all here now: what the developer tools put into it is too.
         if !developer.isUnchanged { applyDeveloperStateToPage() }
-        addressWaitsForCommit = false
         noteLanding(webView.url)
         checkForPDF(webView)
         refreshFavicon()
@@ -3701,6 +4064,7 @@ extension Tab: WKNavigationDelegate {
             let language = await PageTranslator.foreign(seen.language)
             guard self.languageCheck == check, self.webView === webView, webView.url == url, !self.isTranslated else { return }
             self.foreignLanguage = language
+            if language != nil, self.translationOffer == .unread { self.translationOffer = .due }
             self.changed.send(.language)
             if !seen.enough, retries > 0 { self.checkLanguage(of: webView, after: 2, retries: retries - 1) }
         }
@@ -3710,6 +4074,8 @@ extension Tab: WKNavigationDelegate {
     /// page as it is: you may be reading it. Only a page that never arrived gets the error page.
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         loadTimings.failed(navigation, error: error as NSError)
+        // Not the end of a restored page cut short to be asked for again.
+        if !webView.isLoading { awaitsReload = false }
         showPage(in: webView)
     }
 
@@ -3725,7 +4091,11 @@ extension Tab: WKNavigationDelegate {
         titleWaits = false
         takeTitle(of: webView)
         restoredPage = nil
-        addressWaitsForCommit = false
+        if awaitsReload, !webView.isLoading {
+            awaitsReload = false
+            showPage(in: webView)
+        }
+        endAddressWait(by: navigation)
         // Failed load: clear rule-opened and declined state.
         openedByRule = false
         declinedRuleDownload = false
@@ -3789,6 +4159,20 @@ extension Tab: WKNavigationDelegate {
         ErrorPage.show(error: nsError, url: failingURL, in: webView, proceedNonce: certificateWarningNonce, noWayPast: noWayPast)
     }
 
+    /// Its form wasn't sent again: the page stays, under its own name. Woken, restored or stopped, there's no page to
+    /// stay on, and the error page says so.
+    private func formNotSent(to target: URL?, in webView: WKWebView) {
+        // Once this one is refused: the error page is a navigation of its own.
+        DispatchQueue.main.async { [weak self, weak webView] in
+            guard let self, let webView, self.webView === webView else { return }
+            self.titleWaits = false
+            guard !self.pageArrived || self.stoppedFor != nil else { self.takeTitle(of: webView); return }
+            self.stoppedFor = nil
+            self.keptState = nil
+            ErrorPage.show(error: NSError(domain: ErrorPage.formDomain, code: 1), url: target, in: webView)
+        }
+    }
+
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         pageStopped(webView, reason: nil)
     }
@@ -3802,11 +4186,19 @@ extension Tab: WKNavigationDelegate {
 
     private func pageStopped(_ webView: WKWebView, reason: Int?) {
         // Its process ended while asked: the close is called off, and the page loads again as after any crash.
-        answerLeave(false)
+        leaving.callOff()
+        // What else it asked goes with it, so a question about loading it again isn't left waiting behind.
+        PageDialogs.endFormQuestion(webView, overtaken: true)
+        PageDialogSheet.cancel(for: webView)
         let stop = PageStop(webKitReason: reason, lowOnMemoryAgo: MemoryPressure.shared.warningAgo)
         let site = (url ?? webView.url)?.host()
         stoppedFor = stop
-        restoresPageState = pageState?.belongs(to: webView.url ?? url) == true
+        translationOffer = .unread
+        awaitsReload = false
+        placingCommit = nil
+        placedCommit = nil
+        keepsPlace = true
+        keptState = pageState?.belongs(to: webView.url ?? url) == true ? pageState : nil
         // Out of sight, it waits until it's next shown: memory pressure doesn't reload every background tab at once.
         guard webView.window != nil else {
             reloadWhenShown = true
@@ -3821,7 +4213,7 @@ extension Tab: WKNavigationDelegate {
         // Twice in a minute: say so, rather than crash and reload forever.
         if crashes.count >= 2 {
             stoppedFor = nil
-            restoresPageState = false
+            keptState = nil
             ErrorPage.show(error: NSError(domain: ErrorPage.crashDomain, code: 1), url: url ?? webView.url, in: webView)
             return
         }
@@ -3836,6 +4228,8 @@ extension Tab: WKNavigationDelegate {
         reloadWhenShown = false
         hidePage(in: webView)
         pageHolder?.coverStopped(self)
+        // Already asked for again (Reload Page on its row): it comes as it is.
+        guard !webView.isLoading else { return }
         if webView.url == nil, let url { loadOwn(url, in: webView) } else { webView.reload() }
         startsQuietly = true
     }
@@ -3868,8 +4262,10 @@ extension Tab: WKUIDelegate {
 
     private func newWebView(for webView: WKWebView, configuration: WKWebViewConfiguration, navigationAction: WKNavigationAction,
                             windowFeatures: WKWindowFeatures) -> WKWebView? {
+        // WebKit's request for a menu choice doesn't count as clicked.
+        let isMenuChoice = BrowserWebView.hasPendingMenuChoice(for: webView)
         // An explicit menu choice wins over a click record.
-        if BrowserWebView.pendingDisposition(for: webView) == nil {
+        if !isMenuChoice {
             // A ⇧-click the page handles itself arrives as its own `window.open`, whose request carries no modifiers:
             // the click record is what says Zigzag Mini. Native clicks use the same precedence, so Command-Shift stays
             // a tab.
@@ -3884,8 +4280,9 @@ extension Tab: WKUIDelegate {
                 return nil
             }
         }
-        // Zigzag's own Open in New Tab, New Window or Zigzag Mini always opens; a page's own request needs a click or your say.
-        if BrowserWebView.pendingDisposition(for: webView) == nil, !PopupNotice.isClicked(navigationAction, in: webView, isPrivate: isPrivate) {
+        // Zigzag's own Open in New Tab, New Window or Zigzag Mini always opens, and Pin Link always pins; a page's own
+        // request needs a click or your say.
+        if !isMenuChoice, !PopupNotice.isClicked(navigationAction, in: webView, isPrivate: isPrivate) {
             // Page pop-up: a saved destination for the site opens without asking, else the banner asks and nothing
             // opens yet. Zigzag pages never open this way.
             guard Self.mayOpenInNewWebView(navigationAction.request.url) else { return nil }
@@ -3920,9 +4317,9 @@ extension Tab: WKUIDelegate {
                 switch destination {
                 case .deny:
                     return nil
-                case .automatic:
+                case .viewer where AgentControl.shared.opensBehind(self), .automatic:
                     // Legacy allow or Site Controls Allow: plain window.open opens a tab, a sized one a pop-up, as
-                    // before the card.
+                    // before the card. An AI app's doing opens no window over you, whatever the site keeps.
                     return host?.tab(self, createWebViewWith: configuration, for: navigationAction, features: windowFeatures)
                 case .viewer:
                     // Return a real window while WebKit still offers it, so `window.opener` keeps working.
@@ -3951,18 +4348,23 @@ extension Tab: WKUIDelegate {
         }
         // Zigzag's own pages never open as a page's new window: Settings would show over it before anything loaded.
         guard Self.mayOpenInNewWebView(navigationAction.request.url) else {
-            _ = BrowserWebView.takePendingDisposition(for: webView)
+            BrowserWebView.forgetMenuChoice(for: webView)
             return nil
         }
         // A link a rule wants goes straight to its app, never a blank window. Zigzag's Open in New Window or Tab still
         // opens.
-        if BrowserWebView.pendingDisposition(for: webView) == nil,
-           let url = navigationAction.request.url, PopupNotice.isUserInitiated(navigationAction),
+        if !isMenuChoice, let url = navigationAction.request.url, PopupNotice.isUserInitiated(navigationAction),
            let rule = DownloadHandoff.firstMatch(url, appliesToLinks: true, isPrivate: isPrivate, in: profile) {
             _ = BrowserWebView.takePendingDisposition(for: webView)
             handOffInNewWindow(rule, url: url, request: navigationAction.request, webView: webView,
                                pageOrigin: askingOrigin(navigationAction, webView: webView),
                                wasClicked: navigationAction.navigationType == .linkActivated)
+            return nil
+        }
+        // An app's link asks on this page, never in a new tab that stays behind empty.
+        if !isMenuChoice, let url = navigationAction.request.url, Self.route(forPageLink: url, from: self.url) == .app {
+            ExternalLinks.open(url, isMainFrame: true, isClick: PopupNotice.isUserInitiated(navigationAction), linkClick: false, from: webView,
+                               asker: navigationAction.sourceFrame.securityOrigin, inNewWindow: true)
             return nil
         }
         return host?.tab(self, createWebViewWith: configuration, for: navigationAction, features: windowFeatures)
@@ -4001,29 +4403,49 @@ extension Tab: WKUIDelegate {
 
     func webViewDidClose(_ webView: WKWebView) {
         // The page agreed to close when asked (`askToLeave`): whoever asked closes it.
-        if leaveAnswer != nil { answerLeave(true); return }
+        if leaving.pageCloses(webView) { return }
         host?.tabDidRequestClose(self)
     }
 
     /// Asks the page whether it may close, as Safari does before closing a tab: a page with changes it may lose asks
     /// "Leave this page?" first. At once without a page (a sleeping tab) or when the page has no beforeunload handler.
-    /// `done(false)`: you chose to stay, or it's already asking.
+    /// `done(false)`: you chose to stay, or it's already asking, and then its question comes back in front of you.
     func askToLeave(_ done: @escaping (Bool) -> Void) {
-        guard leaveAnswer == nil else { done(false); return }
-        guard let webView, !webView.tryClose() else { done(true); return }
-        leaveAnswer = done
+        guard let webView else { done(true); return }
+        leaving.ask(webView, show: { showQuestion() }, done: done)
+    }
+
+    /// Its question comes to the front, a Mini over another tab asking first. `then(false)`: the Mini stays, so it does.
+    private func showQuestion(then: @escaping (Bool) -> Void = { _ in }) {
+        guard let browser = host as? BrowserWindowController else {
+            comeForwardToAsk()
+            then(true)
+            return
+        }
+        browser.inPageMini.makeRoom(for: self) { [weak self] cleared in
+            if cleared, let self, leaving.questionShows { comeForwardToAsk() }
+            then(cleared)
+        }
+    }
+
+    /// Its tab comes to the front, so what it asks as it closes isn't asked out of sight.
+    private func comeForwardToAsk() {
+        guard !isUnattended else { return }
+        ComingForward.asks("a page asking before it closes")
+        host?.tabWantsToBeShown(self)
+        (host as? BrowserWindowController)?.inPageMini.makeWay(for: self)
     }
 
     /// Several pages, one after another; `done(false)` at the first that stays.
     static func askToLeave(_ pages: [any AsksToLeave], done: @escaping (Bool) -> Void) {
         guard let first = pages.first else { done(true); return }
-        first.askToLeave { leaves in leaves ? askToLeave(Array(pages.dropFirst()), done: done) : done(false) }
-    }
-
-    private func answerLeave(_ leaves: Bool) {
-        let done = leaveAnswer
-        leaveAnswer = nil
-        done?(leaves)
+        first.askToLeave { leaves in
+            guard leaves else { done(false); return }
+            askToLeave(Array(pages.dropFirst())) { othersLeave in
+                if !othersLeave { first.staysAfterAll() }
+                done(othersLeave)
+            }
+        }
     }
 
     /// Right-click › Download Image or Download Linked File. WebKit hands these to the browser through this
@@ -4067,12 +4489,11 @@ extension Tab: WKUIDelegate {
     }
 
     /// Reported by our hover script: the link under the pointer, or nil.
-    func hoveredLinkChanged(_ url: URL?, title: String? = nil) {
+    func hoveredLinkChanged(_ url: URL?, text: String? = nil) {
         // The page is going: a hover from it is for a page that won't be here, and must not bring the preview back
         // after the click cleared it.
         guard !isLeavingPage else { return }
-        hoveredLink = url
-        hoveredLinkTitle = url == nil ? nil : title
+        if let url { lastHoveredLink = (url, text ?? "") }
         host?.tab(self, hoveringLink: url)
     }
 
@@ -4080,17 +4501,18 @@ extension Tab: WKUIDelegate {
     /// browser to show it here (WKUIDelegatePrivate, unpublished). Without it, Return from another tab does nothing.
     @objc(_webViewFullscreenMayReturnToInline:)
     func webViewFullscreenMayReturnToInline(_ webView: WKWebView) {
+        ComingForward.asks("Picture in Picture's Return")
         host?.tabWantsToBeShown(self)
     }
 
     func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo) async {
         noteUnanswered(.alert, message)
-        await PageDialogs.alert(message: message, frame: frame, window: promptWindow)
+        await PageDialogs.alert(message: message, frame: frame, window: scriptWindow)
     }
 
     func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo) async -> Bool {
         noteUnanswered(.confirm, message)
-        return await PageDialogs.confirm(message: message, frame: frame, window: promptWindow)
+        return await PageDialogs.confirm(message: message, frame: frame, window: scriptWindow)
     }
 
     /// The page asks before it goes with changes it may lose (WKUIDelegatePrivate, unpublished); without it WebKit
@@ -4098,21 +4520,32 @@ extension Tab: WKUIDelegate {
     @objc(_webView:runBeforeUnloadConfirmPanelWithMessage:initiatedByFrame:completionHandler:)
     func webView(_ webView: WKWebView, runBeforeUnloadConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo,
                  completionHandler: @escaping (Bool) -> Void) {
-        // Asked as it closes: its tab comes to the front, so the question isn't asked out of sight.
-        if leaveAnswer != nil, !isUnattended { host?.tabWantsToBeShown(self) }
         // With no one there it leaves, as WebKit did without asking, and the app is told.
         noteUnanswered(.leave, message)
+        leaving.pageAsks()
+        guard leaving.isAsking, !PageDialogs.areBlocked(webView) else { askWhetherToLeave(webView, completionHandler); return }
+        showQuestion { [weak self] cleared in
+            // Its page may have stopped while the Mini asked: nothing is left to ask about.
+            guard let self, cleared, leaving.isAsking else {
+                completionHandler(false)
+                self?.leaving.answered(false)
+                return
+            }
+            askWhetherToLeave(webView, completionHandler)
+        }
+    }
+
+    private func askWhetherToLeave(_ webView: WKWebView, _ completionHandler: @escaping (Bool) -> Void) {
         Task { @MainActor in
             let leaves = await PageDialogs.leave(webView, window: promptWindow)
             completionHandler(leaves)
-            // Staying: WebKit says nothing more, so the close is called off here.
-            if !leaves { answerLeave(false) }
+            leaving.answered(leaves)
         }
     }
 
     func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?, initiatedByFrame frame: WKFrameInfo) async -> String? {
         noteUnanswered(.prompt, prompt)
-        return await PageDialogs.prompt(message: prompt, defaultText: defaultText, frame: frame, window: promptWindow)
+        return await PageDialogs.prompt(message: prompt, defaultText: defaultText, frame: frame, window: scriptWindow)
     }
 
     func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters, initiatedByFrame frame: WKFrameInfo) async -> [URL]? {
@@ -4183,7 +4616,7 @@ extension Tab {
 
     /// The PDF's name until it has a title: the response's, else the file's, else the site.
     fileprivate func pdfName(of url: URL) -> String {
-        HistoryStore.pdfName(of: url, suggested: pdfResponseURL == url ? pdfResponseName : nil)
+        HistoryStore.pdfName(of: url, suggested: pdfNames[url.withoutFragment])
     }
 
     /// Asks the page whether it's a PDF.
@@ -4209,7 +4642,11 @@ extension Tab {
         guard fresh || !showing else { return }
         // A quiet blank over WebKit's own viewer at once, so it never shows before ours.
         let viewer = PDFViewerView(url: url, isPrivate: self.isPrivate, profile: self.profile.id)
-        viewer.onOpenLink = { [weak self] link in self?.load(link, by: .page) }
+        viewer.serverName = pdfNames[url.withoutFragment]
+        // WebKit doesn't ask about Back and Forward between two #parts of one PDF: the address names the page there too.
+        let movedWithin = !showing && self.pdfViewer?.url.withoutFragment == url.withoutFragment
+        viewer.opensAtNamedPage = pdfNewVisit || movedWithin
+        viewer.onOpenLink = { [weak self] link, click in self?.openPDFLink(link, click: click) }
         viewer.onExternalLink = { [weak webView] link in
             if let webView { ExternalLinks.open(link, isMainFrame: true, isClick: true, from: webView, fromPDF: true) }
         }
@@ -4400,12 +4837,107 @@ extension Tab {
     }
 }
 
-/// A page that asks "Leave this page?" before it closes: a tab's, or a pop-up's.
+/// A page that asks "Leave this page?" before it closes: a tab's, a Zigzag Mini's or a pop-up's.
 @MainActor protocol AsksToLeave: AnyObject {
     func askToLeave(_ done: @escaping (Bool) -> Void)
+    /// It agreed to go, but a page asked after it stays, so nothing closes.
+    func staysAfterAll()
 }
 
+extension AsksToLeave { func staysAfterAll() {} }
 extension Tab: AsksToLeave {}
+
+/// A page asked whether it may close (`WKWebView.tryClose`), until it has answered. WebKit gives it 50 ms and then closes
+/// it unasked: one that's only busy or suspended too, and one you've just chosen to stay on, if it's slow to hear so.
+final class LeaveAsk {
+    /// WebKit's own wait (`tryCloseTimeoutDelay`, 50 ms), less what its clock and ours may differ by.
+    static let webKitWait: TimeInterval = 0.04
+    /// How long a page that has said nothing by then has, before it closes all the same. Tests set their own.
+    static var patience: TimeInterval = 2
+    /// How long after Stay a close is still WebKit's own.
+    static let stays: TimeInterval = 1
+
+    /// Whoever waits on it: who asked first, and any who asked again while it was deciding.
+    private var answers: [(Bool) -> Void] = []
+    private var turn = 0
+    private var askedAt: TimeInterval = 0
+    private var stayedAt = -TimeInterval.infinity
+    /// Its question is up, or on its way there: for a close, or for a link or a reload.
+    private(set) var questionShows = false
+    /// A close waits on that question, or did until it was called off: WebKit's own close may still come after it.
+    private var isForClose = false
+    /// WebKit gave up on it: a yes that comes later isn't passed on.
+    private var timedOut = false
+
+    var isAsking: Bool { !answers.isEmpty }
+    private let clock: () -> TimeInterval
+    private var now: TimeInterval { clock() }
+
+    init(clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) { self.clock = clock }
+
+    /// Asks `page` whether it may go, at once when it has no beforeunload handler. With its question up already, `show`
+    /// brings that one to the front and nothing closes. Asked again while it decides, all get the one answer.
+    func ask(_ page: WKWebView, show: () -> Void, done: @escaping (Bool) -> Void) {
+        if questionShows, !isAsking || PageDialogSheet.isUp(on: page) {
+            show()
+            done(false)
+            return
+        }
+        // WebKit's wait starts in `tryClose`.
+        let start = now
+        guard isAsking || !page.tryClose() else { done(true); return }
+        PageDialogs.endScriptDialogs(page)
+        ask(from: start, done)
+    }
+
+    func ask(from start: TimeInterval? = nil, _ done: @escaping (Bool) -> Void) {
+        answers.append(done)
+        guard answers.count == 1 else { return }
+        turn += 1
+        askedAt = start ?? now
+        timedOut = false
+    }
+
+    /// The page has changes it may lose: its question is about to show.
+    func pageAsks() {
+        questionShows = true
+        isForClose = isAsking
+    }
+
+    /// You answered its question. After Leave, WebKit closes the page (`pageCloses`), unless it had given up on it.
+    func answered(_ leaves: Bool) {
+        guard !leaves || !isAsking || timedOut else { return }
+        if !leaves, isForClose { stayedAt = now }
+        finish(leaves)
+    }
+
+    /// The page went another way, or its window did.
+    func callOff() { finish(false) }
+
+    /// `webViewDidClose`: false when the page closes itself, asked by no one.
+    func pageCloses(_ webView: WKWebView) -> Bool {
+        guard isAsking else { return now - stayedAt < Self.stays }
+        guard !questionShows, now - askedAt >= Self.webKitWait else { finish(true); return true }
+        // It may still be about to ask. A script runs once it's done deciding, after its question if it has one.
+        timedOut = true
+        let asked = turn
+        let closes = { [weak self] in
+            guard let self, turn == asked, isAsking, !questionShows else { return }
+            finish(true)
+        }
+        webView.runOwnScript("0") { _ in closes() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.patience) { MainActor.assumeIsolated { closes() } }
+        return true
+    }
+
+    private func finish(_ leaves: Bool) {
+        questionShows = false
+        // Emptied first: the first to hear may close the page, which calls the rest off.
+        let waiting = answers
+        answers = []
+        waiting.forEach { $0(leaves) }
+    }
+}
 
 extension WKWebView {
     /// WebKit's `_tryClose`: true when the page can close at once; else it asks the page and calls `webViewDidClose`
@@ -4548,4 +5080,3 @@ enum TabPictures {
         }
     }
 }
-

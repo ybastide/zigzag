@@ -800,8 +800,8 @@ final class DeskController {
             #if DEBUG
             self?.meter.mark("tab selected")
             #endif
-            // Opened again in the meantime: the desk keeps the keyboard.
-            guard self?.transition == id else { return }
+            // Opened again in the meantime: the desk keeps the keyboard, as the command bar it made way for does.
+            guard self?.transition == id, !controller.commandBar.isVisible else { return }
             if let webView = controller.selectedWebView { controller.window?.makeFirstResponder(webView) }
         }
         // Back on a tab: the guide's overview step is done.
@@ -1110,7 +1110,7 @@ final class DeskController {
             card.configure(tab, partners: partners(of: tab), shape: shape(of: tab), resting: resting(of: tab))
             card.onClick = { [weak self, weak tab, weak card] event in
                 guard let self, let tab else { return }
-                self.cardClicked(card?.tab(at: event) ?? tab, event: event)
+                self.cardClicked(tab.id, page: card?.tab(at: event) ?? tab, event: event)
             }
             // The ×, or a middle-click anywhere on the card, as on a tab in the sidebar.
             card.onClose = { [weak self, weak tab] in
@@ -1126,9 +1126,15 @@ final class DeskController {
             }
             card.onRightClick = { [weak self, weak tab] _ in
                 guard let self, let tab else { return nil }
-                if !self.selection.contains(tab.id) { self.selection = [tab.id]; self.updateSelection() }
+                // For the picked cards, or for this one alone: a menu put away leaves nothing picked.
+                let ids = self.selection.contains(tab.id) ? self.selection : [tab.id]
+                if self.selection != ids {
+                    self.selection = []
+                    self.updateSelection()
+                    self.setFocus(tab.id, scroll: false)
+                }
                 let menu = NSMenu()
-                menu.addItem(SidebarMenus.Item(String(localized: "Close \(self.selection.count) Tabs", comment: "In the tab overview (all spaces' tabs as cards), an item in a card's context menu: closes the picked tabs.")) { self.closeSelected() })
+                menu.addItem(SidebarMenus.Item(String(localized: "Close \(ids.count) Tabs", comment: "In the tab overview (all spaces' tabs as cards), an item in a card's context menu: closes the picked tabs.")) { self.close(ids) })
                 return menu
             }
             cards[tab.id] = card
@@ -1289,22 +1295,23 @@ final class DeskController {
 
     // MARK: Selection
 
-    private func cardClicked(_ tab: Tab, event: NSEvent) {
+    /// Picks are whole cards; `page` is the one under the pointer, which a plain click opens.
+    private func cardClicked(_ id: UUID, page: Tab, event: NSEvent) {
         let anchor = focused
-        if let id = cards.first(where: { $0.value.pages.contains { $0 === tab } })?.key { setFocus(id, scroll: false) }
+        setFocus(id, scroll: false)
         // ⇧-click picks every card from the one you were on to here, as in the sidebar and Finder; ⌘-click one.
         let order = orderedCardIDs
-        if event.modifierFlags.contains(.shift), let anchor, let a = order.firstIndex(of: anchor), let b = order.firstIndex(of: tab.id) {
+        if event.modifierFlags.contains(.shift), let anchor, let a = order.firstIndex(of: anchor), let b = order.firstIndex(of: id) {
             selection.formUnion(order[min(a, b)...max(a, b)])
             updateSelection()
         } else if event.modifierFlags.contains(.command) || event.modifierFlags.contains(.shift) {
-            if selection.contains(tab.id) { selection.remove(tab.id) } else { selection.insert(tab.id) }
+            if selection.contains(id) { selection.remove(id) } else { selection.insert(id) }
             updateSelection()
         } else if !selection.isEmpty {
-            selection = [tab.id]
+            selection = [id]
             updateSelection()
         } else {
-            hide(openingTab: tab)
+            hide(openingTab: page)
         }
     }
 
@@ -1339,20 +1346,13 @@ final class DeskController {
         }
     }
 
-    private func closeSelected() {
-        guard !selection.isEmpty else { return }
-        let ids = selection
-        selection = []
-        close(ids)
-    }
+    private func closeSelected() { close(selection) }
 
     /// ⌫ or ⌘W on the desk: the selected cards if there are any, otherwise the one the arrow keys are on.
     func closeFocused() {
         if !selection.isEmpty { closeSelected() } else if let focused { close([focused]) }
     }
 
-    /// Closes the tabs behind these cards, a split's two pages together. ⌘Z brings them back, like closing them
-    /// from the sidebar. The arrow keys move on to the next card, or the one before at the end.
     // MARK: Duplicates
 
     /// Tabs in a space showing a page another tab there already shows: all but the one used last (or the one
@@ -1378,33 +1378,30 @@ final class DeskController {
         }
     }
 
-    private func closeDuplicates(in space: UUID) {
-        guard let manager else { return }
-        let extra = duplicateTabs(in: space)
-        guard !extra.isEmpty else { return }
-        if let controller { controller.closeManyWithUndo(extra) } else { manager.close(extra) }
-        reload(animated: true)
-    }
+    private func closeDuplicates(in space: UUID) { close(Set(duplicateTabs(in: space).map(\.id))) }
 
+    /// Closes the tabs behind these cards, a split's two pages together. ⌘Z brings them back, like closing them
+    /// from the sidebar. The arrow keys move on to the next card, or the one before at the end.
     private func close(_ ids: Set<UUID>) {
-        guard let manager else { return }
-        let tabs = ids.compactMap { id in cards[id]?.tab ?? manager.tab(with: id) }
+        guard let controller else { return }
+        let tabs = ids.compactMap { id in cards[id]?.tab ?? controller.tabManager.tab(with: id) }
         // A pinned page sharing a card stays pinned, and open: only the tabs on the card close.
         let pages = tabs + tabs.flatMap { partners(of: $0).filter { $0.bookmarkID == nil } }
         guard !pages.isEmpty else { return }
+        var next: UUID?
         if let focused, ids.contains(focused) {
             let order = orderedCardIDs
             let index = order.firstIndex(of: focused) ?? 0
-            let after = order[index...].first { !ids.contains($0) } ?? order[..<index].last { !ids.contains($0) }
-            setFocus(after, scroll: false)
+            next = order[index...].first { !ids.contains($0) } ?? order[..<index].last { !ids.contains($0) }
         }
-        // Several cards at once say how many, with Undo, as closing several from the sidebar does; one goes quietly.
-        if let controller {
-            if ids.count > 1 { controller.closeManyWithUndoToast(pages) } else { controller.closeManyWithUndo(pages) }
-        } else {
-            manager.close(pages)
+        // Only once they've closed: pressed again while a page decides whether to ask, it's still these cards.
+        controller.closeManyWithUndo(pages) { [weak self, weak controller] in
+            // Several cards at once say how many, with Undo, as closing several from the sidebar does; one goes quietly.
+            if ids.count > 1 { controller?.showClosedToast(pages.count) }
+            guard let self, isVisible else { return }
+            reload(animated: true)
+            if focused == nil { setFocus(next, scroll: false) }
         }
-        reload(animated: true)
     }
 
     // MARK: Keyboard focus
@@ -1505,9 +1502,8 @@ final class DeskController {
         card.layer?.shadowColor = canvas.cgColor(Tokens.Color.panelShadow)
         var target = (id: tab.id, space: tab.spaceID, index: cardTabs(in: tab.spaceID).firstIndex { $0 === tab } ?? 0)
         let origin = target
-        window.trackEvents(matching: [.leftMouseDragged, .leftMouseUp], timeout: .infinity, mode: .eventTracking) { event, stop in
-            guard let event else { return }
-            if event.type == .leftMouseUp { stop.pointee = true; return }
+        let released = CarriedCopy.track(in: window) { event in
+            guard event.type == .leftMouseDragged else { return }
             let point = self.canvas.convert(event.locationInWindow, from: nil)
             Tokens.Motion.withoutAnimation { card.frame.origin = NSPoint(x: point.x - offset.x, y: point.y - offset.y) }
             self.canvas.autoscroll(with: event)
@@ -1517,8 +1513,9 @@ final class DeskController {
             }
         }
         card.layer?.shadowOpacity = 0
-        // Through the window, so the selection moves on with it and ⌘Z puts it back.
-        if target != origin { controller?.moveWithUndo(tab, to: listIndex(ofCard: target.index, in: target.space, moving: tab), in: target.space) }
+        // Called off with Esc, the card goes back. Else through the window, so the selection moves on with it and ⌘Z
+        // puts it back.
+        if released != nil, target != origin { controller?.moveWithUndo(tab, to: listIndex(ofCard: target.index, in: target.space, moving: tab), in: target.space) }
         applyLayout(animated: true)
         return true
     }

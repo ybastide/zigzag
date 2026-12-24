@@ -199,6 +199,35 @@ struct ContrastTokensTests {
         }
     }
 
+    /// The other pane's header still reads as working, and an empty checkbox's outline shows, by day and at night.
+    @Test func quietControlsStillShow() {
+        for dark in [false, true] {
+            let page = resolved(Tokens.Color.surface, dark: dark, high: false), panel = resolved(Tokens.Color.panelBackground, dark: dark, high: false)
+            let icon = resolved(Tokens.Color.icon, dark: dark, high: false)
+            let faded = over(icon.withAlphaComponent(icon.alphaComponent * Tokens.Color.unfocusedPaneAlpha), page)
+            #expect(Brand.contrast(faded, page) >= 3, "\(String(format: "%.2f", Brand.contrast(faded, page))):1")
+            let edge = over(resolved(Tokens.Color.textTertiary, dark: dark, high: false), panel)
+            #expect(Brand.contrast(edge, panel) >= 3, "\(String(format: "%.2f", Brand.contrast(edge, panel))):1")
+        }
+    }
+
+    /// A sliding switch's chosen part is lighter than its track on every surface it's used on, by day and at night.
+    @Test func aSlidingSwitchsChoiceStandsOut() throws {
+        let parts = SlidingSwitch([.text("Preview"), .text("Raw")]).subviews.compactMap { ($0 as? ColorView)?.color }
+        try #require(parts.count == 2)
+        for ground in [Tokens.Color.surface, Tokens.Color.formBackground, Tokens.Color.panelBackground, Tokens.Color.pdfBackdrop] {
+            for dark in [false, true] {
+                for high in [false, true] {
+                    let track = over(resolved(parts[0], dark: dark, high: high), resolved(ground, dark: dark, high: high))
+                    let pill = over(resolved(parts[1], dark: dark, high: high), track)
+                    let ratio = Brand.contrast(pill, track)
+                    #expect(pill.brightnessComponent > track.brightnessComponent, "\(dark ? "dark" : "light")")
+                    if dark { #expect(ratio >= 1.35, "\(String(format: "%.2f", ratio)):1") }
+                }
+            }
+        }
+    }
+
     @Test func panelWashIsOpaqueInHighContrast() {
         for dark in [false, true] {
             #expect(resolved(Tokens.Color.panelWash, dark: dark, high: true).alphaComponent == 1)

@@ -365,6 +365,10 @@ struct SidebarIconsTests {
                 #expect(controller.sidebar.sidebarButton.isHidden)
                 let inBar = controller.sidebar.addressButtons.allSatisfy { $0.isDescendant(of: root.topBar) }
                 #expect(inBar)
+                // In the bar from its first point, the toggle right after them as in the open sidebar.
+                let window = controller.browserWindow, start = root.topBarFrame.minX
+                #expect(window.trafficLightOrigin?.x == start + root.barLightsX(lightHeight: window.chromeMetrics.trafficLightHeight))
+                #expect((window.trafficLightOrigin?.x ?? 0) >= start)
             }
         }
     }
@@ -380,6 +384,17 @@ struct SidebarIconsTests {
                 let favorites = sidebar.favorites.subviews.compactMap { $0 as? FavoriteTile }.filter { $0.frame.width > 0 }
                 #expect(favorites.count == 2)
                 #expect(favorites.allSatisfy { $0.frame.size == NSSize(width: side, height: side) })
+                // One icon size and one corner down the column.
+                let sharp = NSImage(size: NSSize(width: 64, height: 64))
+                sharp.addRepresentation(try #require(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 64, pixelsHigh: 64, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+                                                                      isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)))
+                for tile in favorites {
+                    let icon = try #require(tile.subviews.compactMap { $0 as? FaviconView }.first { !$0.isHidden })
+                    icon.image = sharp
+                    tile.needsLayout = true
+                    tile.layoutSubtreeIfNeeded()
+                    #expect(icon.frame.width == Tokens.Sidebar.favicon && tile.layer?.cornerRadius == Tokens.Sidebar.rowRadius)
+                }
                 #expect(Set(favorites.map(\.frame.minX)).count == 1)
                 // A row's pitch apart, as the open sidebar's rows are (#1028).
                 let tops = favorites.map(\.frame.minY).sorted()
@@ -601,7 +616,7 @@ struct SidebarIconsTests {
     }
 
     /// Widened, the column is the column with names and nothing at all moves: every item that shows at rest (the
-    /// lights, or Back and the toggle in their place, the tiles, the hairlines and the foot) has the same frame, the
+    /// lights, or the toggle in their place, the tiles, the hairlines and the foot) has the same frame, the
     /// sidebar from the window's edge and its whole height, each row's title beside its icon (#1010).
     @Test(arguments: layouts)
     func wideningMovesNothing(_ onRight: Bool, _ hasLights: Bool, _ favorites: Bool) throws {
@@ -635,15 +650,15 @@ struct SidebarIconsTests {
                 if !hasLights { withoutLights(controller) }
                 let rested = frames()
                 try #require(rested.count >= 8, "\(rested.keys.sorted())")
-                // Of the controls, only Back and the toggle, and only where the lights aren't.
-                #expect(Set(["back", "forward", "reload", "toggle", "address"]).intersection(rested.keys) == (hasLights ? [] : ["back", "toggle"]))
+                // Of the controls, only the toggle, and only where the lights aren't.
+                #expect(Set(["back", "forward", "reload", "toggle", "address"]).intersection(rested.keys) == (hasLights ? [] : ["toggle"]))
                 #expect(favorites == (rested["favorite 0"] != nil))
                 rest(on: middle(try #require(sidebar.list.row(for: tabs[2]))), in: controller)
                 try #require(root.isSidebarFloatingVisible && sidebar.isWidened)
                 settle(controller)
                 if !hasLights { withoutLights(controller) }
                 let widened = frames()
-                #expect(Set(widened.keys).subtracting(rested.keys) == (hasLights ? ["back", "forward", "reload", "toggle", "address"] : ["forward", "reload", "address"]))
+                #expect(Set(widened.keys).subtracting(rested.keys) == (hasLights ? ["back", "forward", "reload", "toggle", "address"] : ["back", "forward", "reload", "address"]))
                 for (name, frame) in rested { #expect(widened[name] == frame, "\(name): \(frame) at rest, \(String(describing: widened[name])) widened") }
                 // From the window's edge, its whole height, as wide as the sidebar, on the window's own ground.
                 #expect(root.sidebarContainer.frame == NSRect(x: onRight ? root.bounds.maxX - root.sidebarWidth : 0, y: 0, width: root.sidebarWidth, height: root.bounds.height), "\(root.sidebarContainer.frame)")
@@ -666,38 +681,116 @@ struct SidebarIconsTests {
         }
     }
 
-    /// No dead space beside the lights: the row of buttons and the address fill the height the lights take, centered on
-    /// them, from the column to the sidebar's inset, and the first tile is as far under them as under the lights at
-    /// rest, with favorites and without.
+    /// Widened with the pointer on the list, Clear stands at the end of the hairline above the tabs, takes its own
+    /// presses and closes tabs; no row moves for it, and the column at rest has none. The hairline is midway between
+    /// the tiles either side. Under a pinned page, right under the favorites and with neither, all of it shows.
+    @Test(arguments: [false, true], ["pinned", "favorites", "nothing"])
+    func widenedClearStandsAtTheHairlinesEnd(_ onRight: Bool, _ above: String) throws {
+        try with(["addressBarPlace": "off", "sidebarOnRight": onRight]) {
+            try window(onRight: onRight) { controller, tabs in
+                if above == "pinned" { _ = Library.shared.addBookmark(url: URL(string: "http://127.0.0.1:9/icons/Pinned")!, title: "Pinned", to: controller.tabManager.currentSpaceID) }
+                if above == "nothing" { clearFavorites() }
+                fold(controller)
+                let root = controller.root, sidebar = controller.sidebar, list = sidebar.list, content = try #require(controller.browserWindow.contentView)
+                defer { root.debugEdgePointer(nil); list.debugHover(false) }
+                // A window that isn't up gets no clicks.
+                controller.window?.orderFrontRegardless()
+                settle(controller)
+                let separator = try #require(list.subviews.compactMap { $0 as? SeparatorRowView }.first)
+                let clear = separator.clearButton
+                @MainActor func rows() -> [NSRect] {
+                    list.subviews.filter { $0 is SidebarRowView && !$0.isHidden && $0.frame.height > 0 }.map(\.frame).sorted { $0.minY < $1.minY }
+                }
+                let line = try #require(separator.subviews.first { $0 is ColorView })
+                #expect(line.isHidden == (above == "nothing"), "no hairline with nothing above to part")
+                // What's above it: a pinned page in the list, or the last favorite over the list.
+                let tiles = sidebar.favorites.convert(sidebar.favorites.bounds, to: list).maxY
+                @MainActor func isCentered() -> Bool {
+                    guard above != "nothing" else { return true }
+                    let y = line.convert(line.bounds, to: list).midY
+                    let over = above == "pinned" ? rows().last(where: { $0.maxY <= y }) : NSRect(x: 0, y: tiles - 1, width: 1, height: 1)
+                    guard let above = over, let below = rows().first(where: { $0.minY >= y }) else { return false }
+                    return abs((y - above.maxY) - (below.minY - y)) <= 0.5
+                }
+                #expect(isCentered())
+                list.debugHover(true)
+                pump(0.4)
+                #expect(clear.isHidden && clear.alphaValue == 0, "none in the column")
+                let rested = rows().map { [$0.minY, $0.maxY] }
+                rest(on: middle(try #require(list.row(for: tabs[2]))), in: controller)
+                try #require(root.isSidebarFloatingVisible && sidebar.isWidened)
+                list.debugHover(true)
+                settle(controller)
+                #expect(!clear.isHidden && clear.alphaValue == 1)
+                #expect(rows().map { [$0.minY, $0.maxY] } == rested, "nothing moves for it")
+                #expect(isCentered())
+                let frame = clear.convert(clear.bounds, to: list), rule = line.convert(line.bounds, to: list)
+                // All of it shows: the list's top edge cuts none of it, and it lies over no row or tile.
+                #expect(list.visibleRect.contains(frame), "\(frame) cut off in \(list.visibleRect)")
+                #expect(!rows().contains { $0.insetBy(dx: 0, dy: 0.5).intersects(frame) }, "\(frame) over a row")
+                if above == "favorites" { #expect(frame.minY >= tiles - 0.5, "\(frame) over the tiles, which end at \(tiles)") }
+                #expect(abs(frame.midY - rule.midY) <= 0.5, "\(frame) \(rule)")
+                #expect(sidebar.debugWidenedParts.names.contains { $0 === clear }, "it fades with the names going back")
+                #expect(onRight ? frame.minX == 0 && rule.minX >= frame.maxX : frame.maxX == list.bounds.width && rule.maxX <= frame.minX, "\(frame) \(rule)")
+                // All of it is its own, the parts over the rows beside it too.
+                for y in [frame.minY + 1, frame.midY, frame.maxY - 1, frame.maxY + 1] {
+                    let point = list.convert(NSPoint(x: frame.midX, y: y), to: nil)
+                    #expect(content.hitTest(content.superview?.convert(point, from: nil) ?? point) === clear, "\(y) in \(frame)")
+                }
+                let manager = controller.tabManager, count = manager.tabs(in: manager.currentSpaceID).count
+                // Just past it, where the press is still its own.
+                let press = list.convert(NSPoint(x: frame.midX, y: frame.maxY + 1), to: nil)
+                try send(.leftMouseDown, at: press, in: controller)
+                try send(.leftMouseUp, at: press, in: controller)
+                // Each page is asked before it closes, once its process is up.
+                let start = Date()
+                while manager.tabs(in: manager.currentSpaceID).count == count, Date().timeIntervalSince(start) < 5 { pump(0.05) }
+                #expect(manager.tabs(in: manager.currentSpaceID).count < count)
+                // Back in the column, none.
+                pointer(at: NSPoint(x: 500, y: 300), in: root)
+                settle(controller)
+                #expect(!sidebar.isWidened && clear.isHidden)
+            }
+        }
+    }
+
+    /// Widened, the top row and the address are where the open sidebar has them: the first light, Back, Forward, Reload
+    /// and the address on the same lines, the three and the address's far end at the same places across, the toggle
+    /// right after the lights in both. On the right the row is mirrored. The first tile stays where it is at rest.
     @Test(arguments: [false, true], [false, true])
-    func besideTheLightsTwoRowsFillTheirHeight(_ onRight: Bool, _ favorites: Bool) throws {
+    func besideTheLightsTheRowsAreWhereTheOpenSidebarHasThem(_ onRight: Bool, _ favorites: Bool) throws {
         try with(["addressBarPlace": "off", "sidebarOnRight": onRight]) {
             try window(onRight: onRight) { controller, tabs in
                 if !favorites { clearFavorites() }
-                fold(controller)
                 let root = controller.root, sidebar = controller.sidebar
                 defer { root.debugEdgePointer(nil) }
                 settle(controller)
-                let gap = try lights(controller).minY - firstTile(sidebar).maxY
+                @MainActor func frame(_ view: NSView) -> NSRect { view.convert(view.bounds, to: nil) }
+                let close = try #require(controller.browserWindow.standardWindowButton(.closeButton))
+                let open = topButtons(sidebar).map(frame), openAddress = frame(sidebar.address), openLight = frame(close)
+                fold(controller)
+                settle(controller)
+                #expect(frame(close).midY == openLight.midY, "the first light keeps its line")
+                let restedTile = try firstTile(sidebar)
                 rest(on: middle(try #require(sidebar.list.row(for: tabs[2]))), in: controller)
                 try #require(root.isSidebarFloatingVisible)
                 settle(controller)
-                let lights = try lights(controller), first = try firstTile(sidebar)
-                let buttons = topButtons(sidebar).map { $0.convert($0.bounds, to: nil) }, address = sidebar.address.convert(sidebar.address.bounds, to: nil)
-                let block = buttons.reduce(address) { $0.union($1) }
-                #expect(Set(buttons.map(\.midY)).count == 1, "one row: \(buttons)")
-                #expect(buttons[0].minY - address.maxY == Tokens.Sidebar.foldedHeadRowGap, "the address right under it")
-                #expect(abs(block.midY - lights.midY) <= 0.5 && abs(block.height - lights.height) <= 1, "rows \(block) lights \(lights)")
-                #expect(lights.minY - first.maxY == gap && abs(block.minY - first.maxY - gap) <= 1, "gap \(gap), widened \(block.minY - first.maxY)")
-                // Across: from the column to the inset. Back, Forward, Reload in that order from the left, next to it.
-                let card = root.convert(root.sidebarContainer.frame, to: nil), column = Tokens.Sidebar.foldedWidth, pad = Tokens.Sidebar.edge
-                #expect(address.minX == card.minX + (onRight ? pad : column) && address.maxX == card.maxX - (onRight ? column : pad), "\(address) in \(card)")
-                #expect(buttons[1].minX == buttons[0].maxX && buttons[2].minX == buttons[1].maxX, "\(buttons)")
-                if onRight { #expect(buttons[2].maxX == address.maxX && buttons[3].maxX <= buttons[0].minX, "\(buttons)") }
-                else { #expect(buttons[0].minX == address.minX && buttons[3].minX >= buttons[2].maxX, "\(buttons)") }
-                // The toggle as far in as Site Controls is from the address's end.
-                let inset = onRight ? buttons[3].midX - address.minX : address.maxX - buttons[3].midX
-                #expect(abs(inset - AddressView.siteControlsCenterFromEnd) <= 1, "\(inset)")
+                let buttons = topButtons(sidebar).map(frame), address = frame(sidebar.address), lights = try lights(controller)
+                #expect(buttons.map(\.midY) == open.map(\.midY), "\(buttons) open \(open)")
+                #expect(address.minY == openAddress.minY && address.maxY == openAddress.maxY, "\(address) open \(openAddress)")
+                let card = root.convert(root.sidebarContainer.frame, to: nil), column = Tokens.Sidebar.foldedWidth
+                if onRight {
+                    let mirrored = zip(buttons[0...2], open[0...2].reversed()).allSatisfy { $0.minX - card.minX == card.maxX - $1.maxX }
+                    #expect(mirrored, "\(buttons) open \(open)")
+                    #expect(address.minX == openAddress.minX && address.maxX == card.maxX - column)
+                    #expect(buttons[3].maxX == address.maxX && buttons[3].minX > buttons[2].maxX, "\(buttons)")
+                } else {
+                    #expect(Array(buttons[0...2]) == Array(open[0...2]), "\(buttons) open \(open)")
+                    #expect(address.maxX == openAddress.maxX && address.minX == card.minX + column)
+                    #expect(buttons[3].minX == address.minX && buttons[3].maxX < buttons[0].minX, "\(buttons)")
+                }
+                #expect(try firstTile(sidebar).maxY == restedTile.maxY)
+                #expect(min(address.minY, lights.minY) - restedTile.maxY == Tokens.Sidebar.foldedHeadGap)
             }
         }
     }
@@ -744,8 +837,8 @@ struct SidebarIconsTests {
                 // Reload is Stop while the page loads.
                 sidebar.reloadButton.symbol = "xmark"
                 #expect(!sidebar.reloadButton.isHidden)
-                // Between Reload and the toggle, the window's own ground.
-                let near = onRight ? sidebar.backButton : sidebar.reloadButton
+                // Between the toggle and the row's other buttons, the window's own ground.
+                let near = onRight ? sidebar.reloadButton : sidebar.backButton
                 let between = NSPoint(x: (middle(near).x + middle(sidebar.sidebarButton).x) / 2, y: middle(near).y)
                 #expect(content.hitTest(content.superview?.convert(between, from: nil) ?? between) === sidebar && window.debugTitlebarTarget(at: between) == nil)
                 // The address takes its presses too.
@@ -892,6 +985,34 @@ struct SidebarIconsTests {
         }
     }
 
+    /// An Autohide bar away took the lights with it: the widened column has them in its top row on either side, whole and
+    /// clear of its first tile.
+    @Test(arguments: [false, true])
+    func widenedWithAnAutohideBarAwayTheColumnHasTheLights(_ onRight: Bool) throws {
+        try with(["addressBarPlace": "autohide", "sidebarOnRight": onRight]) {
+            try window(onRight: onRight) { controller, tabs in
+                controller.placeAddress()
+                fold(controller)
+                let root = controller.root, sidebar = controller.sidebar, window = controller.browserWindow
+                try #require(root.autohidesBar)
+                root.setBarOffset(root.autohideTravel(at: 0), animated: false)
+                settle(controller)
+                try #require(!root.barOnScreen && window.trafficLightsHidden)
+                defer { root.debugEdgePointer(nil) }
+                rest(on: middle(try #require(sidebar.list.row(for: tabs[2]))), in: controller)
+                try #require(root.isSidebarFloatingVisible)
+                settle(controller)
+                let origin = try #require(window.trafficLightOrigin), metrics = window.chromeMetrics
+                let lights = NSRect(x: origin.x, y: origin.y, width: metrics.trafficLightsWidth, height: metrics.trafficLightHeight)
+                let column = root.sidebarContainer.frame
+                let first = try #require(sidebar.favorites.subviews.compactMap { $0 as? FavoriteTile }.filter { $0.frame.width > 0 }.map { root.convert($0.bounds, from: $0) }.min { $0.minY < $1.minY })
+                #expect(!window.trafficLightsHidden && window.trafficLightsColumn == nil)
+                #expect(column.contains(lights), "\(lights) in \(column)")
+                #expect(!lights.intersects(first), "\(lights) on the first tile \(first)")
+            }
+        }
+    }
+
     /// Widened, a split is one row with a line a page: each page's own title beside its icon, and on the line pointed
     /// at that page's own × at the row's end, where a row's is; never one name or one × for the lot.
     @Test(arguments: [false, true])
@@ -970,6 +1091,49 @@ struct SidebarIconsTests {
                 #expect(icons.count == 2 && Set(icons.map(\.midY)).count == 2, "\(icons)")
                 #expect(row.frame.height == Tokens.Sidebar.foldedTile * 2 + Tokens.Sidebar.foldedGap)
                 root.debugEdgePointer(nil)
+            }
+        }
+    }
+
+    /// A split you're not on rests on one fill, a closed split favorite's, in the column and widened, and all of it
+    /// lights under the pointer; a tab of one page and the open sidebar's split have none (#1028).
+    @Test func aSplitRestsOnOneFill() throws {
+        try with(["addressBarPlace": "off"]) {
+            try window { controller, tabs in
+                let maps = controller.tabManager.newTab(url: URL(string: "about:blank"), spaceID: tabs[0].spaceID, title: "Maps")
+                controller.tabManager.select(tabs[2])
+                settle(controller)
+                let list = controller.sidebar.list
+                @MainActor func fill(_ tab: Tab, is color: NSColor?) -> Bool {
+                    guard let layer = list.row(for: tab)?.layer else { return false }
+                    return CALayer.sameColor(layer.backgroundColor, color.map { list.cgColor($0) })
+                }
+                #expect(fill(tabs[0], is: nil), "the open sidebar")
+                fold(controller)
+                #expect(fill(tabs[0], is: Tokens.Chrome.tile) && fill(maps, is: nil), "the column")
+                rest(on: middle(try #require(list.row(for: tabs[2]))), in: controller)
+                try #require(controller.sidebar.isWidened)
+                settle(controller)
+                #expect(fill(tabs[0], is: Tokens.Chrome.tile) && fill(maps, is: nil), "widened")
+                let split = try #require(list.row(for: tabs[0]) as? TabRowView)
+                split.isHovered = true
+                split.debugPoint(atPart: 1)
+                #expect(fill(tabs[0], is: Tokens.Chrome.hover), "a page pointed at")
+                split.isHovered = false
+                split.debugPoint(atPart: nil)
+                #expect(fill(tabs[0], is: Tokens.Chrome.tile))
+                // A pinned one with its pages loaded has a loaded tile's fill, never fainter than a closed one's.
+                split.showsOpenCard = true
+                #expect(fill(tabs[0], is: Tokens.Chrome.tileWash(.rest, on: split.washGrounds)))
+                split.showsOpenCard = false
+                #expect(fill(tabs[0], is: Tokens.Chrome.tile))
+                // Chosen, it has the card alone: nothing under it while the card slides there.
+                split.holdsCardBack = true
+                split.isSelected = true
+                #expect(fill(tabs[0], is: nil))
+                split.holdsCardBack = false
+                #expect(fill(tabs[0], is: Tokens.Chrome.card))
+                controller.root.debugEdgePointer(nil)
             }
         }
     }
@@ -1168,6 +1332,287 @@ struct SidebarIconsTests {
             #expect(!controller.previews.isShowing, "the card goes with it")
             rest(on: middle(try #require(sidebar.list.row(for: tabs[2]))), in: controller)
             #expect(root.isSidebarFloatingVisible && sidebar.isWidened, "widens again")
+        }
+    }
+
+    /// The × on a row of the widened column closes its tab, pressed and let go as a hand does it, with the sidebar's own
+    /// watch on the pointer running: the tab you're in, one behind it, one playing sound, with its hover card out.
+    @Test(arguments: ["selected", "behind", "sound", "card"])
+    func theCloseButtonClosesAWidenedRow(_ kind: String) async throws {
+        Tokens.Motion.debugAnimationsOn = true
+        defer { Tokens.Motion.debugAnimationsOn = false }
+        try await withFolded { controller, tabs in
+            let root = controller.root, sidebar = controller.sidebar, manager = controller.tabManager
+            defer {
+                root.debugEdgePointer(nil); SidebarView.pointerInWindow = nil; InteractiveView.debugPointerInWindow = nil
+                controller.previews.hide(); controller.previews.debugRow = nil
+            }
+            controller.window?.orderFrontRegardless()
+            let tab = kind == "selected" ? try #require(manager.selectedTab) : try #require(tabs.first { $0 !== manager.selectedTab })
+            if kind == "sound" || kind == "card" { tab.debugShowSound(playing: true, muted: false) }
+            rest(on: middle(try #require(sidebar.list.row(for: tab))), in: controller)
+            try await Task.sleep(for: .seconds(Tokens.Motion.columnWiden.duration + 0.1))
+            try #require(root.isSidebarFloatingVisible && sidebar.isWidened)
+            let row = try #require(sidebar.list.row(for: tab) as? TabRowView)
+            @MainActor func point(at place: NSPoint) {
+                SidebarView.pointerInWindow = { place }
+                InteractiveView.debugPointerInWindow = { place }
+                root.debugEdgePointer(root.convert(place, from: nil))
+            }
+            point(at: middle(row))
+            row.isHovered = true
+            row.layoutSubtreeIfNeeded()
+            if kind == "card" {
+                controller.previews.debugRow = row
+                controller.previews.hover(tab, row: row, bookmark: nil)
+                try await Task.sleep(for: .seconds(Tokens.Motion.previewDelay * 1.5))
+                try #require(controller.previews.isShowing)
+            }
+            try #require(!row.closeButton.isHidden)
+            let place = middle(row.closeButton), content = try #require(controller.browserWindow.contentView)
+            point(at: place)
+            try await Task.sleep(for: .seconds(0.3))
+            #expect(!row.closeButton.isHidden, "\(kind): still there under the pointer")
+            let hit = content.hitTest(content.superview?.convert(place, from: nil) ?? place)
+            #expect(hit === row.closeButton, "\(kind): the press goes to \(String(describing: hit))")
+            InteractiveView.heldButtons = { 1 }
+            defer { InteractiveView.heldButtons = { NSEvent.pressedMouseButtons } }
+            // The button is down before its press is delivered, by as long as the app is busy.
+            for _ in 0..<3 {
+                root.followPointer()
+                sidebar.refreshHover()
+            }
+            #expect(!row.closeButton.isHidden, "\(kind): still there before the press gets here")
+            try send(.leftMouseDown, at: place, in: controller)
+            // Held for a few looks at the pointer.
+            for _ in 0..<6 {
+                root.followPointer()
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            #expect(!row.closeButton.isHidden, "\(kind): still there while pressed")
+            try send(.leftMouseUp, at: place, in: controller)
+            InteractiveView.heldButtons = { 0 }
+            let start = Date()
+            while manager.currentTabs.contains(where: { $0 === tab }), Date().timeIntervalSince(start) < 3 { try await Task.sleep(for: .milliseconds(50)) }
+            #expect(!manager.currentTabs.contains { $0 === tab }, "\(kind): closed")
+        }
+    }
+
+    /// The pointer at `point` (window terms) for everything that asks where it is.
+    private func holdPointer(at point: NSPoint, in controller: BrowserWindowController) {
+        SidebarView.pointerInWindow = { point }
+        InteractiveView.debugPointerInWindow = { point }
+        controller.root.debugEdgePointer(controller.root.convert(point, from: nil))
+    }
+
+    private func releasePointer(in controller: BrowserWindowController) {
+        SidebarView.pointerInWindow = nil
+        InteractiveView.debugPointerInWindow = nil
+        controller.root.debugEdgePointer(nil)
+        controller.previews.hide()
+        controller.previews.debugRow = nil
+        controller.folderPeek.hide()
+    }
+
+    /// The first row the pointer comes to was a tile when it got there: widened, its card comes all the same, and a
+    /// shut folder's panel.
+    @Test(arguments: ["tab", "folder"])
+    func theFirstRowPointedAtShowsWhatItHas(_ kind: String) async throws {
+        try await withFolded { controller, tabs in
+            let space = Library.shared.spaces[0].id, sidebar = controller.sidebar
+            let pins = try (0..<2).map { i in try #require(Library.shared.addBookmark(url: URL(string: "http://127.0.0.1:9/first/\(i)")!, title: "Page \(i)", to: space)) }
+            let folder = try #require(Library.shared.addFolder(named: "Shut", with: pins.map(\.id), in: space))
+            Library.shared.setFolderOpen(folder.id, false)
+            settle(controller)
+            defer { releasePointer(in: controller) }
+            let tile = try #require((kind == "tab" ? sidebar.list.row(for: tabs[0]) : sidebar.list.row(forFolder: folder.id)) as? SidebarRowView)
+            controller.previews.debugRow = tile
+            controller.folderPeek.debugPointer = .row
+            holdPointer(at: middle(tile), in: controller)
+            tile.isHovered = true
+            sidebar.foldedPointer(at: middle(tile))
+            try #require(sidebar.isWidened)
+            try await Task.sleep(for: .seconds(Tokens.Motion.previewDelay * 1.5))
+            #expect(tile.isHovered)
+            if kind == "tab" { #expect(controller.previews.isShowing) } else { #expect(controller.folderPeek.isOpen) }
+        }
+    }
+
+    /// A split's row that slides under a pointer that keeps still has its × on the page there, so closing one row after
+    /// another never opens the split instead.
+    @Test func aSplitThatSlidUnderThePointerHasItsClose() async throws {
+        try await withFolded { controller, tabs in
+            let sidebar = controller.sidebar, manager = controller.tabManager
+            manager.makeSplit(tabs[0], with: tabs[1])
+            manager.select(tabs[2])
+            settle(controller)
+            defer { releasePointer(in: controller) }
+            rest(on: middle(try #require(sidebar.list.row(for: tabs[2]))), in: controller)
+            try #require(sidebar.isWidened)
+            settle(controller)
+            let row = try #require(sidebar.list.row(for: tabs[0]) as? TabRowView)
+            try #require(row.isSplit && !row.isSelected)
+            for upper in [true, false] {
+                let place = row.convert(NSPoint(x: row.bounds.midX, y: row.bounds.height * (upper ? 0.25 : 0.75)), to: nil)
+                holdPointer(at: place, in: controller)
+                sidebar.refreshHover()
+                #expect(row.isHovered && !row.closeButton.isHidden)
+                #expect(row.closePart == row.half(at: row.convert(place, from: nil)))
+            }
+            holdPointer(at: NSPoint(x: 600, y: 300), in: controller)
+            sidebar.refreshHover()
+            #expect(!row.isHovered && row.closeButton.isHidden)
+        }
+    }
+
+    /// Out over a split, the sidebar's clicks are its own: the page under it doesn't become the one you're in.
+    @Test(arguments: [BrowserRootView.SidebarForm.folded, .hidden])
+    func aClickInItOverASplitLeavesThePageYoureIn(_ form: BrowserRootView.SidebarForm) async throws {
+        try await withFolded { controller, tabs in
+            let root = controller.root, sidebar = controller.sidebar, manager = controller.tabManager
+            manager.makeSplit(tabs[0], with: tabs[1])
+            manager.select(tabs[1])
+            root.setSidebarForm(form, animated: false)
+            settle(controller)
+            defer { releasePointer(in: controller) }
+            root.holdReveal = true
+            defer { root.holdReveal = false }
+            root.reveal(true)
+            settle(controller)
+            try #require(root.isSidebarFloatingVisible)
+            let row = middle(try #require(sidebar.list.row(for: tabs[2])))
+            try #require(root.tileFrames[0].contains(root.convert(row, from: nil)), "over the first page")
+            controller.focusPane(at: row)
+            #expect(manager.selectedTab === tabs[1])
+            controller.focusPane(at: root.convert(NSPoint(x: root.tileFrames[0].maxX - 40, y: root.tileFrames[0].midY), to: nil))
+            #expect(manager.selectedTab === tabs[0], "a click on the page itself still goes there")
+        }
+    }
+
+    /// A middle click closes a tab wherever on its row it lands, on its × and its speaker too.
+    @Test(arguments: ["close", "sound"])
+    func aMiddleClickOnARowsButtonClosesTheTab(_ on: String) async throws {
+        try await withFolded { controller, tabs in
+            let sidebar = controller.sidebar, manager = controller.tabManager
+            if on == "sound" { tabs[0].debugShowSound(playing: true, muted: false) }
+            defer { releasePointer(in: controller) }
+            rest(on: middle(try #require(sidebar.list.row(for: tabs[0]))), in: controller)
+            settle(controller)
+            let row = try #require(sidebar.list.row(for: tabs[0]) as? TabRowView)
+            row.isHovered = true
+            row.layoutSubtreeIfNeeded()
+            let button: IconButton = on == "sound" ? row.audioButton : row.closeButton
+            try #require(!button.isHidden)
+            let window = try #require(controller.window), point = middle(button)
+            for type in [NSEvent.EventType.otherMouseDown, .otherMouseUp] {
+                let event = try #require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                            windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+                let raw = try #require(event.cgEvent)
+                raw.setIntegerValueField(.mouseEventButtonNumber, value: 2)
+                window.sendEvent(try #require(NSEvent(cgEvent: raw)))
+            }
+            let start = Date()
+            while manager.currentTabs.contains(where: { $0 === tabs[0] }), Date().timeIntervalSince(start) < 3 { try await Task.sleep(for: .milliseconds(50)) }
+            #expect(!manager.currentTabs.contains { $0 === tabs[0] })
+        }
+    }
+
+    /// Off the widened column it goes back on the pointer's leaving, with no wait for the watch, and a press on the page
+    /// that comes first doesn't hold it there.
+    @Test(arguments: ["left", "pressed"])
+    func thePointerLeavingSendsItBackWithNoWait(_ kind: String) async throws {
+        try await withFolded { controller, tabs in
+            let root = controller.root, sidebar = controller.sidebar
+            defer { root.debugButtonDown = false; releasePointer(in: controller) }
+            rest(on: middle(try #require(sidebar.list.row(for: tabs[2]))), in: controller)
+            root.debugFinishTravel()
+            try #require(root.columnState == .widened)
+            let page = NSPoint(x: 700, y: 300)
+            root.debugEdgePointer(root.convert(page, from: nil))
+            if kind == "left" {
+                sidebar.mouseExited(with: try moved(.mouseExited, at: page, in: controller))
+            } else {
+                root.debugButtonDown = true
+                root.pressed(at: root.convert(page, from: nil))
+                root.followPointer()
+            }
+            #expect(!root.isSidebarFloatingVisible)
+        }
+    }
+
+    /// A press on a foot row's name is on the button it stands for, so the panel that button opened is left to the release.
+    @Test func aPressOnAFootRowsNameIsOnItsButton() async throws {
+        try await withFolded { controller, tabs in
+            let sidebar = controller.sidebar
+            defer { releasePointer(in: controller) }
+            rest(on: middle(try #require(sidebar.list.row(for: tabs[2]))), in: controller)
+            settle(controller)
+            let row = try #require(sidebar.debugControlRows.first { $0.button === sidebar.downloadsButton && !$0.isHidden })
+            #expect(FoldedControlRow.presses(sidebar.downloadsButton, at: middle(row.title)))
+            #expect(FoldedControlRow.presses(sidebar.downloadsButton, at: middle(sidebar.downloadsButton)))
+            #expect(!FoldedControlRow.presses(sidebar.miniButton, at: middle(row.title)))
+            #expect(!FoldedControlRow.presses(sidebar.downloadsButton, at: middle(try #require(sidebar.list.row(for: tabs[2])))))
+        }
+    }
+
+    /// A row scrolled out of sight isn't hovered by a pointer over what covers it, and one carried off isn't kept
+    /// hovered by the button that carries it.
+    @Test func whatIsOutOfSightOrCarriedIsNotHovered() throws {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 200), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let content = try #require(window.contentView)
+        let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 200, height: 100)), document = NSView(frame: NSRect(x: 0, y: 0, width: 200, height: 400))
+        let row = InteractiveView(frame: NSRect(x: 0, y: 80, width: 200, height: 40))
+        document.addSubview(row)
+        scroll.documentView = document
+        content.addSubview(scroll)
+        window.orderFrontRegardless()
+        var pointer = NSPoint(x: 50, y: 90)
+        InteractiveView.debugPointerInWindow = { pointer }
+        InteractiveView.heldButtons = { 0 }
+        defer {
+            InteractiveView.debugPointerInWindow = nil
+            InteractiveView.heldButtons = { NSEvent.pressedMouseButtons }
+            window.close()
+        }
+        row.refreshHover()
+        #expect(row.isHovered, "the part in sight")
+        pointer.y = 110
+        row.refreshHover()
+        #expect(!row.isHovered, "the part cut off")
+
+        pointer.y = 90
+        row.refreshHover()
+        InteractiveView.heldButtons = { 1 }
+        var during: Bool?
+        row.onDragStart = { _ in
+            pointer = NSPoint(x: 50, y: 20)
+            row.refreshHover()
+            during = row.isHovered
+            return true
+        }
+        for (type, y) in [(NSEvent.EventType.leftMouseDown, 90.0), (.leftMouseDragged, 80), (.leftMouseUp, 20)] {
+            window.sendEvent(try #require(NSEvent.mouseEvent(with: type, location: NSPoint(x: 50, y: y), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                             windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)))
+        }
+        #expect(during == false)
+    }
+
+    /// Hidden from the column, the sidebar slides out at the edge with all three lights in their picture, not the one
+    /// that stood in the column's row.
+    @Test func hiddenFromTheColumnItComesOutWithAllItsLights() throws {
+        try with(["addressBarPlace": "off"]) {
+            try window { controller, _ in
+                Tokens.Motion.debugAnimationsOn = true
+                defer { Tokens.Motion.debugAnimationsOn = false }
+                settle(controller)
+                let whole = try #require(controller.debugTrafficLightsPicture).size
+                fold(controller)
+                settle(controller)
+                controller.root.setSidebarForm(.hidden, animated: true)
+                settle(controller)
+                #expect(controller.debugTrafficLightsPicture?.size == whole)
+            }
         }
     }
 
@@ -1570,6 +2015,7 @@ struct SidebarIconsTests {
                 #expect(parts.names.filter { $0 is Label }.count >= tabs.count, "every row's name: \(parts.names.count)")
                 let rows = parts.wide.filter { $0 is SidebarRowView }
                 #expect(rows.count >= tabs.count, "every row reaches: \(rows.count)")
+                #expect(parts.wide.contains { $0 is AddressView } && !parts.names.contains { $0.subviews.contains { $0 is AddressView } }, "the address shrinks with the rows")
                 let page = try #require(root.paneCards[0].layer), ground = try #require(root.layer)
                 let wide = onRight ? root.floatingFrame.minX : root.floatingFrame.maxX, column = onRight ? root.columnFrame.minX : root.columnFrame.maxX
                 /// Where the edge shows now.
@@ -2326,35 +2772,67 @@ struct SidebarIconsTests {
         }
     }
 
-    /// Without the lights, as in full screen, Back and the toggle stand in the column in their place; widened, Forward
-    /// and Reload go on from Back and the address stands beside the toggle. Frames only: no real full screen (#1010).
+    /// Without the lights, as in full screen, the toggle stands in the column in their place; widened, Back, Forward and
+    /// Reload come at the far end of its row and the address under them, where the open sidebar has them. Frames only:
+    /// no real full screen (#1010).
     @Test(arguments: [false, true])
-    func withoutTheLightsBackAndTheToggleStandInTheColumn(_ onRight: Bool) throws {
+    func withoutTheLightsTheToggleStandsInTheColumn(_ onRight: Bool) throws {
         try with(["addressBarPlace": "off", "sidebarOnRight": onRight]) {
             try window(onRight: onRight) { controller, tabs in
-                fold(controller)
                 let root = controller.root, sidebar = controller.sidebar
                 defer { root.debugEdgePointer(nil) }
-                let stack = try lights(controller), first = try firstTile(sidebar)
-                withoutLights(controller)
                 @MainActor func frame(_ view: NSView) -> NSRect { view.convert(view.bounds, to: nil) }
-                let back = frame(sidebar.backButton), toggle = frame(sidebar.sidebarButton)
-                #expect(!sidebar.backButton.isHidden && !sidebar.sidebarButton.isHidden && sidebar.forwardButton.isHidden && sidebar.reloadButton.isHidden)
-                #expect(back.midX == toggle.midX && abs(back.midX - frame(sidebar).midX) <= 0.5 && back.minY > toggle.maxY, "\(back) \(toggle)")
-                #expect(stack.insetBy(dx: -8, dy: -1).contains(back.union(toggle)), "in the lights' place: \(back) \(toggle) \(stack)")
+                settle(controller)
+                withoutLights(controller)
+                let open = topButtons(sidebar).map(frame), openAddress = frame(sidebar.address)
+                fold(controller)
+                let first = try firstTile(sidebar)
+                withoutLights(controller)
+                let toggle = frame(sidebar.sidebarButton)
+                #expect(!sidebar.sidebarButton.isHidden && sidebar.addressButtons.allSatisfy(\.isHidden))
+                #expect(abs(toggle.midX - frame(sidebar).midX) <= 0.5 && toggle.midY == open[3].midY, "\(toggle) open \(open)")
                 #expect(try firstTile(sidebar) == first, "the tiles where they are under the lights")
-                #expect(sidebar.foldedName(at: middle(sidebar.backButton))?.name == "Back", "named beside the column")
+                #expect(sidebar.foldedName(at: middle(sidebar.sidebarButton))?.name == "Show Sidebar", "named beside the column")
                 rest(on: middle(try #require(sidebar.list.row(for: tabs[2]))), in: controller)
                 try #require(root.isSidebarFloatingVisible)
                 settle(controller)
                 withoutLights(controller)
-                #expect(frame(sidebar.backButton) == back && frame(sidebar.sidebarButton) == toggle, "nothing moves")
-                let forward = frame(sidebar.forwardButton), reload = frame(sidebar.reloadButton), address = frame(sidebar.address)
+                #expect(frame(sidebar.sidebarButton) == toggle, "nothing moves")
+                let buttons = topButtons(sidebar).map(frame)
                 #expect(topButtons(sidebar).allSatisfy { !$0.isHidden } && !sidebar.address.isHiddenOrHasHiddenAncestor)
-                #expect(forward.midY == back.midY && reload.midY == back.midY)
-                if onRight { #expect(forward.maxX == back.minX && reload.maxX == forward.minX, "\(forward) \(reload)") }
-                else { #expect(forward.minX == back.maxX && reload.minX == forward.maxX, "\(forward) \(reload)") }
-                #expect(abs(address.midY - toggle.midY) <= 0.5 && !address.intersects(toggle), "\(address) \(toggle)")
+                #expect(buttons.allSatisfy { $0.midY == toggle.midY }, "\(buttons)")
+                if !onRight { #expect(Array(buttons[0...2]) == Array(open[0...2]), "\(buttons) open \(open)") }
+                #expect(buttons[1].minX == buttons[0].maxX && buttons[2].minX == buttons[1].maxX, "in reading order")
+                #expect(frame(sidebar.address) == openAddress, "\(frame(sidebar.address)) open \(openAddress)")
+            }
+        }
+    }
+
+    /// With the edge home, every fill and line is already where the column has it, so nothing moves as it's laid out.
+    @Test(arguments: [false, true])
+    func theWayBackEndsWhereTheColumnHasThings(_ onRight: Bool) throws {
+        try with(["addressBarPlace": "off", "sidebarOnRight": onRight]) {
+            try window(onRight: onRight) { controller, tabs in
+                fold(controller)
+                let root = controller.root, sidebar = controller.sidebar
+                controller.window?.orderFrontRegardless()
+                root.reveal(true)
+                settle(controller)
+                try #require(sidebar.isWidened)
+                let parts = sidebar.debugWidenedParts.wide.filter { !($0 is AddressView) }
+                #expect(parts.contains { $0.frame.height <= 1 }, "the lines among them")
+                root.debugTuck(progress: 1)
+                let landed = parts.map { $0.convert($0.bounds, to: nil) }
+                root.debugTuck(progress: nil)
+                root.reveal(false)
+                settle(controller)
+                pump(0.3)
+                root.layoutSubtreeIfNeeded()
+                try #require(!sidebar.isWidened)
+                for (part, frame) in zip(parts, landed) where part.window != nil && !part.isHiddenOrHasHiddenAncestor {
+                    let own = part.convert(part.bounds, to: nil)
+                    #expect(abs(own.minX - frame.minX) <= 0.5 && abs(own.maxX - frame.maxX) <= 0.5, "\(type(of: part)) \(frame) then \(own)")
+                }
             }
         }
     }
@@ -2386,7 +2864,7 @@ struct SidebarIconsTests {
                 #expect(rows[0].title.textColor == tab.title.textColor && rows[2].title.textColor == newTab.title.textColor && rows[2].title.textColor != tab.title.textColor)
                 for (row, key) in zip(rows, keys) where !row.isHidden {
                     let frame = row.convert(row.bounds, to: nil), name = row.title.convert(row.title.bounds, to: nil), at = key.convert(key.bounds, to: nil)
-                    #expect(frame.minX == tabRow.minX && frame.maxX == tabRow.maxX && frame.minY == at.minY && frame.maxY == at.maxY, "\(frame) \(at)")
+                    #expect(frame.minX == tabRow.minX && frame.maxX == tabRow.maxX && frame.midY == at.midY && frame.height == Tokens.Sidebar.foldedTile, "\(frame) \(at)")
                     if onRight { #expect(abs(name.maxX - tabTitle.maxX) <= 0.5, "\(name) \(tabTitle)") } else { #expect(abs(name.minX - tabTitle.minX) <= 0.5, "\(name) \(tabTitle)") }
                     #expect(key.isInert && row.title.font == tab.title.font, "the row has the hover")
                     // A press on its name's side, clear of its icon, clicks its button exactly once.
@@ -2951,12 +3429,13 @@ struct SidebarIconsTests {
                 sidebar.miniCount = 3
                 sidebar.layoutSubtreeIfNeeded()
                 let mini = sidebar.miniButton.frame
-                print("zqlist column: downloads \(downloads) mini \(mini) tile \(tile) -> \(sidebar.foldedSpaceButton.frame)")
                 #expect(!sidebar.miniButton.isHidden)
-                // Downloads keeps its corner; Mini sits on it, centered on the same line; the space key above.
+                // Downloads keeps its corner; Mini is above it, centered on the same line, then the space key, each a tile's pitch
+                // from the next as the tabs are.
+                let step = Tokens.Sidebar.foldedTile + Tokens.Sidebar.foldedGap
                 #expect(sidebar.downloadsButton.convert(sidebar.downloadsButton.bounds, to: sidebar) == downloadsHere)
-                #expect(mini.midX == downloads.midX && mini.size == downloads.size && mini.minY == downloads.maxY)
-                #expect(sidebar.foldedSpaceButton.frame.minY == mini.maxY + Tokens.Sidebar.rowGap)
+                #expect(mini.midX == downloads.midX && mini.size == downloads.size && mini.midY == downloads.midY + step)
+                #expect(sidebar.foldedSpaceButton.frame.midY == mini.midY + step && tile.midY == downloads.midY + step)
                 let name = sidebar.foldedName(at: sidebar.miniButton.convert(NSPoint(x: sidebar.miniButton.bounds.midX, y: sidebar.miniButton.bounds.midY), to: nil))?.name
                 #expect(name == MiniWindowController.name)
                 sidebar.miniCount = 0

@@ -362,6 +362,8 @@ final class ResizeHandle: NSView {
     private var grab: CGFloat = 0
     /// Where the press landed, in window coordinates.
     private(set) var pressedAt: NSPoint = .zero
+    /// Pressed twice, the line has gone where that puts it: a slip of the pointer before the release doesn't move it.
+    private var isSettled = false
 
     override func resetCursorRects() {
         addCursorRect(bounds, cursor: dragsBothWays ? .frameResize(position: .topLeft, directions: .all)
@@ -376,10 +378,12 @@ final class ResizeHandle: NSView {
         grab = (isVertical ? point.y : point.x) - line
         pressedAt = event.locationInWindow
         onBegin?()
-        if onDoubleClick != nil, TouchDoubleTap.clickCount(for: event, on: self) == 2 { onDoubleClick?() }
+        isSettled = onDoubleClick != nil && TouchDoubleTap.clickCount(for: event, on: self) == 2
+        if isSettled { onDoubleClick?() }
     }
 
     override func mouseDragged(with event: NSEvent) {
+        guard !isSettled else { return }
         let shift = event.modifierFlags.contains(.shift)
         if let onDragPoint {
             onDragPoint(event.locationInWindow, shift)
@@ -768,6 +772,17 @@ final class BrowserRootView: SpaceFrameView {
         addSubview(painter, positioned: .below, relativeTo: nil)
         return painter
     }()
+
+    /// How far down the page area a file's bar reaches, in whichever of a split's panes along its top has one, or in the
+    /// pane enlarged over them; 0 with none.
+    var fileBarRoom: CGFloat {
+        let top = cardFrame.minY
+        if let zoomed = zoomedPane, paneCards.indices.contains(zoomed) {
+            let room = paneCards[zoomed].fileBarRoom
+            return room > 0 ? zoomFrame.minY - top + room : 0
+        }
+        return zip(tileFrames, paneCards).reduce(0) { room, pane in pane.0.minY > top ? room : max(room, pane.1.fileBarRoom) }
+    }
 
     /// The room a file's bar takes over `tab`'s page (`Tab.fileHeader`), there once the page is shown.
     private static func fileBarRoom(of tab: Tab) -> CGFloat {
@@ -1402,6 +1417,9 @@ final class BrowserRootView: SpaceFrameView {
         let before = tiles?.regions.count ?? 1, after = shape?.regions.count ?? 1
         let old = paneCards.map(\.frame)
         tiles = shape
+        let fading = !leavingCards.isEmpty
+        // One that was on its way out and is back stays.
+        paneCards.prefix(after).forEach { leavingCards.remove(ObjectIdentifier($0)) }
         // A new group starts with every bar there.
         barOffset = 0
         paneBarOffsets = Array(repeating: 0, count: after)
@@ -1410,6 +1428,11 @@ final class BrowserRootView: SpaceFrameView {
         // show through the seam between the picture's panes.
         guard animated, !Tokens.Motion.reduceMotion, window != nil, !pagesMoving else {
             needsLayout = true
+            // Nothing fades here: one still going is gone, one that's back is whole.
+            if fading {
+                leavingCards = []
+                paneCards.forEach { $0.alphaValue = pagesHidden ? 0 : 1 }
+            }
             // In place now, the new panes showing, for the landing to carry them with the picture.
             if pagesMoving { layoutSubtreeIfNeeded() }
             return
@@ -1419,7 +1442,8 @@ final class BrowserRootView: SpaceFrameView {
         let leaving = after < before ? Array(cards[after..<before]) : []
         leavingCards.formUnion(leaving.map(ObjectIdentifier.init))
         layoutSubtreeIfNeeded()
-        let frames = tileFrames.indices.map { cardViewFrame(tileFrames[$0], at: $0) }
+        // One enlarged over the rest stays so while the lines under it move.
+        let frames = tileFrames.indices.map { $0 == zoomedPane ? zoomFrame : cardViewFrame(tileFrames[$0], at: $0) }
         for i in 0..<min(before, after) { cards[i].frame = old[i] }
         for i in before..<max(before, after) {
             let target = frames[i], region = shape?.regions[i]
@@ -1676,12 +1700,20 @@ final class BrowserRootView: SpaceFrameView {
     let overlay = PassthroughView()
     /// An extension's side panel, docked right of the page while open.
     let sidePanel = ExtensionSidePanelView()
-    var showsSidePanel = false {
-        didSet {
-            guard oldValue != showsSidePanel else { return }
-            sidePanel.isHidden = !showsSidePanel
-            needsLayout = true
+    private(set) var showsSidePanel = false
+
+    /// The panel is in its place, or gone, at once; the page glides to make room for it or take it back.
+    func setSidePanelShown(_ shown: Bool) {
+        let changes = shown != showsSidePanel
+        showsSidePanel = shown
+        sidePanel.isHidden = !shown
+        if shown {
+            placeSidePanel()
+            sidePanel.layoutSubtreeIfNeeded()
         }
+        guard changes else { return }
+        needsLayout = true
+        Tokens.Motion.animate(Tokens.Motion.snappy, evenFromKeyboard: true, moves: true) { self.layoutSubtreeIfNeeded() }
     }
 
     /// The sidebar docked along the window's edge, whole or folded to its column of icons (#737).
@@ -2975,13 +3007,14 @@ final class BrowserRootView: SpaceFrameView {
             paneCards[zoomed].headerOffset = headerOffset(at: zoomed)
             zoomScrim.frame = cardFrame
         }
-        if showsSidePanel {
-            let frame = sidePanelFrame
-            sidePanel.frame = frame
-            // Shaped like a page pane: all four corners at its radius.
-            let attached = chromeSidebarShown && Self.isBorderless
-            sidePanel.setShape(radius: isEdgeToEdge ? 0 : attached ? PageCardView.attachedRadius(in: window) : Tokens.Radius.card, squareRight: (false, false))
-        }
+        if showsSidePanel { placeSidePanel() }
+    }
+
+    private func placeSidePanel() {
+        sidePanel.frame = sidePanelFrame
+        // Shaped like a page pane: all four corners at its radius.
+        let attached = chromeSidebarShown && Self.isBorderless
+        sidePanel.setShape(radius: isEdgeToEdge ? 0 : attached ? PageCardView.attachedRadius(in: window) : Tokens.Radius.card, squareRight: (false, false))
     }
 
     /// A strip for each segment of the lines between the panes, and a square where a line each way meet (#316, #309).
@@ -3061,16 +3094,18 @@ final class BrowserRootView: SpaceFrameView {
         handle.onDrag = { [weak self] value, shift in
             guard let self, let segment = self.draggedSegment, var shape = self.tiles else { return }
             let area = self.cardFrame
+            // Shares are of what the gap leaves (`TileShape.frames`), and a hair over, as they're rounded down there.
+            let width = max(1, area.width - self.paneGap), height = max(1, area.height - self.paneGap), hair: CGFloat = 0.01
             let whole = !(self.dragStart?.movesAlone(segment.axis, shift: shift) ?? false)
             var snapColumn: CGFloat?, snapRow: CGFloat?
             if segment.axis == .column {
-                shape.moveColumnLine(in: segment.row, to: (value - area.minX) / area.width,
+                shape.moveColumnLine(in: segment.row, to: (value - area.minX + hair) / width,
                                      length: area.width, minimum: Self.minimumPaneWidth, whole: whole)
                 if !whole && !shift { snapColumn = shape.columnSnapShare(in: segment.row, whole: whole, length: area.width) }
             } else {
                 // Window y runs bottom-up; this view is flipped.
                 let y = self.convert(NSPoint(x: 0, y: value), from: nil).y
-                shape.moveRowLine(in: segment.column, to: (y - area.minY) / area.height,
+                shape.moveRowLine(in: segment.column, to: (y - area.minY + hair) / height,
                                   length: area.height, minimum: Self.minimumPaneHeight, whole: whole)
                 if !whole && !shift { snapRow = shape.rowSnapShare(in: segment.column, whole: whole, length: area.height) }
             }
@@ -3245,7 +3280,7 @@ final class BrowserRootView: SpaceFrameView {
         return mirrored(NSRect(x: x, y: y, width: width, height: height), in: bounds, if: onRight)
     }
 
-    /// Settings › Appearance › Shorter floating sidebar (#538). Off by default.
+    /// Settings › Sidebar › Shorter floating sidebar (#538). Off by default.
     static var shortFloatingSidebar: Bool {
         get { UserDefaults.standard.bool(forKey: shortFloatingKey) }
         set {
@@ -3543,7 +3578,8 @@ final class BrowserRootView: SpaceFrameView {
         topBar.frame = bar
         // Mid-slide the controls sit where the bar will be; moved by Autohide, they go with the bar.
         topBar.rowTop = barOffset > 0 ? 0 : topBarFrame.minY - bar.minY
-        (topBar.leadingInset, topBar.trailingInset) = TopBarView.insets(bar: bar, page: pageAreaFrame, window: bounds, onCard: addressEndsOnCard)
+        (topBar.leadingInset, topBar.trailingInset) = TopBarView.insets(bar: bar, page: pageAreaFrame, window: bounds, onCard: addressEndsOnCard,
+                                                                        toolsLead: paintsTopBar && !topBar.holdsAddress)
         // Center the site pill over the page, as in split panes.
         topBar.addressCenter = pageAreaFrame.midX - bar.minX
         let frames = tileFrames
@@ -3668,7 +3704,7 @@ final class BrowserRootView: SpaceFrameView {
         if shown, foldsToIcons, !SidebarClosedForm.isStored(in: Self.defaults) { Self.closedForm = .folded }
     }
 
-    /// What closing the sidebar gives, folded or hidden (Settings › Appearance › When the sidebar is closed, #1028).
+    /// What closing the sidebar gives, folded or hidden (Settings › Sidebar › When the sidebar is closed, #1028).
     static var closedForm: SidebarForm {
         get { SidebarClosedForm.stored(in: defaults) == .folded ? .folded : .hidden }
         set {
@@ -3681,7 +3717,7 @@ final class BrowserRootView: SpaceFrameView {
     }
     static let closedFormChanged = Notification.Name("SidebarClosedFormChanged")
 
-    /// Settings › Appearance › When the sidebar is closed: every window closed the other way closes this way now.
+    /// Settings › Sidebar › When the sidebar is closed: every window closed the other way closes this way now.
     static func chooseClosedForm(_ form: SidebarForm) {
         closedForm = form
         NotificationCenter.default.post(name: closedFormChosen, object: nil)
@@ -3914,7 +3950,7 @@ final class BrowserRootView: SpaceFrameView {
         })
     }
 
-    /// Moves the sidebar to the window's other edge (Settings › Appearance › Sidebar position). Frames are final
+    /// Moves the sidebar to the window's other edge (Settings › Sidebar › Sidebar position). Frames are final
     /// at once; the sidebar slides across on the render server while the pages glide over to their new places and
     /// the bar's controls with them, as the sidebar's show and hide moves them. A slid-out sidebar tucks away first.
     func setSidebarOnRight(_ onRight: Bool, animated: Bool) {
@@ -4122,6 +4158,9 @@ final class BrowserRootView: SpaceFrameView {
         pacePointer()
     }
 
+    /// The pointer is off the widened column, but not by enough to send it back.
+    private var isJustOffColumn = false
+
     /// Every frame while you're using the window, so the sidebar hides the moment you leave it. Otherwise a
     /// look twice a second is plenty to tuck it away, and none at all while the window can't be seen.
     private func pacePointer() {
@@ -4132,7 +4171,9 @@ final class BrowserRootView: SpaceFrameView {
         // a second is quick enough to notice it leave, and doesn't wake the Mac sixty times a second meanwhile. Out of
         // sight it still looks twice a second, so it never stays out for want of a look (#1028).
         let attentive = NSApp.isActive && window.isKeyWindow && window.occlusionState.contains(.visible)
-        let interval = !attentive ? 0.5 : !edgeReveal.isLeaving ? 0.1 : 1.0 / 60
+        // Just off the widened column, still near enough to keep it: another step takes it away.
+        let nearby = isJustOffColumn && NSApp.isActive && window.occlusionState.contains(.visible)
+        let interval = nearby ? 1.0 / 60 : !attentive ? 0.5 : !edgeReveal.isLeaving ? 0.1 : 1.0 / 60
         let timer = Timer(timeInterval: interval, repeats: true) { [weak self] timer in
             // The view went away while the sidebar floated: nothing left to follow for.
             guard let self else { timer.invalidate(); return }
@@ -4183,6 +4224,11 @@ final class BrowserRootView: SpaceFrameView {
             Self.edgeLog.notice("tuck at x=\(Int(point.x), privacy: .public) y=\(Int(point.y), privacy: .public) keeps=\(!away, privacy: .public) past=\(zone.isPast(point), privacy: .public) sidebar=\(Int(zone.sidebar.minX), privacy: .public)-\(Int(zone.sidebar.maxX), privacy: .public) active=\(NSApp.isActive, privacy: .public)")
             reveal(false)
         } else if edgeReveal.isLeaving != wasLeaving {
+            pacePointer()
+        }
+        let justOff = isFolded && isSidebarFloatingVisible && !away && bounds.contains(point) && !sidebarContainer.frame.contains(point)
+        if justOff != isJustOffColumn {
+            isJustOffColumn = justOff
             pacePointer()
         }
         // Out over the page, its hover follows the pointer itself, whatever a tracking event missed (#1028).
@@ -4374,6 +4420,8 @@ final class BrowserRootView: SpaceFrameView {
     /// A press at `point` (this view's terms) past the edge on its way home is the page's: the column is there at
     /// once, nothing of the sidebar left under the press (#1010).
     func pressed(at point: NSPoint) {
+        // Off it before the next look at the pointer: the press would hold it out over the page.
+        if columnState == .widened, !edgeZone.keeps(at: point), resizeHandle.isHidden || !resizeHandle.frame.contains(point) { reveal(false) }
         guard columnState == .tucking else { return }
         let edge = shownEdge(else: columnEdge)
         guard sidebarOnRight ? point.x < edge : point.x > edge else { return }
@@ -4558,6 +4606,8 @@ final class BrowserRootView: SpaceFrameView {
     private var debugPointer: NSPoint?
     /// Testing builds: the testing pointer has its button down.
     var debugButtonDown = false
+    var debugDividers: [ResizeHandle] { dividerHandles.values.filter { !$0.isHidden } }
+    var debugPaneCards: [PageCardView] { paneCards }
 
     /// Testing builds: the pointer moves to `point` (nil: back to the real one), as the edge sees it.
     func debugEdgePointer(_ point: NSPoint?) {

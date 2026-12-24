@@ -25,6 +25,16 @@
 - The offer asks "Translate this page from Dutch?", with Translate, a … menu (Always Translate Dutch, Never Translate Dutch, Never Translate This Site, Translation Settings…) and ×, on one line at the top of the page.
   Test: PageTranslatorTests.theOfferAsksToTranslateFromThePagesLanguage
   Test: PageTranslatorTests.theOfferAndTheTranslatedNoteFitOnOneLine
+- A page loads in a tab you aren't on, or in a page of a split you aren't in → nothing shows; go to it and it's offered, or translated with Always Translate, as if it had loaded in front of you.
+  Test: PageTranslatorTests.aPageLoadedInTheBackgroundIsOfferedWhenYouGoToIt
+  Test: PageTranslatorTests.theOtherPageOfASplitIsOfferedWhenYouGoToIt
+  Test: PageTranslatorTests.aPageLoadedInTheBackgroundIsTranslatedWhenYouGoToIt
+- Another toast is up, like Undo after closing tabs → it stays, and the offer comes once it has gone, if you're still on the page.
+  Test: PageTranslatorTests.anOfferWaitsUntilAnotherToastHasGone
+  Test: PageTranslatorTests.closingTabsOntoAnotherPageOffersItAfterUndo
+- Leave the tab and come back → it's not offered or translated again, also after Show Original, until another page or a reload is in it.
+  Test: PageTranslatorTests.aPageLoadedInTheBackgroundIsOfferedWhenYouGoToIt
+  Test: PageTranslatorTests.aPageLoadedInTheBackgroundIsTranslatedWhenYouGoToIt
 
 ## A page that changes
 - Text added or changed while a page shows translated (more of a feed, comments opened) → translated too, only what's new; code, fields, what you're editing and `translate="no"` stay as they are, and Zigzag's own translations never come back to be translated again.
@@ -34,3 +44,16 @@
   Test: PageTranslatorTests.aTranslatedPageStaysTranslatedOnARouteOfItsOwn
 - A long page → translated all the way down, a round at a time, what's on and near the screen first.
   Test: PageTranslatorTests.aLongPageIsTranslatedAllTheWayDownWhatsOnScreenFirst
+
+## While a page is translated
+- Another page arrives in the tab while the one before is still being read → it isn't taken as translated; it's translated or offered on its own.
+  Test: PageTranslatorTests.aPageArrivingWhileOneIsReadIsntTakenAsTranslated
+- Another toast comes up meanwhile, like Undo → progress leaves it up, and "Translating…" shows again once it has gone. The translate button shows the page is still being translated. A translation you ask for shows at once.
+  Test: PageTranslatorTests.translatingLeavesAnotherToastUp
+- The page is translated while that other toast is still up → it stays, without "Translated from Dutch" in its place; the translate button shows the page is translated.
+  Test: PageTranslatorTests.translatingLeavesAnotherToastUp
+  Test: PageTranslatorTests.aPageLoadedInTheBackgroundIsTranslatedWhenYouGoToIt
+- Go to another tab → the toast about the page you left goes with it, and any other toast stays.
+  Test: PageTranslatorTests.translatingLeavesAnotherToastUp
+- Text a translated page adds or changes → translated without a toast, also when you go to another tab and come back.
+  Test: PageTranslatorTests.catchingUpSaysNothingWhenYouComeBack

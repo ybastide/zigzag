@@ -32,6 +32,7 @@ struct SettingsPageTests {
 
     @Test func theNewSectionsHaveTheirOwnAddresses() {
         #expect(SettingsPage.pane(for: URL(string: "zigzag://settings/appearance")) == .appearance)
+        #expect(SettingsPage.pane(for: URL(string: "zigzag://settings/sidebar")) == .sidebar)
         #expect(SettingsPage.pane(for: URL(string: "zigzag://settings/tabs")) == .tabs)
         #expect(SettingsPage.pane(for: URL(string: "zigzag://settings/search")) == .search)
         #expect(SettingsPage.pane(for: URL(string: "zigzag://settings/mini")) == .mini)
@@ -42,13 +43,13 @@ struct SettingsPageTests {
 
     @Test func theColumnKeepsItsOrder() {
         // The enum's order is the column's: a section added to it needs no second list, only its place.
-        #expect(SettingsPane.allCases == [.general, .downloads, .appearance, .tabs, .spaces, .profiles, .search, .mini, .translation, .passwords,
+        #expect(SettingsPane.allCases == [.general, .downloads, .appearance, .sidebar, .tabs, .spaces, .profiles, .search, .mini, .translation, .passwords,
                                           .privacy, .websiteData, .extensions, .network, .shortcuts, .automation, .developer])
     }
 
     @Test func theColumnIsInGroups() {
         let groups = SettingsPane.columnGroups(manyProfiles: false)
-        #expect(groups.shared == [[.general, .downloads, .appearance, .tabs, .spaces, .profiles], [.search, .mini, .translation],
+        #expect(groups.shared == [[.general, .downloads, .appearance, .sidebar, .tabs, .spaces, .profiles], [.search, .mini, .translation],
                                   [.passwords, .privacy], [.extensions, .network, .shortcuts, .automation, .developer]])
         #expect(groups.profile.isEmpty)
         // A gap before each group but the first.
@@ -57,7 +58,7 @@ struct SettingsPageTests {
 
     @Test func withMoreProfilesExtensionsLeavesItsGroup() {
         let groups = SettingsPane.columnGroups(manyProfiles: true)
-        #expect(groups.shared == [[.general, .downloads, .appearance, .tabs, .spaces, .profiles], [.search, .mini, .translation],
+        #expect(groups.shared == [[.general, .downloads, .appearance, .sidebar, .tabs, .spaces, .profiles], [.search, .mini, .translation],
                                   [.passwords, .privacy], [.shortcuts, .automation, .developer]])
         #expect(groups.profile == [.extensions, .network, .websiteData])
         #expect(SettingsPane.groupStarts(manyProfiles: true) == [.search, .passwords, .shortcuts])
@@ -78,7 +79,7 @@ struct SettingsPageTests {
 
     @Test func withOneProfileTheColumnIsAsItWasBeforeProfiles() {
         let column = SettingsPane.column(manyProfiles: false)
-        #expect(column.shared == [.general, .downloads, .appearance, .tabs, .spaces, .profiles, .search, .mini, .translation, .passwords, .privacy,
+        #expect(column.shared == [.general, .downloads, .appearance, .sidebar, .tabs, .spaces, .profiles, .search, .mini, .translation, .passwords, .privacy,
                                   .extensions, .network, .shortcuts, .automation, .developer])
         #expect(column.profile.isEmpty)
         // What websites keep is in Privacy, and an address that names Website Data opens it there.
@@ -90,7 +91,7 @@ struct SettingsPageTests {
     @Test func withMoreProfilesTheSectionsAboutOneStandApart() {
         let column = SettingsPane.column(manyProfiles: true)
         #expect(column.profile == [.extensions, .network, .websiteData])
-        #expect(column.shared == [.general, .downloads, .appearance, .tabs, .spaces, .profiles, .search, .mini, .translation, .passwords, .privacy,
+        #expect(column.shared == [.general, .downloads, .appearance, .sidebar, .tabs, .spaces, .profiles, .search, .mini, .translation, .passwords, .privacy,
                                   .shortcuts, .automation, .developer])
         #expect(SettingsPane.websiteData(manyProfiles: true) == .websiteData)
         #expect(SettingsPane.websiteData.shown(manyProfiles: true) == .websiteData)
@@ -105,6 +106,34 @@ struct SettingsPageTests {
         let one = SettingsPane.column(manyProfiles: false)
         #expect(Set(one.shared) == Set(SettingsPane.allCases.filter { $0.place.placement != .profileOnly }))
         #expect(one.profile.isEmpty)
+    }
+
+    /// Appearance and Sidebar (#1048): every row Appearance had is in one of the two, once, under a named group, and
+    /// is found by its name. The sidebar's are found by "appearance" too, where they were.
+    @Test func appearanceAndSidebarHoldEveryRowAppearanceHad() {
+        func rows(_ pane: SettingsPane) -> [String] {
+            func all(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(all) }
+            return all(SettingsView(pane: pane)).compactMap { ($0 as? FormRow)?.debugTitle }
+        }
+        let look = ["Borderless page", "Bookmarks bar", "Search on the empty page", "Dock icon follows the space", "Reduce motion",
+                    "Address bar above the page", "Address bar width", "Address shows", "Star in the address",
+                    "Page zoom", "Dark pages", "Pure black backgrounds", "Pictures in dark PDFs", "Show link address on hover"]
+        let sidebar = ["Sidebar position", "When the sidebar is closed", "Sidebar size", "Shorter floating sidebar",
+                       "Space names", "Large space names", "Tabs label", "New Tab row", "Favorites per row", "Pinned tabs as tiles", "Double-click the sidebar for a new tab",
+                       "Sidebar from the screen edge", "Only on its window’s Space"]
+        #expect(rows(.appearance) == look)
+        #expect(rows(.sidebar) == sidebar)
+        let settings = SettingsView(pane: .general)
+        #expect(SettingsPane.allCases.filter { [.appearance, .sidebar].contains($0) }.allSatisfy { settings.debugHeadings(of: $0).allSatisfy { $0 != nil } })
+        // Rows that show only with another setting on are found only then.
+        for title in look + sidebar where !["Address bar width", "Pure black backgrounds", "Only on its window’s Space"].contains(title) {
+            settings.debugFind(title)
+            #expect(settings.debugFound.contains(title), "\(title)")
+        }
+        settings.debugFind("appearance")
+        #expect(settings.debugFound.contains("Sidebar position") && settings.debugFound.contains("Borderless page"))
+        settings.debugFind("sidebar")
+        #expect(settings.debugFound.contains("Favorites per row"))
     }
 
     /// Settings › Network (#996): the mode, and with Manual the server's rows, lined up with the rows' controls.
@@ -503,7 +532,8 @@ struct SettingsSitePermissionsTests {
             SitePermissions.setChoice(.allow, for: .camera, origin: "https://example.com", profile: Profile.defaultID)
             let settings = privacy()
             let headings = settings.debugHeadings
-            #expect(headings.filter { $0 == "Site Permissions" }.count == 1)
+            // It names the profile when another test's is still there.
+            #expect(headings.filter { $0.hasPrefix("Site Permissions") }.count == 1)
             #expect(headings.contains("Apps on This Mac"))
             // The rows start right under their heading, not a section's height further down.
             let gap = try #require(settings.debugSitesGap)
@@ -1035,6 +1065,39 @@ struct SettingsEmptyListTests {
             #expect(lists >= SettingsPane.allCases.count && empties >= 3 && buttons >= 3)
         }
     }
+
+    /// Presses the × of the row named `name`, which says what it removes.
+    private func removeWithX(_ name: String, in settings: SettingsView) throws {
+        let row = try #require(all(settings).compactMap { $0 as? FormRow }.first { $0.debugTitle == name }, "no row for \(name)")
+        let remove = try #require(row.control as? IconButton, "\(name) has no ×")
+        #expect(remove.symbol == "xmark")
+        #expect(remove.toolTip == "Remove \(name)")
+        #expect(remove.accessibilityPerformPress())
+    }
+
+    /// An entry of each of Developer's lists comes off with a small ×, as a site does in Privacy and Extensions (#1057).
+    @Test func developersListsRemoveWithAnX() throws {
+        try withEmptyDeveloperLists {
+            DevelopmentSites.sites = ["localhost"]
+            PageSizes.all = [PageSizes.Size(name: "Phone", width: 393, height: 852)]
+            CertificateExceptions.defaults.set(["10.0.0.10|8443": Data([1]).base64EncodedString()], forKey: "TrustedCertificates")
+            let settings = settings(.developer)
+            for name in ["localhost", "Phone", "10.0.0.10:8443"] { try removeWithX(name, in: settings) }
+            #expect(DevelopmentSites.sites.isEmpty)
+            #expect(PageSizes.all.isEmpty)
+            #expect(CertificateExceptions.rememberedSites(in: Profile.defaultID).isEmpty)
+        }
+    }
+
+    /// So does a site never translated (#1057).
+    @Test func translationsListsRemoveWithAnX() throws {
+        let choices = PageTranslator.Choices()
+        let kept = choices.neverSites
+        defer { choices.neverSites = kept }
+        choices.neverSites = ["example.com"]
+        try removeWithX("example.com", in: settings(.translation))
+        #expect(choices.neverSites.isEmpty)
+    }
 }
 
 /// Settings › Search › Search Includes: every source is on by default, the group sits above Your Sites, each
@@ -1419,5 +1482,20 @@ struct ProfileListSettingsTests {
             plainSheet.debugAnswer(true)
             #expect(Library.shared.directory.profile(plain.id)?.icon == nil)
         }
+    }
+
+    /// New Profile says what comes along with extensions only while they come from another profile.
+    @Test func theNewProfileSheetsNoteFollowsItsChoice() throws {
+        let host = NSView(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
+        let sheet = ProfileSheets.new(in: host)
+        defer { sheet.close() }
+        let start = try #require(sheet.selfAndDescendants(of: DropdownButton.self).first)
+        let words = String(localized: "Extensions are added fresh. Nothing they’ve stored in another profile comes along.", comment: "Note in the sheet that makes a profile, under the choice of which extensions it starts with.")
+        let note = try #require(sheet.selfAndDescendants(of: NSTextField.self).first { $0.stringValue == words })
+        #expect(start.selectedIndex == 0 && note.isHidden)
+        start.onSelect?(1)
+        #expect(!note.isHidden)
+        start.onSelect?(0)
+        #expect(note.isHidden)
     }
 }

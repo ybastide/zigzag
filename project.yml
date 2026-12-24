@@ -22,7 +22,7 @@ settings:
     MARKETING_VERSION: "1.1.0"
     ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
     SPARKLE_PUBLIC_KEY: ""
-    CURRENT_PROJECT_VERSION: "226"
+    CURRENT_PROJECT_VERSION: "228"
     ENABLE_HARDENED_RUNTIME: YES
     DEAD_CODE_STRIPPING: YES
     CODE_SIGN_STYLE: Manual
@@ -119,6 +119,13 @@ targets:
           if [ -n "${ZIGZAG_BETA_NOTES:-}" ]; then cat "$ZIGZAG_BETA_NOTES"; else echo "{}"; fi > "$SCRIPT_OUTPUT_FILE_0"
         inputFiles: [$(ZIGZAG_BETA_NOTES)]
         outputFiles: [$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/BetaNotes.json]
+      # Older versions' notes aren't shown anywhere: 14 languages of them were 3.5 MB of every download.
+      - name: Release Notes
+        shell: /bin/sh
+        basedOnDependencyAnalysis: false
+        script: |
+          [ "$CONFIGURATION" = Release ] || exit 0
+          "$SRCROOT/scripts/app-notes.sh" "$MARKETING_VERSION" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH"/CHANGELOG*.md
       - name: Own Name
         shell: /bin/sh
         script: |
@@ -331,8 +338,9 @@ targets:
     platform: macOS
     sources:
       - path: ZigzagTests
-        # Read from the repository by UpgradeFixtureTests, never from the bundle: its file names repeat 0.9.5's.
-        excludes: ["Fixtures/zigzag-0.10.4"]
+        # Read from the repository, never from the bundle, where their file names would clash with zigzag-0.9.5's and
+        # firefox-profile's.
+        excludes: ["Fixtures/zigzag-0.10.4", "Fixtures/firefox-two-keys", "Fixtures/firefox-primary-password", "Fixtures/firefox-older"]
     dependencies:
       - target: Zigzag
     settings:

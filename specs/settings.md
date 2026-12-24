@@ -125,6 +125,15 @@
   Test: SidebarIconsTests.theClosedFormIsHideUntilChangedAndKept
 - Dark pages Off or When the Mac Is Dark → a page's light or dark (`prefers-color-scheme`) follows the Mac as it changes, in every tab, whatever the window's space.
   Test: DarkPagesTests.aPagesLightOrDarkFollowsTheMacLive
+- Dark pages at work on a light page whose background fades when it changes → the page is dark from its first frame and stays dark, never flashing light; when a site fades from its dark theme to its light one, no white shows first. A slide or an opacity fade under way goes on while Zigzag looks at the page again, unless the site has just switched its theme.
+  Test: DarkReaderTests.aLightPageThatFadesItsBackgroundStaysDark
+  Test: DarkReaderTests.aSiteFadingToItsLightThemeIsNeverDrawnWhite
+  Test: DarkReaderTests.aSlideGoesOnAsADarkenedPageIsLookedAt
+- Dark pages at work on a dark page that animates its background to a light color → it's darkened as it turns light, before it's drawn white.
+  Test: DarkReaderTests.aDarkPageAnimatedToLightIsNeverDrawnWhite
+- A site switches its own theme with dark pages off → its fades run as it made them. The bar above the page turns at once to the color a background is fading to; where the site fades a custom property instead, the bar ends on the color the page ends on.
+  Test: DarkReaderTests.aSitesOwnFadesRunWithDarkPagesOff
+  Test: DarkReaderTests.theBarEndsOnTheColorAFadedPropertyEndsOn
 - Reduce motion while the Mac's own Reduce motion is on → shown on, can't be turned off, with a line saying the Mac's setting is on; Zigzag's own choice is kept for when the Mac's is off.
   Test: SettingsLayoutTests.reduceMotionShowsTheMacsSettingOn
 - Dock icon follows the space, off by default → Zigzag's icon in the Dock and ⌘Tab stays as it is. The choice is kept, and travels with Settings in iCloud sync and backups.
@@ -181,6 +190,11 @@
 ## Installed Apps
 - Open an installed app whose bundle was moved or deleted, or which won't start → a sheet says it couldn't open, naming the app, with Reinstall and Show in Finder instead of nothing; Reinstall makes the app again in its folder and opens it, Show in Finder shows the app or its folder.
   Test: WebAppTests.openingAnAppThatCantBeOpenedSaysWhy
+- Reinstall an app that's still there → the new copy has the same icon. With the app gone, its site's icon is looked up again; only with none found is it the app's letter.
+  Test: WebAppTests.reinstallKeepsTheAppsIcon
+  Test: WebAppTests.reinstallLooksUpTheIconOfAnAppThatsGone
+- Open on an app whose window is already open → the window comes forward at once.
+  Test: WebAppTests.openBringsAnOpenAppForwardAtOnce
 - An installed app's small app asks Zigzag for its window with a `zigzag-webapp:` link whose id is percent-encoded as one path part, and only opens it with a Zigzag whose bundle id, code signature and recorded signing team check out.
   Test: WebAppTests.launcherLinksEscapeTheIDAsOnePathPart
   Test: WebAppTests.hostMustBeValidlySignedWithTheRecordedBundleID
@@ -192,6 +206,21 @@
   Test: WebAppTests.connectingOrEjectingADiskUpdatesTheList
 - An installed app deleted from a disk that is connected, or from the startup disk → it leaves the list the next time Settings shows it.
   Test: WebAppTests.anAppGoneFromAConnectedDiskLeaves
+
+## Updates
+- An update downloaded on its own that macOS won't install without an administrator's password (a standard account, or a Zigzag.app that isn't yours to change) → the update card offers it with Update and Skip, and the password is asked for only after Update or Check for Updates….
+  Test: UpdateReadyTests.anUpdateThatNeedsAPasswordWaitsForAClick
+- Beta updates turned off with a beta downloaded or waiting to install → the beta and its card go, and quitting doesn't install it; a stable version that's waiting stays, and one that gave way to a beta is offered again. A version skipped before stays skipped, and the beta comes back if betas are turned on again.
+  Test: UpdateReadyTests.aBetaIsDroppedOnlyWhileBetasAreOff
+  Test: PreviousAppTests.aDroppedBetaIsntLeftSkipped
+  Test: PreviousAppTests.aStableVersionDroppedForABetaIsOfferedAgain
+  Test: PreviousAppTests.whatYouSkippedSinceTheDropStays
+- Check for Updates… with no window open → a window opens with your tabs, and the answer shows in it.
+  Test: SessionSafetyTests.checkForUpdatesWithNoWindowOpenAnswersInOne
+- Check for Updates… while Zigzag is already checking on its own → your check runs once that one ends, and "Checking for updates…" stays until it answers.
+  Test: UpdateReadyTests.aBackgroundCheckEndingLeavesYoursWaiting
+- An update you asked for is found, but its download or install fails → "Couldn’t update Zigzag. Try again later."; "Couldn’t check for updates" is only for a check that fails.
+  Test: UpdateReadyTests.aFailedDownloadIsntCalledAFailedCheck
 
 ## Going back after an update
 - An update about to install → the app it replaces is copied once to Previous in Zigzag's data folder, signature and all, replacing the copy from the update before: one copy (about 65 MB), left out of Time Machine, named without .app so macOS never opens it as a second Zigzag.

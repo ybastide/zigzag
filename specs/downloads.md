@@ -124,11 +124,16 @@
   Test: ProgressThrottleTests.theFinishIsNeverHeldBack
 - A row → the file's icon, name and progress or size; Pause and Cancel while coming in, Show in Finder when done, Try Again when a failed one can be, Download Again when the file was moved or deleted.
   No test yet.
+- A row still coming in → its name, progress and bar sit as one block with even room above and below, the bar as thick as the update card's.
+  Test: DownloadsPanelLayoutTests.aRowUnderWayHasEvenRoomAboveAndBelow
+- A download canceled, or whose file was moved or deleted → its row says so in words, as solid as any other, never faded.
+  Test: DownloadsPanelMissingFileTests.aCanceledOrMissingRowIsNotFaded
 - A finished download's file moved or deleted while the panel is open → its row says Moved or deleted once you come back to Zigzag, without reopening the panel.
   Test: DownloadsPanelMissingFileTests.aDeletedFileIsNoticedWhileThePanelIsOpen
   Test: DownloadsPanelMissingFileTests.theOpenPanelReadsItsRowsAgainWhenTheAppComesForward
-- A row still coming in → a click opens the file when it finishes, once. Hovering or tabbing to the row shows a glyph beside Pause and Cancel, which keep their places, saying the click will do that, and it stays once clicked; a type Open refuses is never promised. Cancel and Remove forget the promise.
+- A row still coming in → a click opens the file when it finishes, once. Hovering or tabbing to the row shows a glyph beside Pause and Cancel, which keep their places, saying the click will do that; once clicked it stays, in the space's accent, and says the file opens; a type Open refuses is never promised. Cancel and Remove forget the promise.
   Test: DownloadsOpenWhenFinishedTests.aClickWhileComingInOpensOnCompletion
+  Test: DownloadsOpenWhenFinishedTests.theGlyphTakesTheAccentOnceClicked
   Test: DownloadsOpenWhenFinishedTests.aRefusedTypeIsNeverPromisedAndNeverOpens
   Test: DownloadsOpenWhenFinishedTests.aStoppedDownloadForgetsThePromise
 - A handed-off row → says where its file went, in the same words the notice over the page used, rather than the size alone; a file macOS has since cleared keeps that sentence and adds that it's gone.
@@ -195,6 +200,10 @@
   Test: HandoffPlaceTests.aFileHandoffRowNamesThePlaceInItsOwnSentence
 - Hand off switched in a rule's sheet → Save handoffs to shows for File and hides for URL, at once.
   Test: DownloadRuleTests.switchingHandOffShowsWhereHandoffsAreSaved
+- A rule's sheet → says what File does right under Hand off, and what a service's parameters take right under Parameters.
+  Test: DownloadRuleTests.theSheetsNotesSitUnderWhatTheyExplain
+- A rule's sheet taller than its window → its fields scroll, with a line over the buttons while there's more below and one under the heading while there's more above.
+  Test: FormSheetTests.aTallFormShowsThereIsMoreToScroll
 - A File handoff under Default → its file is saved where Save downloads to puts downloads, as before; under Temporary Files it waits in the temporary folder, which macOS clears, so there is no copy in Downloads to clean up afterwards. A handoff that fails or is declined moves its file to the downloads folder.
   Test: HandoffFolderTests.aFileNotHandedOffMovesToDownloads
   Test: HandoffPlaceTests.handoffFilesGoWhereSaveHandoffsToSays
@@ -271,6 +280,12 @@
 - A download that can't be kept (a file the page made itself, one still waiting for its place, or a private window's) → the quit sheet says it will be cancelled instead of promising it resumes, and AI apps' downloads are never counted.
   Test: QuitDownloadsTests.theQuitSheetCountsOnlyDownloadsThatComeBack
   Test: QuitDownloadsTests.theQuitSheetSaysWhatWillBeLost
+- Quit from another app, with Zigzag hidden or with its windows in the Dock, while files download → Zigzag comes to the front and a window back out of the Dock, to ask there. With no browser window in sight, a Zigzag Mini, an installed app's window or a pop-up in sight asks, but never a Mini over a page or beside the edge sidebar. With no window at all it quits.
+  Test: QuitDownloadsTests.theQuitSheetFindsAWindowYouCanSee
+  Test: QuitDownloadsTests.theWindowThatAsksComesOutOfTheDock
+  Test: InPageMiniHostTests.quittingNeverAsksInADockedMini
+- Close the window that asks before quitting → the quit is called off.
+  Test: QuitDownloadsTests.theWindowThatAsksComesOutOfTheDock
 - A list save that fails at quit → tried once more, so a disk busy for a moment doesn't lose the list.
   Test: QuitDownloadsTests.aFailedWriteIsTriedOnceMore
 
@@ -283,3 +298,14 @@
   Test: ExtensionDownloadsTests.aSingleFileStyleSaveFinishesAndSaysSo
 - An extension → sees only its own profile's downloads, and a private window's only when allowed there.
   Test: ExtensionBridgeTests.privateDownloadsOnlyToAnExtensionAllowedThere
+- An extension's search or erase → takes only the downloads every filter it gives matches, so clearing old ones leaves today's and paused ones.
+  Test: ExtensionDownloadListTests.eraseTakesOnlyWhatItsFiltersMatch
+  Test: ExtensionDownloadListTests.searchGoesByEachFilterGiven
+- A filter Zigzag has nothing to go by (when a download ended, its type) or can't read → the search or erase fails and names it, and nothing leaves the list.
+  Test: ExtensionDownloadListTests.aFilterZigzagCantApplyErasesNothing
+- An extension's resume → goes on with a paused download, or a failed one that can pick up where it stopped, in the same row; `canResume` is true only for those. The file it finishes is the extension's own to overwrite.
+  Test: ExtensionDownloadsTests.resumeGoesOnWithAFailedDownload
+- A download's progress, with an extension listening → only that download is looked at again; one that joined or left the list with it is told too.
+  Test: ExtensionDownloadListTests.aChangeOfOneDownloadLooksOnlyAtThatOne
+- An extension's removeFile → the file goes to the Trash, and the extension hears at once that it's gone (onChanged, `exists`).
+  Test: ExtensionDownloadListTests.removingAFileSaysItsGone

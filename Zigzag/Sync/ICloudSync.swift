@@ -1349,7 +1349,8 @@ enum SyncedPreferenceEffects {
         "AskBeforeQuitting", "LaunchChoice", "DownloadsAskWhere", "FormsAutofill", "NewSpacesGetOwnProfile", "OpensExternalLinksInMini",
         "CaptureMode", "CardFinish", "sidebarDoubleClickNewTab", "ShowLinkAddressOnHover", "ReduceMotion", "ControlTabOrder", "VimKeys",
         "NestsOpenedLinks", "ArchiveTabsAfter", "SleepsBusyTabs", "NewTabPlace", "NewTabPlaceOtherwise", "PictureInPictureFollowsTabs",
-        "PictureInPictureWhenLeaving", "SwipeBetweenPages", "OffersToPinWanderedPage", "InPageMini", "SearchSuggestions",
+        "PictureInPictureWhenLeaving", "SwipeBetweenPages", "OffersToPinWanderedPage", "InPageMini", "LinkPreviewPresentation", "LinkPreviewActivation.popover", "LinkPreviewActivation.inPageMini",
+        "LinkPreviewActivation.standaloneMini", "SearchSuggestions",
         "CommandBarSources", "CustomSearchTemplate", "pdfTwoPages", "ProtectsIPFromWebRTC", "JavaScriptAllowed", "JavaScriptOffSites", "CookieBanners",
         "CookieBannersHandledSites", "CookieBannersLeftSites", "TranslateInto", "TranslateOffers", "ReaderFace", "ReaderSize",
         "ReaderTheme", "ReaderWidth", "ZoomLevels", "UserAgentSites", "KeepAwakeSites",
@@ -1372,7 +1373,7 @@ enum SyncedPreferenceEffects {
         Effect(keys: [SidebarView.pinnedTilesKey]) { _, _ in post(SidebarView.pinnedTilesChanged) },
         Effect(keys: [SidebarView.privatePinsKey]) { _, _ in post(SidebarView.privatePinsChanged) },
         Effect(keys: [BookmarksBar.key]) { _, _ in post(BookmarksBar.shownChanged) },
-        Effect(keys: ["LargeSpaceNames"]) { _, _ in post(SpaceHeaderView.styleChanged) },
+        Effect(keys: ["LargeSpaceNames", SpaceHeaderView.shownKey]) { _, _ in post(SpaceHeaderView.styleChanged) },
         Effect(keys: [TabListOptions.labelKey, TabListOptions.newTabKey]) { _, _ in post(TabListOptions.changed) },
         Effect(keys: [AddressOptions.fullKey, AddressOptions.wideKey, AddressOptions.starKey]) { _, _ in post(AddressOptions.changed) },
         Effect(keys: [EmptyPageOptions.searchKey]) { _, _ in post(EmptyPageOptions.changed) },
@@ -1437,13 +1438,16 @@ extension AppSyncHost {
     /// One already as it is here changes nothing and does nothing.
     static func writePreferences(_ changes: [String: SettingValue?]) {
         let defaults = UserDefaults.standard
-        var before: [String: SettingValue?] = [:]
+        var before: [String: SettingValue?] = [:], after: [String: SettingValue?] = [:]
         for (key, value) in changes where SyncPreferences.owner(key).carried {
             let current = defaults.object(forKey: key).flatMap(SettingValue.init)
-            if current != value { before[key] = .some(current) }
+            let value = key == "SiteIcons" ? SyncPreferences.keepingImages(value, of: current) : value
+            guard current != value else { continue }
+            before[key] = .some(current)
+            after[key] = .some(value)
         }
         guard !before.isEmpty else { return }
-        SyncPreferences.write(changes.filter { before[$0.key] != nil }, to: defaults)
+        SyncPreferences.write(after, to: defaults)
         SyncedPreferenceEffects.apply(changed: Set(before.keys), before: before)
     }
 }

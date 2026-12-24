@@ -89,6 +89,69 @@ struct LinkListTests {
         }
     }
 
+    /// The tabs ⌘Z closes are closed tabs like any other: ⇧⌘T brings each back in its place, at the page it had got to.
+    @Test func theTabsUndoClosesReopen() throws {
+        try inWindow { controller, manager in
+            let here = try #require(manager.selectedTab)
+            controller.openLinks(try #require(LinkList.links(in: Self.list(3))))
+            let opened = manager.currentTabs.filter { $0 !== here }
+            let far = URL(string: "http://127.0.0.1:9/list/far")!
+            opened[2].moveUnloaded(to: far, title: "Far")
+            let pages = manager.currentTabs.map(\.url)
+            controller.sidebarUndo.undo()
+            #expect(manager.currentTabs.map(\.id) == [here.id] && opened.allSatisfy(\.isClosed))
+            #expect(manager.selectedTab === here)
+            #expect(manager.reopenClosedTab()?.url == far)
+            for _ in 0..<2 { manager.reopenClosedTab() }
+            #expect(manager.currentTabs.map(\.url) == pages)
+        }
+    }
+
+    /// ⌘Z, then ⇧⌘Z: the tabs are open again, so ⇧⌘T brings back the tab you closed yourself, not one more of them.
+    @Test func redoTakesTheTabsUndoClosedOffTheClosedOnes() throws {
+        try inWindow { controller, manager in
+            let undo = controller.sidebarUndo
+            undo.groupsByEvent = false
+            func step(_ body: () -> Void) { undo.beginUndoGrouping(); body(); undo.endUndoGrouping() }
+            let mine = URL(string: "http://127.0.0.1:9/list/mine")!
+            manager.close(manager.newTab(url: mine, select: false))
+            let closed = manager.closedTabCount
+            let links = try #require(LinkList.links(in: Self.list(3)))
+            step { controller.openLinks(links) }
+            let opened = manager.currentTabs.map(\.url)
+            undo.undo()
+            #expect(manager.closedTabCount == closed + 3)
+            undo.redo()
+            #expect(manager.currentTabs.map(\.url) == opened && manager.closedTabCount == closed)
+            #expect(manager.reopenClosedTab()?.url == mine)
+        }
+    }
+
+    /// One of them closed and brought back before ⌘Z closes them all: ⇧⌘Z brings them back as they were, then closes
+    /// that one again.
+    @Test func redoAfterOneCameBackPutsThemAllBack() throws {
+        try inWindow { controller, manager in
+            let undo = controller.sidebarUndo
+            undo.groupsByEvent = false
+            func step(_ body: () -> Void) { undo.beginUndoGrouping(); body(); undo.endUndoGrouping() }
+            let before = manager.currentTabs.map(\.url)
+            let links = try #require(LinkList.links(in: Self.list(3)))
+            step { controller.openLinks(links) }
+            let opened = manager.currentTabs.map(\.url)
+            let one = try #require(manager.currentTabs.first { $0.url == links[1].url })
+            step { controller.closeWithUndo(one) }
+            let closed = manager.currentTabs.map(\.url)
+            undo.undo()
+            #expect(manager.currentTabs.map(\.url) == opened)
+            undo.undo()
+            #expect(manager.currentTabs.map(\.url) == before)
+            undo.redo()
+            #expect(manager.currentTabs.map(\.url) == opened)
+            undo.redo()
+            #expect(manager.currentTabs.map(\.url) == closed)
+        }
+    }
+
     @Test func plainTitledAndMarkdownLines() throws {
         let text = """
         https://example.com/a

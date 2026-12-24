@@ -519,15 +519,15 @@ final class ImportView: NSView {
                 let took = Words.list(report.takenBack)
                 let left = report.stayed.reduce("") { Words.sentences($0, $1) }
                 subtitle.stringValue = Words.sentences(
-                    String(localized: "Took back \(took).", comment: "Import window after Undo It on a stopped import: what was taken back, like “Took back 214 passwords and 86 bookmarks.”"),
+                    String(localized: "Removed what came over: \(took).", comment: "Import window after Undo It on a stopped import: what was removed, like “Removed what came over: 214 passwords and 86 bookmarks.”"),
                     left.isEmpty ? String(localized: "Nothing from this import is left.", comment: "Import window after Undo It on a stopped import: everything it brought was taken back.")
                                  : left)
             } else {
                 let left = report.stayed.reduce("") { Words.sentences($0, $1) }
                 subtitle.stringValue = left.isEmpty
-                    ? String(localized: "Nothing had come over, so there was nothing to take back.",
+                    ? String(localized: "Nothing had come over, so there was nothing to remove.",
                              comment: "Import window after Undo It on a stopped import, before anything came over.")
-                    : Words.sentences(String(localized: "Nothing could be taken back.", comment: "Import window after Undo It on a stopped import, when nothing it brought could be taken back."), left)
+                    : Words.sentences(String(localized: "Nothing could be removed.", comment: "Import window after Undo It on a stopped import, when nothing it brought could be removed."), left)
             }
             for row in rows { row.state = .idle; row.isHidden = true }
             extensionsRow.isHidden = true
@@ -537,7 +537,7 @@ final class ImportView: NSView {
             subtitle.stringValue = came.isEmpty
                 ? String(localized: "Nothing came over before you stopped. You can bring it over anytime from Settings.",
                          comment: "Import window when an import was stopped before anything came over.")
-                : Words.sentences(came, String(localized: "What came over before you stopped is in your sidebar. You can bring the rest over anytime from Settings.",
+                : Words.sentences(came, String(localized: "You can bring the rest over anytime from Settings.",
                                                 comment: "Import window when an import was stopped after some things came over."))
             // A browser still waiting or working never finished; its row would say "Waiting…" on a screen that is over.
             for row in rows {
@@ -601,13 +601,12 @@ final class ImportView: NSView {
             : passwords > 0
             ? String(localized: "Your passwords are saved in Zigzag, in your Mac’s Keychain, and sync with iCloud Keychain. Find them in Zigzag › Passwords.",
                      comment: "Import window when the import is done. Zigzag › Passwords is the menu item's path; Keychain and iCloud Keychain are Apple's names.")
-            : signedIn > 0 ? String(localized: "You’re signed in to your sites here too, and everything else is in your sidebar. You can bring more over anytime from Settings.",
+            : signedIn > 0 ? String(localized: "You’re signed in to your sites here too. You can bring more over anytime from Settings.",
                                     comment: "Import window when the import is done and sign-ins came over.")
-            // Extensions are by the address, not in the sidebar.
             : summaries.allSatisfy({ $0.bookmarks + $0.history + $0.spaces == 0 }) && summaries.contains(where: { $0.extensions > 0 })
             ? String(localized: "Find your extensions in Site Controls, by the address. You can bring more over anytime from Settings.",
                      comment: "Import window when the import is done and only extensions came over. Site controls is the panel by the address.")
-            : String(localized: "Everything that came over is in your sidebar. You can bring more over anytime from Settings.", comment: "Import window when the import is done.")
+            : String(localized: "You can bring more over anytime from Settings.", comment: "Import window when the import is done.")
         // Rows that hit a problem stay, with their fix; the ones that went fine give way to the summary.
         if presentation == .welcome {
             for row in rows {
@@ -890,8 +889,10 @@ final class ImportView: NSView {
             // Hide unplaced views so they don't draw at stale positions.
             title.isHidden = title.stringValue.isEmpty
             subtitle.isHidden = subtitle.stringValue.isEmpty
-            if !title.isHidden { place(title, height: titleHeight, gap: Tokens.Space.x2) }
-            if !subtitle.isHidden { place(subtitle, height: subtitleHeight, gap: Tokens.Space.x6) }
+            // A stopped import can leave only the words; the buttons then sit as close as they do under the list.
+            let textGap = visibleRows.isEmpty && stage != .choose ? Tokens.Space.x2 : Tokens.Space.x6
+            if !title.isHidden { place(title, height: titleHeight, gap: subtitle.isHidden ? textGap : Tokens.Space.x2) }
+            if !subtitle.isHidden { place(subtitle, height: subtitleHeight, gap: textGap) }
             emptyState.isHidden = emptyHeight == 0
             if emptyHeight > 0 { place(emptyState, height: emptyHeight - Tokens.Space.x4, gap: Tokens.Space.x4) }
             rowScroll.isHidden = visibleRows.isEmpty
@@ -974,7 +975,7 @@ final class ImportView: NSView {
             showPasswords.frame = NSRect(x: primary.frame.minX - Tokens.Space.x2 - w, y: by, width: w, height: buttonHeight)
         }
         if !chooseFile.isHidden {
-            chooseFile.frame = NSRect(x: x - chooseFile.textInset, y: by, width: chooseFile.fittingWidth, height: buttonHeight)
+            chooseFile.frame = NSRect(x: x + Label.inset - chooseFile.textInset, y: by, width: chooseFile.fittingWidth, height: buttonHeight)
         }
     }
 
@@ -1094,9 +1095,9 @@ private final class SourceRow: InteractiveView, ImportListItem {
         switch state {
         case .idle:
             detail.stringValue = preview
-            check.isHidden = !isChosen
-            check.image = Tokens.Symbol.image("checkmark.circle.fill", size: Tokens.TypeSize.title)
-            check.contentTintColor = Brand.Theme.brand.accent
+            check.isHidden = false
+            check.image = Tokens.Symbol.image(isChosen ? "checkmark.circle.fill" : "circle", size: Tokens.TypeSize.title)
+            check.contentTintColor = isChosen ? Brand.Theme.brand.accent : Tokens.Color.textTertiary
         case .waiting:
             detail.stringValue = String(localized: "Waiting…", comment: "Under a browser's name in the Import window, while another browser is imported first.")
         case .working:
@@ -1431,9 +1432,12 @@ private final class ImportHero: NSView {
 /// No other browser on this Mac: said plainly, on a faint panel where the browsers would be, with what can still
 /// come over from a file.
 final class ImportEmptyState: NSView {
-    private let heading = NSTextField(wrappingLabelWithString: String(localized: "No other browsers found on this Mac", comment: "Import window, when no other browser was found."))
-    private let note = NSTextField(wrappingLabelWithString: String(localized: "You can still bring passwords from an exported .csv file, bookmarks from an exported .html file, or bookmarks and history from Safari’s export (a .zip file).",
-                                                                   comment: "Import window, under “No other browsers found on this Mac”: what can still come over from a file."))
+    /// Said here and on the welcome's import step.
+    static let headingText = String(localized: "No other browsers found on this Mac", comment: "Import window, when no other browser was found.")
+    static let noteText = String(localized: "You can still bring passwords from an exported .csv file, bookmarks from an exported .html file, or bookmarks and history from Safari’s export (a .zip file).",
+                                 comment: "Import window, under “No other browsers found on this Mac”: what can still come over from a file.")
+    private let heading = NSTextField(wrappingLabelWithString: ImportEmptyState.headingText)
+    private let note = NSTextField(wrappingLabelWithString: ImportEmptyState.noteText)
 
     override init(frame: NSRect) {
         super.init(frame: frame)

@@ -200,27 +200,68 @@ struct SiteRoutesTests {
         let sheet = SiteRouteSheet.edit(original, in: host, isNew: true)
         let field = try #require(sheet.selfAndDescendants(of: FilledField.self).first)
         let toggle = try #require(sheet.selfAndDescendants(of: Toggle.self).first)
-        let saveTitle = String(localized: "Save", comment: "Save a space rule.")
-        let save = try #require(sheet.selfAndDescendants(of: PillButton.self).first { $0.title == saveTitle })
+        let addTitle = String(localized: "Add", comment: "Button that adds the rule, in the sheet that creates a space rule.")
+        let add = try #require(sheet.selfAndDescendants(of: PillButton.self).first { $0.title == addTitle })
         field.stringValue = "example.test/org1"
         sheet.revalidate()
         #expect(field.isInvalid)
-        #expect(!save.isEnabled)
+        #expect(!add.isEnabled)
         field.stringValue = "www.example.test"
         toggle.isOn = false
         sheet.revalidate()
-        #expect(save.isEnabled)
+        #expect(add.isEnabled)
         #expect(!library.siteRoutes.contains { $0.id == original.id })
-        #expect(save.accessibilityPerformPress())
+        #expect(add.accessibilityPerformPress())
         let saved = try #require(library.siteRoutes.first { $0.id == original.id })
         #expect(saved.match == .domain && saved.site == "example.test" && !saved.isEnabled)
         let editing = SiteRouteSheet.edit(saved, in: host)
+        let saveTitle = String(localized: "Save", comment: "Save a space rule.")
+        #expect(editing.selfAndDescendants(of: PillButton.self).contains { $0.title == saveTitle })
         let editField = try #require(editing.selfAndDescendants(of: FilledField.self).first)
         editField.stringValue = "other.test"
         let cancelTitle = String(localized: "Cancel", comment: "Button in a sheet that asks before doing something.")
         let cancel = try #require(editing.selfAndDescendants(of: PillButton.self).first { $0.title == cancelTitle })
         #expect(cancel.accessibilityPerformPress())
         #expect(library.siteRoutes.first { $0.id == saved.id } == saved)
+    }
+
+    /// The sheet's menus start and end where its address field does, Match with its help after it.
+    @Test func theSheetsMenusEndWhereItsAddressDoes() throws {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 700), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let host = try #require(window.contentView)
+        let route = SiteRoutes.Route(site: "example.test", spaceID: try #require(Library.shared.spaces.first?.id))
+        let sheet = SiteRouteSheet.edit(route, in: host, isNew: true)
+        defer { sheet.close() }
+        sheet.layoutSubtreeIfNeeded()
+        let place = { (view: NSView) in view.convert(view.bounds, to: sheet) }
+        let address = place(try #require(sheet.selfAndDescendants(of: FilledField.self).first))
+        let menus = sheet.selfAndDescendants(of: DropdownButton.self)
+        let match = try #require(menus.first), destination = try #require(menus.last)
+        let help = try #require(match.superview?.subviews.compactMap { $0 as? IconButton }.first)
+        #expect(menus.count == 2)
+        #expect(menus.allSatisfy { abs(place($0).minX - address.minX) < 0.5 })
+        #expect(abs(place(destination).maxX - address.maxX) < 0.5)
+        #expect(abs(place(help).maxX - address.maxX) < 0.5)
+        #expect(abs(place(help).minX - place(match).maxX - Tokens.Space.x2) < 0.5)
+    }
+
+    /// What the address and Match cover is said right under them, over the space it opens in and the switch.
+    @Test func theSheetSaysWhatARuleCoversUnderItsMatch() throws {
+        let route = SiteRoutes.Route(site: "example.test", spaceID: try #require(Library.shared.spaces.first?.id))
+        let host = NSView(frame: NSRect(x: 0, y: 0, width: 800, height: 700))
+        let sheet = SiteRouteSheet.edit(route, in: host, isNew: true)
+        defer { sheet.close() }
+        sheet.layoutSubtreeIfNeeded()
+        func frame(_ view: NSView) -> NSRect { view.convert(view.bounds, to: sheet) }
+        let words = try #require(sheet.selfAndDescendants(of: NSTextField.self).first { $0.stringValue.hasPrefix(route.scopeDescription) })
+        let menus = sheet.selfAndDescendants(of: DropdownButton.self)
+        try #require(menus.count == 2)
+        let enabled = try #require(sheet.selfAndDescendants(of: Toggle.self).first)
+        #expect(frame(menus[0]).maxY <= frame(words).minY)
+        #expect(frame(words).maxY <= frame(menus[1]).minY)
+        #expect(frame(menus[1]).maxY <= frame(enabled).minY)
     }
 
     @Test func recognizedRulesAndFuturePayloadsSurviveEditingAndRelaunch() throws {

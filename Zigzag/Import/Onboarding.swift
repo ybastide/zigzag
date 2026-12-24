@@ -56,6 +56,8 @@ final class OnboardingView: NSView {
     /// For the debug bridge: Continue (or Import) on the current step, and the import step's choices.
     func debugNext() { _ = shell?.pressNext() }
     func debugChoose(_ name: String, on: Bool) { (shell?.debugContent as? BringPicker)?.debugChoose(name, on: on) }
+    /// For tests: a chosen file coming over, or done with `summary`, without reading it.
+    func debugBring(_ file: URL, summary: ImportCoordinator.Summary? = nil) { (shell?.debugContent as? BringPicker)?.debugBring(file, summary: summary) }
     #endif
 
     private func handleKey(_ event: NSEvent) -> Bool {
@@ -94,7 +96,7 @@ final class OnboardingView: NSView {
             body = String(localized: "Passwords, bookmarks and history. Your old browser stays as it is.", comment: "Line under the title of the welcome window’s import step.")
         case .sites:
             content = SitesPicker()
-            title = String(localized: "Pin the sites you use", comment: "Title of the welcome window’s step that picks favorite sites.")
+            title = String(localized: "Choose your favorite sites", comment: "Title of the welcome window’s step that picks favorite sites.")
             body = String(localized: "Each one stays at the top of your sidebar.", comment: "Line under the title of the welcome window’s step that picks favorite sites.")
         case .ads:
             content = AdsPicker()
@@ -728,7 +730,9 @@ private final class BrowserRow: InteractiveView {
     private let tick = NSImageView()
     private let icon = NSImageView()
     private let name: Label
-    private let detail = Label("", font: Tokens.Font.small(), color: Onboard.dim(0.62))
+    private let detail = Label(String(localized: "Looking…", comment: "Under a browser's name in the Import window while counting what it holds."), font: Tokens.Font.small(), color: Onboard.dim(0.62))
+    /// Whether the line under the name says what it holds or brought; until then it says what's happening.
+    private var isCounted = false
     private let status = Label("", font: Tokens.Font.small(.medium), color: Onboard.ink)
     private let doneMark = NSImageView(image: Tokens.Symbol.image("checkmark.circle.fill", size: 18))
     private let spinner = RibbonView()
@@ -774,8 +778,15 @@ private final class BrowserRow: InteractiveView {
         setAccessibilityLabel(source.name)
         Task { @MainActor [weak self] in
             let text = await ImportCoordinator.preview(source)
-            guard let self, case .idle = self.state else { return }
-            if ImportCoordinator.asksPermission(text) {
+            guard let self else { return }
+            let isPrivate = ImportCoordinator.asksPermission(text)
+            switch self.state {
+            case .idle: break
+            case .waiting where !isPrivate: break
+            default: return
+            }
+            self.isCounted = true
+            if isPrivate {
                 // Found before starting, so it's fixed first instead of failing midway. A browser you use stays
                 // checked: Import asks for the OK, then carries on, rather than quietly leaving it behind.
                 self.needsAccess = true
@@ -845,6 +856,7 @@ private final class BrowserRow: InteractiveView {
                 onGranted?()
                 problem.stringValue = ""
                 detail.stringValue = text
+                isCounted = true
                 isChosen = true
                 onChange?()
             }
@@ -862,7 +874,7 @@ private final class BrowserRow: InteractiveView {
     }
 
     private static let rowHeight: CGFloat = 50
-    private static let pad = Tokens.Space.x4
+    static let pad = Tokens.Space.x4
     /// Text start in a row: past the checkbox and icon (labels keep their own inset).
     static let textInset: CGFloat = pad + 18 + Tokens.Space.x3 + 30 + Tokens.Space.x3 + Label.inset
 
@@ -893,8 +905,10 @@ private final class BrowserRow: InteractiveView {
         case .working:
             spinner.isHidden = false
             spinner.startLooping()
+            if !isCounted { detail.stringValue = String(localized: "Bringing it over…", comment: "Under a browser's name in the Import window while importing from it.") }
         case .done(let summary):
             if let first = summary.problems.first {
+                if !isCounted { detail.stringValue = summary.sentence }
                 problem.stringValue = Self.sentences(summary.problems.map(\.message) + summary.notes)
                 problem.textColor = Tokens.Color.caution
                 fixKind = first.fix
@@ -1013,7 +1027,10 @@ private final class BringPicker: StepContent {
     private let list = ColorView(color: .clear)
     private var rows: [BrowserRow] = []
     private var separators: [ColorView] = []
-    private let empty = Onboard.line(String(localized: "No other browsers with something to bring were found on this Mac.", comment: "Welcome window’s import step, when no other browser was found."))
+    /// With no browser to bring from: what can still come over, and the button for it, in the list's place.
+    private let emptyHeading = Label(ImportEmptyState.headingText, font: Tokens.Font.body(.medium), color: Onboard.ink)
+    private let emptyNote = Onboard.line(ImportEmptyState.noteText)
+    private let chooseFile = PillButton(title: String(localized: "Choose File…", comment: "Button in the Import window: choose a passwords export or Safari export file."), style: .plain)
     private let hint = Label("", font: Tokens.Font.small(), color: Onboard.dim(0.7))
     private let bringLabel = Label(String(localized: "Bring", comment: "Label in the Import window, before the choices of what to bring over: Passwords, Bookmarks…"), font: Tokens.Font.small(.medium), color: Onboard.dim(0.6))
     private var pills: [(ImportCoordinator.Choice, DataToggle)] = []
@@ -1049,7 +1066,7 @@ private final class BringPicker: StepContent {
         for source in sources.filter({ suggested.contains($0.id) }) + sources.filter({ !suggested.contains($0.id) }) {
             add(source, chosen: suggested.contains(source.id))
         }
-        if rows.isEmpty { addSubview(empty) }
+        if rows.isEmpty { [emptyHeading, emptyNote, chooseFile].forEach { addSubview($0) } }
         for (choice, name) in [(ImportCoordinator.Choice.passwords, String(localized: "Passwords", comment: "Choice in the Import window: bring passwords over.")),
                                (.bookmarks, String(localized: "Bookmarks", comment: "Choice in the Import window: bring bookmarks over.")),
                                (.history, String(localized: "History", comment: "Choice in the Import window: bring browsing history over.")),
@@ -1060,13 +1077,12 @@ private final class BringPicker: StepContent {
             addSubview(pill)
             pills.append((choice, pill))
         }
-        fileLink.onClick = { [weak self] _ in self?.pickFile() }
+        [fileLink, chooseFile].forEach { $0.onClick = { [weak self] _ in self?.pickFile() } }
         // Everything comes over; choosing what lives in the Import window in Settings. The file link shows once
         // Safari's passwords are the only thing left, which only come over as a file.
         pills.forEach { $0.1.isHidden = true }
-        // With no browser to bring from, an exported file is the only way in.
-        fileLink.isHidden = !rows.isEmpty
-        if rows.isEmpty { fileLink.title = String(localized: "Choose File…", comment: "Button in the Import window: choose a passwords export or Safari export file.") }
+        fileLink.isHidden = true
+        if rows.isEmpty { fileLink.title = chooseFile.title }
         bringLabel.isHidden = true
         refresh()
     }
@@ -1172,6 +1188,13 @@ private final class BringPicker: StepContent {
         rows.first { $0.source.name == name }?.isChosen = on
         refresh()
     }
+
+    func debugBring(_ file: URL, summary: ImportCoordinator.Summary?) {
+        let row = rows.first { $0.source.name == file.lastPathComponent } ?? addFile(file)
+        isImporting = summary == nil
+        row.state = summary.map { BrowserRow.State.done($0) } ?? .working
+        refresh()
+    }
     #endif
 
     private func refresh() {
@@ -1181,6 +1204,7 @@ private final class BringPicker: StepContent {
         let problems = rows.contains { if case .done(let s) = $0.state { !s.problems.isEmpty } else { false } }
         let broughtAny = rows.contains { if case .done(let s) = $0.state { s.broughtAny } else { false } }
         signIns.isHidden = !offersSignIns
+        [emptyHeading, emptyNote, chooseFile].forEach { $0.isHidden = !rows.isEmpty }
         // One line: with sign-ins too, it says the one prompt covers both rather than listing them.
         hint.stringValue = isImporting
             ? (choice.contains(.signIns) ? String(localized: "macOS will ask for your Mac’s password once. Type it, then click Allow.",
@@ -1316,31 +1340,35 @@ private final class BringPicker: StepContent {
         panel.prompt = String(localized: "Import", comment: "Main button in the Import window.")
         panel.beginSheetModal(for: window) { [weak self] response in
             guard response == .OK, let url = panel.url, let self else { return }
-            let row = self.add(ImportCoordinator.fileSource(url), chosen: true)
-            self.run([row])
+            self.run([self.addFile(url)])
         }
     }
 
+    /// The chosen file's row. The first takes the empty note's place, with a link under it to choose another.
+    private func addFile(_ url: URL) -> BrowserRow {
+        if rows.isEmpty { fileLink.isHidden = false }
+        return add(ImportCoordinator.fileSource(url), chosen: true)
+    }
+
     override func preferredHeight(for width: CGFloat) -> CGFloat {
-        let list = rows.isEmpty ? emptyHeight(for: width) : rows.map { $0.height(for: width) }.reduce(0, +)
+        let list = rows.isEmpty ? emptyFrames(for: width).button.maxY : rows.map { $0.height(for: width) }.reduce(0, +)
         return list + linkHeight + (hint.stringValue.isEmpty ? 0 : hint.lineHeight + Tokens.Space.x3)
     }
 
-    /// The empty note's height, so the card keeps equal padding.
-    private func emptyHeight(for width: CGFloat) -> CGFloat {
-        ceil(empty.sizeThatFits(NSSize(width: width, height: .greatestFiniteMagnitude)).height)
+    /// The empty note's places. The heading's capitals sit on the card's padding as the button's foot does, and the
+    /// button's edge on the words' edge.
+    private func emptyFrames(for width: CGFloat) -> (heading: NSRect, note: NSRect, button: NSRect) {
+        let scale = window?.backingScaleFactor ?? 2
+        let capsTop = (emptyHeading.capsSpan.top * scale).rounded() / scale
+        let heading = NSRect(x: 0, y: -capsTop, width: width, height: emptyHeading.lineHeight)
+        let noteHeight = ceil(emptyNote.sizeThatFits(NSSize(width: width, height: .greatestFiniteMagnitude)).height)
+        let note = NSRect(x: 0, y: heading.maxY + Tokens.Space.x1, width: width, height: noteHeight)
+        let button = NSRect(x: Label.inset, y: note.maxY + Tokens.Space.x4, width: chooseFile.fittingWidth, height: Tokens.Space.x8)
+        return (heading, note, button)
     }
 
     /// Room for the file link under the list, while it shows.
-    private var linkHeight: CGFloat { (fileLink.isHidden ? 0 : Tokens.Space.x3 + Tokens.Space.x8 - emptyLinkTrim) + signInsHeight }
-
-    /// Under the empty line, the link's room under its words sits in the card's padding, so the words have equal
-    /// room above and below.
-    private var emptyLinkTrim: CGFloat {
-        guard rows.isEmpty else { return 0 }
-        let font = Tokens.Font.body()
-        return floor((Tokens.Space.x8 - ceil(font.ascender - font.descender + font.leading)) / 2)
-    }
+    private var linkHeight: CGFloat { (fileLink.isHidden ? 0 : Tokens.Space.x3 + Tokens.Space.x8) + signInsHeight }
 
     /// Room for the sign-ins choice and its line under the list, while they show.
     private var signInsHeight: CGFloat { signIns.isHidden ? 0 : Tokens.Space.x3 + OptionRow.height }
@@ -1354,30 +1382,26 @@ private final class BringPicker: StepContent {
             let h = row.height(for: width)
             row.frame = NSRect(x: 0, y: ry, width: width, height: h)
             ry += h
-            // Separators start at the rows' text.
-            if i < separators.count { separators[i].frame = NSRect(x: BrowserRow.textInset, y: ry, width: width - BrowserRow.textInset, height: Tokens.Metric.hairline) }
+            // Separators run from the rows' text to where their marks and buttons end.
+            if i < separators.count { separators[i].frame = NSRect(x: BrowserRow.textInset, y: ry, width: width - BrowserRow.textInset - BrowserRow.pad, height: Tokens.Metric.hairline) }
         }
         scroll.isHidden = rows.isEmpty
         let room = bounds.height - linkHeight - (hint.stringValue.isEmpty ? 0 : hint.lineHeight + Tokens.Space.x3)
         scroll.frame = NSRect(x: pad, y: 0, width: width, height: min(ry, max(room, 0)))
         list.frame = NSRect(x: 0, y: 0, width: width, height: ry)
         if rows.isEmpty {
-            // Center the caps in the card's padding, not the line box.
-            let height = emptyHeight(for: width), font = empty.font ?? Tokens.Font.body()
-            let line = ceil(font.ascender - font.descender + font.leading)
-            let scale = window?.backingScaleFactor ?? 2
-            let up = (Label.capsBelowMiddle(of: font, lineHeight: line) * scale).rounded() / scale
-            empty.frame = NSRect(x: pad, y: -up, width: width, height: height)
+            let empty = emptyFrames(for: width)
+            emptyHeading.frame = empty.heading
+            emptyNote.frame = empty.note
+            chooseFile.frame = empty.button
         }
         // Right under the list, lined up with its text.
-        let below = rows.isEmpty ? emptyHeight(for: width) : scroll.frame.maxY
+        let below = scroll.frame.maxY
         if !signIns.isHidden {
             // Its own strip a little below the list: about the import, not one more browser in it.
             signIns.frame = NSRect(x: pad, y: below + Tokens.Space.x3, width: width, height: OptionRow.height)
         }
-        // Its words start where the list's text or the empty line's do.
-        let linkX = rows.isEmpty ? Label.inset - fileLink.textInset : pad - Tokens.Space.x2
-        fileLink.frame = NSRect(x: linkX, y: below + signInsHeight + Tokens.Space.x3, width: fileLink.fittingWidth, height: Tokens.Space.x8)
+        fileLink.frame = NSRect(x: pad - Tokens.Space.x2, y: below + signInsHeight + Tokens.Space.x3, width: fileLink.fittingWidth, height: Tokens.Space.x8)
         hint.alignment = .left
         hint.frame = NSRect(x: 0, y: bounds.height - hint.lineHeight, width: width, height: hint.lineHeight)
     }

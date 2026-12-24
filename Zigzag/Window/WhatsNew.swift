@@ -214,15 +214,28 @@ enum WhatsNew {
     /// Where a link in the notes may go: the web, nothing else.
     static func isWebLink(_ url: URL) -> Bool { ["http", "https"].contains(url.scheme?.lowercased() ?? "") }
 
-    /// A point as it reads on the sheet: its Markdown drawn (bold, italics, code, links in the accent), then its
-    /// issues as small quiet links. Text that isn't valid Markdown reads as it's written.
+    /// The notes' straight single quotes and apostrophes as the app sets its own, curly. `before` is the character
+    /// ahead of `words`: a link or bold ends right before its 's.
+    static func curled(_ words: String, after before: Character?) -> String {
+        var previous = before
+        return String(words.map { character -> Character in
+            defer { previous = character }
+            guard character == "'" else { return character }
+            let opens = previous.map { $0.isWhitespace || "([{“‘«·".contains($0) } ?? true
+            return opens ? "‘" : "’"
+        })
+    }
+
+    /// A point as it reads on the sheet: its Markdown drawn (bold, italics, code, links in the accent), its quotes
+    /// curled outside code, then its issues as small quiet links. Text that isn't valid Markdown reads as it's written.
     static func attributed(_ item: Item, accent: NSColor) -> NSAttributedString {
         let body = Tokens.Font.body()
         let out = NSMutableAttributedString()
         let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace, failurePolicy: .returnPartiallyParsedIfPossible)
         if let parsed = try? AttributedString(markdown: item.text, options: options) {
             for run in parsed.runs {
-                let words = String(parsed[run.range].characters)
+                var words = String(parsed[run.range].characters)
+                if run.inlinePresentationIntent?.contains(.code) != true { words = curled(words, after: out.string.last) }
                 var font = body
                 var color = Tokens.Color.textSecondary
                 var attributes: [NSAttributedString.Key: Any] = [:]
@@ -557,10 +570,10 @@ final class WhatsNewSheet: NSView, NSTextViewDelegate {
     /// As a confirmation does (`ConfirmSheet`), no key gets past it to the window behind: Return, Esc and ⌘W close it,
     /// the arrows and the page keys scroll the notes, Space scrolls them and closes them at their end, ⌘C copies
     /// what's selected in them, and ⌘Q still quits.
-    private func handle(_ event: NSEvent) -> NSEvent? {
+    func handle(_ event: NSEvent) -> NSEvent? {
         let mods = event.modifierFlags.intersection([.command, .option, .control])
-        let key = event.charactersIgnoringModifiers?.lowercased()
-        if mods == .command, key == "q" { return event }
+        let key = Shortcuts.latinKey(of: event)
+        if mods == .command && key == "q" || AppDelegate.isQuitKey(event) { return event }
         if mods == .command, key == "c", window?.firstResponder is NSTextView { return event }
         if mods.isEmpty && [36, 76, 53].contains(event.keyCode) || mods == .command && key == "w" { close(); return nil }
         guard mods.isEmpty || mods == .command else { return nil }
@@ -650,7 +663,9 @@ final class WhatsNewSheet: NSView, NSTextViewDelegate {
     }
 
     private let iconSize: CGFloat = 52
-    private var headerHeight: CGFloat { pad + iconSize + Tokens.Space.x5 }
+    /// The icon's art fills 824 of its 1024 points; the rest is a clear margin around it.
+    private var iconMargin: CGFloat { round(iconSize * 100 / 1024) }
+    private var headerHeight: CGFloat { pad - iconMargin + iconSize + Tokens.Space.x5 }
     private var footerHeight: CGFloat { Tokens.Dialog.gap + buttons.height(for: width - pad * 2) + pad }
 
     /// Lays the notes out in their scrolling column; returns how tall they are.
@@ -702,12 +717,11 @@ final class WhatsNewSheet: NSView, NSTextViewDelegate {
 
     private func layoutPanel() {
         let inner = width - pad * 2
-        // The icon's art fills 824 of its 1024 points: set out by that margin, its edge meets the headings' and bullets'.
-        let margin = round(iconSize * 100 / 1024)
-        icon.frame = NSRect(x: pad - margin, y: pad, width: iconSize, height: iconSize)
-        let textX = icon.frame.maxX - margin + Tokens.Space.x3
+        // Set out by its clear margin: the art's edge meets the headings' and bullets', as far down as it is in.
+        icon.frame = NSRect(x: pad - iconMargin, y: pad - iconMargin, width: iconSize, height: iconSize)
+        let textX = icon.frame.maxX - iconMargin + Tokens.Space.x3
         let block = titleLabel.lineHeight + Tokens.Space.x1 + versionLabel.lineHeight
-        titleLabel.frame = NSRect(x: textX, y: pad + (iconSize - block) / 2, width: inner - iconSize - Tokens.Space.x3, height: titleLabel.lineHeight)
+        titleLabel.frame = NSRect(x: textX, y: icon.frame.minY + (iconSize - block) / 2, width: inner - iconSize - Tokens.Space.x3, height: titleLabel.lineHeight)
         versionLabel.frame = NSRect(x: textX, y: titleLabel.frame.maxY + Tokens.Space.x1, width: titleLabel.frame.width, height: versionLabel.lineHeight)
         let contentHeight = notesHeight(layingOut: true)
         let scrollHeight = panel.bounds.height - headerHeight - footerHeight
@@ -751,7 +765,7 @@ final class WhatsNewOffer: FloatingPanelView {
         self.controller = controller
         super.init(frame: NSRect(x: 0, y: 0, width: Tokens.Dialog.width, height: 0))
         radius = Tokens.Radius.panel
-        header.setImage(NSApp.applicationIconImage)
+        header.setAppIcon(NSApp.applicationIconImage)
         header.subtitle.lineBreakMode = .byTruncatingTail
         open.tint = controller.promptAccent
         [header, buttons].forEach { addSubview($0) }

@@ -166,7 +166,7 @@ final class ExtensionSheet: FloatingPanelView {
         sheet.frame.size = NSSize(width: sheet.width, height: sheet.layoutContent(dryRun: true))
         sheet.onConfirm = onConfirm
         sheet.onCancel = onCancel
-        let top = host.isFlipped ? card.minY + Tokens.Space.x6 : card.maxY - Tokens.Space.x6 - sheet.frame.height
+        let top = host.isFlipped ? card.minY + Tokens.Space.x3 : card.maxY - Tokens.Space.x3 - sheet.frame.height
         sheet.frame.origin = NSPoint(x: round(card.midX - sheet.frame.width / 2), y: top)
         // Stays top-centered as the window resizes.
         if !host.isFlipped { sheet.autoresizingMask = [.minXMargin, .maxXMargin, .minYMargin] }
@@ -176,21 +176,26 @@ final class ExtensionSheet: FloatingPanelView {
         current = sheet
         sheet.monitor = EventMonitors.add(matching: .keyDown) { [weak sheet] event in
             guard let sheet, let window = sheet.window, event.window === window else { return event }
-            // Its menu of places, while open, has the keys.
-            if MenuPanel.current != nil { return event }
-            // Return goes to whatever you're typing in (a page's field, a word being composed), never to "Add".
-            var view = window.firstResponder as? NSView
-            while let current = view, !(current is WKWebView) { view = current.superview }
-            let typing = window.firstResponder is NSTextView || view != nil
-            switch event.keyCode {
-            case 36 where !typing, 76 where !typing:   // Return, Enter
-                guard sheet.returnConfirms else { return nil }
-                sheet.finish(confirmed: true); return nil
-            case 53: sheet.finish(confirmed: false); return nil      // Escape
-            default: return event
-            }
+            return sheet.handle(event, in: window)
         }
         return sheet
+    }
+
+    /// Return adds it, where it may, and Esc cancels.
+    func handle(_ event: NSEvent, in window: NSWindow) -> NSEvent? {
+        // A question over it, or its menu of places while open, has the keys.
+        if ConfirmSheet.isUp(over: self) || MenuPanel.current != nil { return event }
+        // Return goes to whatever you're typing in (a page's field, a word being composed), never to "Add".
+        var view = window.firstResponder as? NSView
+        while let current = view, !(current is WKWebView) { view = current.superview }
+        let typing = window.firstResponder is NSTextView || view != nil
+        switch event.keyCode {
+        case 36 where !typing, 76 where !typing:   // Return, Enter
+            guard returnConfirms else { return nil }
+            finish(confirmed: true); return nil
+        case 53: finish(confirmed: false); return nil      // Escape
+        default: return event
+        }
     }
 
     #if DEBUG

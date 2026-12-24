@@ -1914,3 +1914,294 @@ struct FirefoxBuildPageTests {
         #expect(title == #"["",""]"#)
     }
 }
+
+/// The window an extension's sign-in opens in (`identity.launchWebAuthFlow`), as any site's own sign-in pop-up.
+@MainActor
+@Suite(.serialized)
+struct ExtensionSignInTests {
+    private static let id = "abcdefghijklmnopabcdefghijklmnop"
+
+    private func until(_ seconds: Double = 10, _ met: () -> Bool) async -> Bool {
+        for _ in 0..<Int(seconds * 50) {
+            if met() { return true }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        return met()
+    }
+
+    /// A sign-in up in its own window, over a browser window `prepare` has set up.
+    private func signIn(over prepare: (NSWindow) -> Void = { _ in },
+                        _ body: (BridgeIdentity, NSWindow, WKWebView) async throws -> Void) async throws {
+        let server = try LocalPageServer { _, path in
+            .html("<!doctype html><title>\(path)</title>" + (path == "/unasked" ? "<script>document.title = 'opened ' + window.open('/google')</script>" : ""))
+        }
+        let site = try await server.start()
+        defer { server.stop() }
+        let before = Library.shared.snapshot
+        let profile = Profile(id: UUID())
+        let browser = WindowManager.shared.newWindow(spaceID: Library.shared.spaces[0].id, showCommandBar: false, placement: .behind)
+        WindowManager.shared.debugTarget = browser
+        defer {
+            WindowManager.shared.debugTarget = nil
+            browser.window?.close()
+            Library.shared.restore(before)
+            try? FileManager.default.removeItem(at: profile.folder)
+        }
+        while !profile.extensions.finishedLoading { await Task.yield() }
+        let parent = try #require(browser.window)
+        parent.setFrameOrigin(NSPoint(x: -6000, y: 200))
+        prepare(parent)
+        let identity = BridgeIdentity(host: profile.extensions)
+        defer { identity.shutDown() }
+        let address = site.appendingPathComponent("sign-in").absoluteString
+        let details: [String: Any] = ["url": address, "interactive": true]
+        Task { _ = try? await identity.call("launchWebAuthFlow", args: [details], extensionID: Self.id) }
+        func window() -> NSWindow? { NSApp.windows.first { $0.delegate === identity } }
+        #expect(await until { (window()?.contentView as? WKWebView)?.title == "/sign-in" })
+        let opened = try #require(window())
+        try await body(identity, opened, try #require(opened.contentView as? WKWebView))
+    }
+
+    /// A window over a full-screen app stands for one in full screen, which would switch the Space.
+    @Test func itOpensOverAFullScreenWindowInItsSpace() async throws {
+        try await signIn(over: { $0.collectionBehavior = [.fullScreenAuxiliary] }) { _, window, _ in
+            #expect(window.collectionBehavior.contains(.fullScreenAuxiliary))
+        }
+        try await signIn(over: { $0.collectionBehavior = [] }) { _, window, _ in
+            #expect(!window.collectionBehavior.contains(.fullScreenAuxiliary))
+        }
+    }
+
+    @Test func aQuestionComesUpInTheSitesNameAndIsAnswered() async throws {
+        try await signIn { _, _, page in
+            page.evaluateJavaScript("document.title = String(confirm('Use this account?'))", completionHandler: nil)
+            #expect(await until { PageDialogSheet.isUp(on: page) })
+            #expect(PageDialogSheet.debugState().first?["title"] as? String == "127.0.0.1 says")
+            PageDialogSheet.debugConfirm()
+            #expect(await until { page.title == "true" })
+        }
+    }
+
+    /// The pop-up the sign-in opens at a click: Zigzag's own scripts count as one to WebKit.
+    private func popUp(from page: WKWebView, in window: NSWindow) async throws -> PopupWindowController {
+        _ = try await page.evaluateJavaScript("window.open('/google', '', 'width=400,height=300'); 1")
+        func opened() -> PopupWindowController? { PopupWindowController.all.first { $0.parentWindow === window } }
+        #expect(await until { opened()?.webView.title == "/google" })
+        return try #require(opened())
+    }
+
+    @Test func aClickedPopUpOpensWithThePageAsItsOpener() async throws {
+        try await signIn { _, window, page in
+            let opened = try await popUp(from: page, in: window)
+            defer { opened.window?.close() }
+            #expect(try await opened.webView.evaluateJavaScript("window.opener !== null") as? Bool == true)
+        }
+    }
+
+    @Test func aPopUpWithoutAClickOpensNothing() async throws {
+        try await signIn { _, window, page in
+            page.load(URLRequest(url: try #require(URL(string: "/unasked", relativeTo: page.url)?.absoluteURL)))
+            #expect(await until { page.title == "opened null" })
+            #expect(!PopupWindowController.all.contains { $0.parentWindow === window })
+        }
+    }
+
+    /// Closing answers Cancel. With Zigzag's passkeys the page runs on a moment longer, and could ask again.
+    @Test func closedWhileItAsksThePageAsksNothingMore() async throws {
+        weak var gone: WKWebView?
+        try await signIn { _, window, page in
+            gone = page
+            page.evaluateJavaScript("if (!confirm('Use this account?')) alert('Are you sure?')", completionHandler: nil)
+            #expect(await until { PageDialogSheet.isUp(on: page) })
+            window.close()
+            #expect(page.uiDelegate == nil && !PageDialogSheet.isUp(on: page))
+        }
+        #expect(await until { gone == nil }, "the sign-in's page is still held")
+    }
+
+    /// Whether Zigzag's message handlers, which hold `scripts` in memory, are still there: WebKit refuses a second one
+    /// of the same name.
+    private func hasHandlers(_ scripts: WKUserContentController) -> Bool {
+        catchingException { scripts.add(PageMessages.shared, contentWorld: .defaultClient, name: "zigzagHover") } != nil
+    }
+
+    @Test func aFinishedSignInLetsGoOfItsScripts() async throws {
+        try await signIn { identity, _, page in
+            let scripts = page.configuration.userContentController
+            #expect(hasHandlers(scripts))
+            identity.release(Self.id)
+            #expect(await until { !hasHandlers(scripts) })
+        }
+    }
+
+    @Test func itsPopUpKeepsTheScriptsUntilItCloses() async throws {
+        try await signIn { identity, window, page in
+            let scripts = page.configuration.userContentController
+            let opened = try await popUp(from: page, in: window)
+            #expect(opened.webView.configuration.userContentController === scripts)
+            identity.release(Self.id)
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(hasHandlers(scripts))
+            opened.window?.close()
+            #expect(await until { !hasHandlers(scripts) })
+        }
+    }
+}
+
+/// An extension's page in the side panel, one made in place from a folder.
+@MainActor
+@Suite(.serialized)
+struct ExtensionSidePanelTests {
+    private func until(_ seconds: Double = 10, _ met: () -> Bool) async -> Bool {
+        for _ in 0..<Int(seconds * 50) {
+            if met() { return true }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        return met()
+    }
+
+    /// A browser window and an extension with a panel to open in it.
+    private func inWindow(_ body: (BrowserWindowController, BridgeSidePanel, String) async throws -> Void) async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("side-panel-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try Data(#"{"manifest_version":3,"name":"Assistant","version":"1.0"}"#.utf8).write(to: folder.appendingPathComponent("manifest.json"))
+        try Data("<!doctype html><title>panel</title><input type=file id=file>".utf8).write(to: folder.appendingPathComponent("panel.html"))
+        let context = WKWebExtensionContext(for: try await WKWebExtension(resourceBaseURL: folder))
+        let id = context.uniqueIdentifier
+        let profile = Profile(id: UUID())
+        defer { try? FileManager.default.removeItem(at: profile.folder) }
+        while !profile.extensions.finishedLoading { await Task.yield() }
+        try profile.extensions.debugAdopt(context)
+        defer { profile.extensions.unload(id) }
+
+        let before = Library.shared.snapshot
+        defer { Library.shared.restore(before) }
+        let space = Library.shared.spaces[0].id
+        let manager = TabManager(spaceID: space)
+        defer { manager.invalidate() }
+        let tab = Tab(url: nil, title: "Page", spaceID: space)
+        manager.adopt([tab], in: space)
+        manager.select(tab)
+        let controller = BrowserWindowController(tabManager: manager, frame: NSRect(x: -6000, y: 200, width: 1200, height: 700))
+        defer { controller.window?.close() }
+
+        let bridge = profile.extensions.bridge.sidePanel
+        _ = try await bridge.call("setOptions", args: [["path": "panel.html"]], extensionID: id)
+        try await body(controller, bridge, id)
+    }
+
+    /// The same with the panel open and its page loaded.
+    private func panel(_ body: (BrowserWindowController, WKWebView) async throws -> Void) async throws {
+        try await inWindow { controller, bridge, id in
+            #expect(bridge.open(id, in: controller))
+            let page = try #require(controller.root.sidePanel.webView)
+            #expect(await until { page.title == "panel" && !page.isLoading })
+            try await body(controller, page)
+        }
+    }
+
+    /// The panel is in its place, or gone, at once, and the page glides both ways; with Reduce Motion nothing does.
+    @Test(.animationsOn) func thePageGlidesAsThePanelOpensAndCloses() async throws {
+        try await inWindow { controller, bridge, id in
+            let root = controller.root, panel = root.sidePanel
+            func settle() {
+                root.layoutSubtreeIfNeeded()
+                for view in [root.card, panel] as [NSView] { view.layer?.removeAllAnimations() }
+            }
+            func glides(_ view: NSView) -> Bool { (view.layer?.animationKeys() ?? []).contains { $0 == "bounds" || $0 == "position" } }
+            settle()
+            let whole = root.card.frame
+            #expect(bridge.open(id, in: controller))
+            #expect(!panel.isHidden && panel.frame.width > 0 && panel.frame == root.sidePanelFrame)
+            #expect(!glides(panel), "it grows from the window's corner")
+            #expect(root.card.frame.maxX <= panel.frame.minX && glides(root.card))
+            settle()
+            panel.onClose?()
+            #expect(panel.isHidden && panel.webView == nil)
+            #expect(root.card.frame == whole && glides(root.card), "the page jumps wider")
+            settle()
+            Tokens.Motion.debugReduceMotion = true
+            #expect(bridge.open(id, in: controller))
+            #expect(root.card.frame.maxX <= panel.frame.minX && !glides(root.card) && !glides(panel))
+        }
+    }
+
+    @Test func aQuestionComesUpInTheExtensionsNameAndIsAnswered() async throws {
+        try await panel { controller, page in
+            page.evaluateJavaScript("document.title = String(confirm('Delete chat?'))", completionHandler: nil)
+            #expect(await until { PageDialogSheet.isUp(on: page) })
+            #expect(PageDialogSheet.isShowing(in: controller.window))
+            #expect(PageDialogSheet.debugState().first?["title"] as? String == "Assistant says")
+            PageDialogSheet.debugConfirm()
+            #expect(await until { page.title == "true" })
+        }
+    }
+
+    @Test func aFileChosenReachesThePage() async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("side-panel-\(UUID().uuidString).txt")
+        try Data("hi".utf8).write(to: file)
+        var asked: NSWindow?
+        PageDialogs.debugChooseFiles = { asked = $0; return [file] }
+        defer {
+            PageDialogs.debugChooseFiles = nil
+            try? FileManager.default.removeItem(at: file)
+        }
+        try await panel { controller, page in
+            _ = try await page.evaluateJavaScript("""
+                const input = document.getElementById('file');
+                input.addEventListener('change', () => { document.title = input.files[0].name; });
+                input.click(); 1
+                """)
+            #expect(await until { page.title == file.lastPathComponent })
+            #expect(asked != nil && asked === controller.window)
+        }
+    }
+
+    /// Zigzag's own scripts count as a click to WebKit.
+    @Test func aSiteOpenedInANewWindowOpensInATab() async throws {
+        let server = try LocalPageServer { _, path in .html("<!doctype html><title>\(path)</title>") }
+        let site = try await server.start()
+        defer { server.stop() }
+        try await panel { controller, page in
+            let link = site.appendingPathComponent("account")
+            _ = try await page.evaluateJavaScript("window.open('\(link.absoluteString)'); 1")
+            #expect(await until { controller.tabManager.allTabs.contains { $0.url == link } })
+            #expect(page.title == "panel")
+        }
+    }
+
+    /// With the panel gone from its window there's no one to ask: Cancel, and no panel alone on screen.
+    @Test func outOfItsWindowThePageHearsCancel() async throws {
+        var asked = false
+        PageDialogs.debugChooseFiles = { _ in asked = true; return nil }
+        defer { PageDialogs.debugChooseFiles = nil }
+        try await panel { controller, page in
+            page.evaluateJavaScript("document.title = String(confirm('Delete chat?'))", completionHandler: nil)
+            #expect(await until { PageDialogSheet.isUp(on: page) })
+            controller.root.sidePanel.onClose?()
+            #expect(controller.root.sidePanel.webView == nil && page.window == nil)
+            #expect(await until { page.title == "false" })
+            #expect(try await page.evaluateJavaScript("confirm('Delete chat?')") as? Bool == false)
+            _ = try await page.evaluateJavaScript("""
+                const input = document.getElementById('file');
+                input.addEventListener('cancel', () => { document.title = 'canceled'; });
+                input.click(); 1
+                """)
+            #expect(await until { page.title == "canceled" })
+            #expect(!asked)
+        }
+    }
+
+    /// The window closes with the panel open: what is up hears Cancel, and so does what the page asks next.
+    @Test func afterItsWindowClosesThePageHearsCancelEachTime() async throws {
+        try await panel { controller, page in
+            page.evaluateJavaScript("const first = confirm('Delete chat?'); document.title = first + ' ' + confirm('Delete them all?')", completionHandler: nil)
+            #expect(await until { PageDialogSheet.isUp(on: page) })
+            controller.window?.close()
+            #expect(controller.root.sidePanel.webView == nil && page.window == nil)
+            #expect(await until { page.title == "false false" })
+            #expect(!PageDialogSheet.isUp(on: page))
+        }
+    }
+}

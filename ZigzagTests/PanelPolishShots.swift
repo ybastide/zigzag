@@ -216,7 +216,7 @@ struct PanelPolishShots {
 
     @Test func settingsPanes() throws {
         for dark in [false, true] {
-            for pane in [SettingsPane.general, .appearance, .downloads] {
+            for pane in [SettingsPane.general, .appearance, .sidebar, .downloads] {
                 let settings = SettingsView(pane: pane)
                 let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 960, height: 700), styleMask: [.borderless], backing: .buffered, defer: true)
                 window.isReleasedWhenClosed = false
@@ -785,6 +785,15 @@ struct PanelPolishShots {
                             let above = words.minY - save.minY, below = save.maxY - words.maxY
                             #expect(abs(above - below) <= 1, "\(name) Save caps \(above) above, \(below) below")
                             #expect(abs(words.midX - save.midX) <= 1, "\(name) Save \(words.midX) \(save.midX)")
+                            // The × and Share centered on their discs, Share no more than half again as tall.
+                            let marks = try corners.map { disc in
+                                let ground = try #require(rep.colorAt(x: Int((origin.x + disc.minX + 4) * 2), y: Int((origin.y + disc.midY) * 2))?.usingColorSpace(.deviceRGB))
+                                return try #require(Self.inkBox(rep, disc.insetBy(dx: 4, dy: 4), origin: origin, ground: ground, threshold: 0.9), "\(name) \(disc)")
+                            }
+                            for (mark, disc) in zip(marks, corners) {
+                                #expect(abs(mark.midX - disc.midX) <= 0.5 && abs(mark.midY - disc.midY) <= 0.5, "\(name) \(mark) in \(disc)")
+                            }
+                            #expect(marks[1].height <= marks[0].height * 1.5, "\(name) × \(marks[0]) Share \(marks[1])")
                         } else {
                             // Copied on its capsule, the inset above the foot, centered.
                             let badge = card.debugBadge.convert(card.debugBadge.bounds, to: card)
@@ -796,22 +805,42 @@ struct PanelPolishShots {
         }
     }
 
-    /// A full page that could only be taken as it shows: its note on a dark band along the foot, Copied above it,
-    /// as `polish-capture-card-note-<light|dark>.png`.
+    /// A full page that could only be taken as it shows: its note on a dark band along the foot, Copied between the
+    /// corner buttons, as `polish-capture-card-note-<light|dark>.png`; under the pointer just after Copy, on a page, a
+    /// wide window and a strip, as `polish-capture-card-note-hover-<page|wide|short>-<light|dark>.png`. Nothing on the
+    /// card meets anything else.
     @Test func captureCardWithANote() throws {
-        for dark in [false, true] {
-            let card = CapturePreview(image: Self.pagePicture(NSSize(width: 1280, height: 800)), data: Data(), name: "Capture.png",
-                                      note: "Only what’s on screen: this page scrolls inside itself")
-            let (window, host) = Self.captureHost(card, darkApp: dark, darkPage: dark)
-            defer { window.close() }
-            card.debugShowCopied()
-            card.layoutSubtreeIfNeeded()
-            host.display()
-            Self.pump(0.2)
-            try Self.savePNG(try Self.render(host), "polish-capture-card-note-\(dark ? "dark" : "light")")
-            let badge = card.debugBadge.convert(card.debugBadge.bounds, to: card)
-            let band = try #require(Self.all(card).first { $0 is NoteBand })
-            #expect(band.frame.maxY == card.bounds.maxY && abs(band.frame.minY - badge.maxY - Tokens.Space.x2) < 0.01, "\(band.frame) \(badge)")
+        let inset = Tokens.Space.x2
+        let shapes = [("page", NSSize(width: 1280, height: 800)), ("wide", NSSize(width: 1280, height: 670)), ("short", NSSize(width: 1400, height: 500))]
+        for (shape, imageSize) in shapes {
+            for hover in [false, true] where hover || shape == "page" {
+                for dark in [false, true] {
+                    let name = "\(shape) \(hover ? "hover" : "rest") \(dark ? "dark" : "light")"
+                    let card = CapturePreview(image: Self.pagePicture(imageSize), data: Data(), name: "Capture.png",
+                                              note: "Only what’s on screen: this page scrolls inside itself")
+                    let (window, host) = Self.captureHost(card, darkApp: dark, darkPage: dark)
+                    defer { window.close() }
+                    if hover { card.debugHover() }
+                    card.debugShowCopied()
+                    card.layoutSubtreeIfNeeded()
+                    host.display()
+                    Self.pump(0.2)
+                    let rep = try Self.render(host)
+                    try Self.savePNG(rep, "polish-capture-card-note-\(hover ? "hover-\(shape)-" : "")\(dark ? "dark" : "light")")
+                    let band = try #require(Self.all(card).first { $0 is NoteBand }).frame
+                    let badge = card.debugBadge.frame, corners = card.debugCorners.map(\.frame), actions = card.debugActions.map(\.frame)
+                    #expect(band.maxY == card.bounds.maxY && band.width == card.bounds.width, "\(name) \(band)")
+                    // Copied on the corner buttons' line, in the middle.
+                    #expect(badge.minY == corners[0].minY && badge.height == corners[0].height, "\(name) \(badge) \(corners)")
+                    #expect(abs(badge.midX - card.bounds.midX) <= 0.5 && corners.allSatisfy { !$0.insetBy(dx: -inset, dy: 0).intersects(badge) }, "\(name) \(badge)")
+                    // The actions between that line and the note, as far from one as from the other.
+                    let above = actions[0].minY - badge.maxY, below = band.minY - actions[1].maxY
+                    #expect(above > 0 && below > 0 && abs(above - below) <= 1, "\(name) \(above) above, \(below) below")
+                    // The note's white words read over the page's white.
+                    let ground = try #require(rep.colorAt(x: Int((card.frame.minX + 6) * 2), y: Int((card.frame.minY + band.midY) * 2)))
+                    #expect(Brand.contrast(.white, ground) >= 4.5, "\(name) \(ground)")
+                }
+            }
         }
     }
 

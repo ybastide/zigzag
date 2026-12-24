@@ -46,6 +46,9 @@ final class WebNotifications: NSObject, WKScriptMessageHandlerWithReply, UNUserN
     private static let marker = "/* zigzag notifications */"
     /// Holds the answers, isolated from the page's world.
     static let world = WKContentWorld.world(name: "zigzag-notifications")
+    /// What the events between the two worlds are named after, new each launch: a page's own listeners hear them too, so
+    /// a fixed name would say Zigzag on every site (#591).
+    private static let event = PageBridgeName.random()
 
     /// Replaces `window.Notification`.
     static func pageSource(alwaysDenies: Bool) -> String {
@@ -65,9 +68,9 @@ final class WebNotifications: NSObject, WKScriptMessageHandlerWithReply, UNUserN
           const answer = () => {
             const origin = location.origin;
             const state = Object.prototype.hasOwnProperty.call(decisions, origin) ? (decisions[origin] ? 'granted' : 'denied') : 'default';
-            try { window.dispatchEvent(new Event('zigzag-notification-' + state)); } catch (e) {}
+            try { window.dispatchEvent(new Event('\(event)' + state)); } catch (e) {}
           };
-          window.addEventListener('zigzag-notification-ask', answer, true);
+          window.addEventListener('\(event)ask', answer, true);
           answer();
         })();
         """
@@ -117,7 +120,21 @@ final class WebNotifications: NSObject, WKScriptMessageHandlerWithReply, UNUserN
 
     private func permission(origin: String, tab: Tab) -> String {
         if Self.alwaysDenies(tab) { return "denied" }
-        return SitePermissions.notifications(origin: origin, tab: tab, profile: tab.profile.id).map { $0 ? "granted" : "denied" } ?? "default"
+        return Self.state(SitePermissions.notifications(origin: origin, tab: tab, profile: tab.profile.id))
+    }
+
+    private static func state(_ allowed: Bool?) -> String { allowed.map { $0 ? "granted" : "denied" } ?? "default" }
+
+    /// The answer for `origin` changed: its page in `webView` hears it in every frame, since a page told no never asks
+    /// again by itself, and a question put off there may come again.
+    func answerChanged(in webView: WKWebView, origin: String, profile: UUID) {
+        let tab = (webView as? BrowserWebView)?.owner
+        if let tab { putOff.remove("\(tab.id)|\(origin)") }
+        let state = Self.state(SitePermissions.notifications(origin: origin, tab: tab, profile: profile))
+        for frame in PageGuard.shared.frames(of: webView) {
+            webView.runOwnScript("window.dispatchEvent(new Event(name));", asFunction: true, arguments: ["name": Self.event + state],
+                                 in: frame, world: Self.world)
+        }
     }
 
     /// The frame's origin when it may use notifications: https (or http on this Mac), the page itself or a frame
@@ -354,9 +371,9 @@ final class WebNotifications: NSObject, WKScriptMessageHandlerWithReply, UNUserN
       let permission = !usable || denied ? 'denied' : 'default';
       const listen = EventTarget.prototype.addEventListener, tell = EventTarget.prototype.dispatchEvent, NativeEvent = Event;
       for (const state of ['granted', 'denied', 'default']) {
-        listen.call(window, 'zigzag-notification-' + state, () => { if (usable && !denied) permission = state; }, true);
+        listen.call(window, '\(event)' + state, () => { if (usable && !denied) permission = state; }, true);
       }
-      tell.call(window, new NativeEvent('zigzag-notification-ask'));
+      tell.call(window, new NativeEvent('\(event)ask'));
       // Whether the page may ask is Lacet's to decide, from your own click or key in it; nothing here says otherwise.
       const send = (body) => { try { return Promise.resolve(handler.postMessage(body)); } catch (e) { return Promise.resolve(null); } };
       const live = new Map();

@@ -81,7 +81,11 @@ struct ImportStopShots {
             let stop = view.debugStopButton
             #expect(!stop.isHidden && stop.isEnabled)
             #expect(stop.title == String(localized: "Stop", comment: "Button in the Import window while importing: stops the import, asking first."))
-            view.layoutSubtreeIfNeeded()
+            // With no line under the title, the list keeps the distance it has from one.
+            let importingNow = ImportLayoutTests.laidOut(view, height: 640)
+            let heading = try #require(importingNow.first { ($0 as? NSTextField)?.stringValue == view.debugTitleText })
+            let list = try #require(importingNow.first { $0 is NSScrollView })
+            #expect(abs(ImportLayoutTests.place(heading).minY - ImportLayoutTests.place(list).maxY - Tokens.Space.x6) < 0.5)
             let stopFrame = stop.convert(stop.bounds, to: view)
             #expect(stopFrame.minX >= -0.5 && stopFrame.maxX <= view.bounds.width + 0.5, "Stop \(stopFrame) outside \(view.bounds)")
             #expect(stopFrame.minY >= -0.5 && stopFrame.maxY <= view.bounds.height + 0.5, "Stop \(stopFrame) outside \(view.bounds)")
@@ -132,7 +136,7 @@ struct ImportStopShots {
             #expect(!view.subviews.contains { $0 is ConfirmSheet })
             #expect(view.debugTitleText == String(localized: "Import stopped", comment: "Title of the Import window when the import was stopped."))
             let came = [arc].filter(\.broughtAny).map(\.sentence).reduce("") { Words.sentences($0, $1) }
-            let expected = Words.sentences(came, String(localized: "What came over before you stopped is in your sidebar. You can bring the rest over anytime from Settings.",
+            let expected = Words.sentences(came, String(localized: "You can bring the rest over anytime from Settings.",
                                                            comment: "Import window when an import was stopped after some things came over."))
             #expect(view.debugSubtitleText == expected)
             #expect(view.debugPrimaryTitle == String(localized: "Done", comment: "Button that closes the Import window when the import is done."))
@@ -159,13 +163,17 @@ struct ImportStopShots {
             #expect(view.debugTitleText == String(localized: "Import stopped", comment: "Title of the Import window when the import was stopped."))
             let took = Words.list(allBack.takenBack)
             let expected = Words.sentences(
-                String(localized: "Took back \(took).", comment: "Import window after Undo It on a stopped import: what was taken back, like “Took back 214 passwords and 86 bookmarks.”"),
+                String(localized: "Removed what came over: \(took).", comment: "Import window after Undo It on a stopped import: what was removed, like “Removed what came over: 214 passwords and 86 bookmarks.”"),
                 String(localized: "Nothing from this import is left.", comment: "Import window after Undo It on a stopped import: everything it brought was taken back."))
             #expect(view.debugSubtitleText == expected)
             #expect(view.debugPrimaryTitle == String(localized: "Done", comment: "Button that closes the Import window when the import is done."))
             #expect(view.debugStopButton.isHidden)
             let shown = ImportLayoutTests.laidOut(view, height: 640)
             ImportLayoutTests.expectNothingPiled(shown)
+            // Nothing sits under the words here, so Done is as close as it is under a list.
+            let words = try #require(shown.first { ($0 as? NSTextField)?.stringValue == expected })
+            let done = try #require(shown.first { ($0 as? PillButton)?.style == .prominent })
+            #expect(abs(ImportLayoutTests.place(words).minY - ImportLayoutTests.place(done).maxY - Tokens.Space.x2 - Tokens.Space.x8) < 0.5)
             try save(view, "undone", dark: dark)
 
             var someStayed = ImportUndo.Report()

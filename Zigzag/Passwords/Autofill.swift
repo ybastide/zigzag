@@ -46,6 +46,8 @@ final class Autofill: NSObject, WKScriptMessageHandler {
     private var target: (webView: BrowserWebView, frame: WKFrameInfo, origin: Origin)?
     /// Bumped on every focus change, so a slow vault lookup for an old field never shows a menu.
     private var generation = 0
+    /// The page the last field was focused in, which a lookup under way is for.
+    private weak var focusedPage: WKWebView?
     /// The new-password field's own rules, for the generator.
     private var rules = PasswordGenerator.Rules()
     /// Hides the menu as a scroll over the page starts, as Safari's goes (#378).
@@ -77,6 +79,7 @@ final class Autofill: NSObject, WKScriptMessageHandler {
         switch kind {
         case "focus":
             generation += 1
+            focusedPage = webView
             let profile = Profiles.shared.profile(ofPage: webView)
             let fills = Self.isOn(in: profile)
             debugLog("autofill focus main=\(message.frameInfo.isMainFrame) on=\(fills) form=\(body["isForm"] ?? "-") new=\(body["isNew"] ?? "-")")
@@ -257,6 +260,8 @@ final class Autofill: NSObject, WKScriptMessageHandler {
 
     private func show(_ items: [AutofillMenu.Item], under field: NSRect, in webView: BrowserWebView, frame: WKFrameInfo, origin: Origin) {
         guard let overlay = Self.overlay(for: webView) else { return }
+        // The page it was up for keeps handing over its arrow keys, Return and Esc until told the menu is gone.
+        if let target, target.webView !== webView { hide() }
         self.field = field
         menu?.removeFromSuperview()
         let menu = AutofillMenu(items: Array(items.prefix(AutofillMenu.maxRows)), origin: origin)
@@ -288,18 +293,17 @@ final class Autofill: NSObject, WKScriptMessageHandler {
 
     var isShowing: Bool { menu != nil }
 
-    /// Where the menu floats over a page: its browser window's overlay, or Zigzag Mini's.
+    /// Where the menu floats over a page: the overlay of its browser window, Zigzag Mini or installed app.
     private static func overlay(for webView: WKWebView) -> NSView? {
-        if let controller = WindowManager.shared.controller(for: webView.window) { return controller.root.overlay }
-        return MiniWindowController.all.first { $0.tab.webView === webView }?.overlay
+        WindowManager.shared.promptHost(for: webView.window)?.promptOverlay
     }
 
-    /// The page is the one on screen in its window: the selected tab's, or Zigzag Mini's only page.
+    /// The page is the one on screen in its window: the selected tab's, or Zigzag Mini's or an installed app's only page.
+    /// The window needn't be key: the Mac's list and Touch ID take that while they're up.
     static func isInFront(_ webView: WKWebView) -> Bool {
-        if let controller = WindowManager.shared.controller(for: webView.window) {
-            return controller.selectedWebView === webView
-        }
-        return MiniWindowController.all.contains { $0.tab.webView === webView && $0.window === webView.window }
+        let host = WindowManager.shared.promptHost(for: webView.window)
+        if let controller = host as? BrowserWindowController { return controller.selectedWebView === webView }
+        return host?.promptFrontTab?.webView === webView
     }
 
     #if DEBUG
@@ -396,6 +400,14 @@ final class Autofill: NSObject, WKScriptMessageHandler {
         self.menu = nil
         target = nil
         menu.dismiss()
+    }
+
+    /// Another page is in `webView`: a menu open on the one before goes, and so does a lookup for it. A menu on another
+    /// page stays.
+    func pageChanged(in webView: WKWebView) {
+        guard focusedPage === webView || target?.webView === webView else { return }
+        if focusedPage === webView { generation += 1 }
+        hide()
     }
 
     /// A page going away (its tab closed or put to sleep, its window closed): the menu lets go of it, so nothing
@@ -517,10 +529,20 @@ final class Autofill: NSObject, WKScriptMessageHandler {
 
     /// A short word in the page's window about a fill that didn't happen, so a pick never just does nothing.
     private static func tell(_ text: String, about webView: WKWebView) {
-        if let controller = WindowManager.shared.controller(for: webView.window) {
-            Toast.show(text, symbol: "exclamationmark.triangle", duration: 4, in: controller)
+        if let host = WindowManager.shared.promptHost(for: webView.window) {
+            host.promptToast(text, symbol: "exclamationmark.triangle", duration: 4)
         } else {
             AlertSound.beep()
+        }
+    }
+
+    /// Says whether the strong password just filled was saved, in its tab's window even if you've switched tabs since.
+    static func tellGenerated(saved: Bool, on origin: Origin, in webView: BrowserWebView) {
+        let host = WindowManager.shared.promptHost(for: webView.window) ?? webView.owner.flatMap { WindowManager.shared.promptHost(holding: $0) }
+        if saved {
+            host?.promptToast(String(localized: "Strong password saved for \(origin.displayName)", comment: "Toast after a strong password was filled and saved. The placeholder is a site, like github.com."), symbol: "key", duration: 2)
+        } else {
+            host?.promptToast(String(localized: "Couldn’t save the new password. Copy it before you leave this page.", comment: "Toast when a strong password was filled but couldn't be saved."), symbol: "exclamationmark.triangle", duration: 4)
         }
     }
 
@@ -554,7 +576,6 @@ final class Autofill: NSObject, WKScriptMessageHandler {
             // Checked again right before filling: the page may have moved on while the menu was open.
             guard Origin(webView.url) == origin, Self.isInFront(webView) else { Self.tell(Self.pageMovedOn, about: webView); return }
             let result = try? await webView.callAsyncJavaScript(Self.generatedFiller, arguments: arguments, in: target.frame, contentWorld: .defaultClient) as? [String: Any]
-            let controller = WindowManager.shared.controller(for: webView.window)
             guard let index = result?["index"] as? Int, candidates.indices.contains(index) else {
                 if result?["moved"] as? Bool == true {
                     Self.tell(Self.pageMovedOn, about: webView)
@@ -573,9 +594,9 @@ final class Autofill: NSObject, WKScriptMessageHandler {
                 // form replaces it (`PasswordCapture.filledGenerated`).
                 try await PasswordCapture.shared.filledGenerated(password, origin: origin, username: username,
                                                                  sameForm: result?["sameForm"] as? Bool == true, in: webView.owner)
-                if let controller { Toast.show(String(localized: "Strong password saved for \(origin.displayName)", comment: "Toast after a strong password was filled and saved. The placeholder is a site, like github.com."), symbol: "key", duration: 2, in: controller) }
+                Self.tellGenerated(saved: true, on: origin, in: webView)
             } catch {
-                if let controller { Toast.show(String(localized: "Couldn’t save the new password. Copy it before you leave this page.", comment: "Toast when a strong password was filled but couldn't be saved."), symbol: "exclamationmark.triangle", duration: 4, in: controller) }
+                Self.tellGenerated(saved: false, on: origin, in: webView)
             }
         }
     }
@@ -593,10 +614,9 @@ final class Autofill: NSObject, WKScriptMessageHandler {
         guard stillThere() else { return }
         Task {
             guard let values = await ContactCard.values() else {
-                if let controller = WindowManager.shared.controller(for: target.webView.window) {
-                    Toast.show(String(localized: "Zigzag can’t read your card. Allow it in System Settings › Privacy › Contacts, and set My Card in Contacts.", comment: "Toast when filling a form from Contacts isn't allowed. System Settings › Privacy › Contacts and My Card are names macOS uses; match them."),
-                               symbol: "person.crop.circle.badge.exclamationmark", duration: 5, in: controller)
-                }
+                WindowManager.shared.promptHost(for: target.webView.window)?
+                    .promptToast(String(localized: "Zigzag can’t read your card. Allow it in System Settings › Privacy & Security › Contacts, and set My Card in Contacts.", comment: "Toast when filling a form from Contacts isn't allowed. System Settings › Privacy & Security › Contacts and My Card are names macOS uses; match them."),
+                                 symbol: "person.crop.circle.badge.exclamationmark", duration: 5)
                 return
             }
             guard stillThere() else { return }
@@ -697,9 +717,10 @@ final class Autofill: NSObject, WKScriptMessageHandler {
             guard let filled, filled["moved"] as? Bool != true else { Self.tell(Self.pageMovedOn, about: webView); return }
             guard filled["password"] as? Bool == true || filled["username"] as? Bool == true else { Self.tell(Self.noPasswordField, about: webView); return }
             // Only a password came back, and the username field is still empty: say so, or it looks like a slip.
-            if username.isEmpty, filled["usernameEmpty"] as? Bool == true, let controller = WindowManager.shared.controller(for: webView.window) {
-                Toast.show(String(localized: "Only the password was filled. Type your username.", comment: "Toast after a login picked from the Mac's list of passwords came back without a username."),
-                           symbol: "key", duration: 3, in: controller)
+            if username.isEmpty, filled["usernameEmpty"] as? Bool == true {
+                WindowManager.shared.promptHost(for: webView.window)?
+                    .promptToast(String(localized: "Only the password was filled. Type your username.", comment: "Toast after a login picked from the Mac's list of passwords came back without a username."),
+                                 symbol: "key", duration: 3)
             }
         }
     }
@@ -725,9 +746,8 @@ final class Autofill: NSObject, WKScriptMessageHandler {
               Self.isInFront(target.webView) else { Self.tell(Self.pageMovedOn, about: target.webView); return }
         Task {
             guard let password = try? await PasswordStore.shared.password(for: login.id) else {
-                if let controller = WindowManager.shared.controller(for: target.webView.window) {
-                    Toast.show(String(localized: "Couldn’t open that password. Try again from the Passwords window.", comment: "Toast when a saved password couldn't be read to fill a form."), symbol: "exclamationmark.triangle", duration: 3, in: controller)
-                }
+                WindowManager.shared.promptHost(for: target.webView.window)?
+                    .promptToast(String(localized: "Couldn’t open that password. Try again from the Passwords window.", comment: "Toast when a saved password couldn't be read to fill a form."), symbol: "exclamationmark.triangle", duration: 3)
                 return
             }
             // Passed as an argument, never pasted into the script's source, and held only for the call.
@@ -1215,7 +1235,7 @@ final class AutofillMenu: FloatingPanelView {
     override func mouseUp(with event: NSEvent) {}
 
     private var rows: [AutofillRow] = []
-    private let footer = PillButton(title: String(localized: "Passwords", comment: "Link at the bottom of the menu that fills a password into a page: opens the Passwords window."), style: .quiet)
+    private let footer = PillButton(title: String(localized: "Manage Passwords", comment: "Link at the bottom of the menu that fills a password into a page: opens the Passwords window."), style: .quiet)
     private let footerLine = ColorView(color: Tokens.Color.separator)
     private let hasFooter: Bool
     private var selection = -1 {
@@ -1230,7 +1250,7 @@ final class AutofillMenu: FloatingPanelView {
     /// The pointer chose a row, or left the one chosen.
     var onHoverSelect: (() -> Void)?
 
-    private let pad = Tokens.Space.x1 + 2
+    private let pad = Tokens.Metric.panelInset
     private let rowHeight = Tokens.Space.x10 + Tokens.Space.x1
 
     init(items: [Item], origin: Origin) {

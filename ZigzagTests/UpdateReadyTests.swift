@@ -67,6 +67,16 @@ struct UpdateReadyTests {
         #expect(!readiness.isStale(feedNewest: nil))
     }
 
+    @Test func aBetaIsDroppedOnlyWhileBetasAreOff() {
+        let beta = UpdateReadiness.Staged(version: "1.2.0-beta.3", build: "230")
+        #expect(UpdateReadiness.isUnwanted(beta, getsBetas: false))
+        #expect(!UpdateReadiness.isUnwanted(beta, getsBetas: true))
+        // A stable version installs either way.
+        let stable = UpdateReadiness.Staged(version: "1.2.0", build: "231")
+        #expect(!UpdateReadiness.isUnwanted(stable, getsBetas: false))
+        #expect(!UpdateReadiness.isUnwanted(stable, getsBetas: true))
+    }
+
     @Test func buildsCompareByNumberNotText() {
         #expect(UpdateReadiness.isNewer("116", than: "99"))
         #expect(!UpdateReadiness.isNewer("99", than: "116"))
@@ -123,6 +133,20 @@ struct UpdateReadyTests {
         #endif
     }
 
+    /// A check you asked for waits for one already running, whose end doesn't answer it.
+    @MainActor @Test func aBackgroundCheckEndingLeavesYoursWaiting() {
+        #if DEBUG
+        let updater = Updater.shared
+        updater.debugSimulate("0.9.5", holdAt: "preparing")
+        #expect(updater.manualCheck)
+        updater.cycleFinished(manual: false)
+        #expect(updater.manualCheck)
+        updater.cycleFinished(manual: true)
+        #expect(!updater.manualCheck)
+        updater.debugStage(nil)
+        #endif
+    }
+
     // MARK: Automatic installs off (#492)
 
     private let found = UpdateReadiness.Staged(version: "0.9.5", build: "120")
@@ -132,6 +156,20 @@ struct UpdateReadyTests {
         var offer = UpdateOffer()
         #expect(offer.found(found, automatic: true, getting: false, background: true) == .install)
         #expect(offer.found(found, automatic: true, getting: false, background: false) == .install)
+        #expect(offer.available == nil)
+    }
+
+    /// Downloaded on its own, but macOS wants an administrator's password to install it.
+    @Test func anUpdateThatNeedsAPasswordWaitsForAClick() {
+        var offer = UpdateOffer()
+        #expect(offer.found(found, automatic: true, getting: false, background: true, downloaded: true) == .offer)
+        #expect(offer.available == found)
+        // Update on the card, or a check you asked for.
+        #expect(offer.found(found, automatic: true, getting: true, background: false, downloaded: true) == .install)
+        #expect(offer.found(found, automatic: true, getting: false, background: false, downloaded: true) == .install)
+        // Skip lets the download go.
+        offer.skip()
+        #expect(offer.found(found, automatic: true, getting: false, background: true, downloaded: true) == .skip)
         #expect(offer.available == nil)
     }
 
@@ -204,7 +242,7 @@ struct UpdateReadyTests {
         let running = VersionName.display(VersionName.running)
         #expect(SettingsVersionRow.detail(ready: nil, available: "0.9.5-beta.2")
                 == String(localized: "Version \(VersionName.display("0.9.5-beta.2")) is available. You have \(running).",
-                          comment: "Under Zigzag's name in Settings › General while automatic installs are off and an update was found, beside Update. The placeholders are the new version and the one running."))
+                          comment: "Under Zigzag's name in Settings › General for an update that waits for your click, beside Update. The placeholders are the new version and the one running."))
         // A ready update wins.
         #expect(SettingsVersionRow.detail(ready: "0.9.5", available: "0.9.5") == SettingsVersionRow.detail(ready: "0.9.5"))
     }
@@ -354,6 +392,18 @@ struct UpdateReadyTests {
         // A full enclosure beside deltas counts, with its own version.
         let both = delta.replacingOccurrences(of: "</item>", with: "<enclosure url=\"https://example.com/z.zip\" length=\"1\"/></item>")
         #expect(UpdateFeed.newest(in: feed(item("116", "0.9.1") + both), host: mac) == .init(build: "120", version: "0.9.6"))
+    }
+
+    /// A download that breaks off isn't a check that failed: the version was found.
+    @Test func aFailedDownloadIsntCalledAFailedCheck() {
+        let check = Updater.failure(of: nil, insecureFeed: false)
+        let update = Updater.failure(of: found, insecureFeed: false)
+        #expect(check == String(localized: "Couldn’t check for updates. Try again later.",
+                                comment: "Toast when Check for Updates… or Restart to Update can't reach the update feed."))
+        #expect(update == String(localized: "Couldn’t update Lacet. Try again later.",
+                                 comment: "Toast when an update was found but its download or install failed."))
+        // The feed's address is what's wrong, whatever was found before.
+        #expect(Updater.failure(of: found, insecureFeed: true) == Updater.failure(of: nil, insecureFeed: true))
     }
 
     @Test func aPhasedRolloutCountsOnceItReachesThisMacsGroup() {

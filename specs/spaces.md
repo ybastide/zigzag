@@ -32,6 +32,10 @@
 - Swipes in a row: one started while the last is still landing picks the window up from where it is, with no jump, and a flick moves a space the way the fingers went, so quick swipes in a row move through several spaces, one each. At the first or last space a swipe gives a little and comes back.
   Test: SpaceSwipeShots.swipesInARowEachMoveASpace
   Test: BookmarkFolderTests.swipeLandsPastAThirdOrOnAFlick
+- With one space there's nothing to swipe to → a sideways swipe on the sidebar moves nothing, open, folded or out from the screen edge. AI Apps' space beside yours is one to swipe to.
+  Test: OneSpaceSwipeTests.theOpenSidebarStaysStill
+  Test: OneSpaceSwipeTests.theFoldedSidebarStaysStill
+  Test: EdgeSidebarTests.withOneSpaceASwipeOnThePanelMovesNothing
 - On a Force Touch trackpad a swipe taps once as the fingers pass the point where letting go would switch, and once more going clearly back under it; none at the first or last space, and none again as it lands.
   Test: BookmarkFolderTests.swipeTapsOnceAtTheLandingPoint
 - On screen, every corner of the window stays as round as at rest through a swipe, glass or solid, and where a sliding page meets the sidebar its corners stay round as the resting page's.
@@ -42,6 +46,8 @@
   Test: SpaceSwitchLookTests.theSlidingPagesLookLikeThePageCardEveryFrame
 - While a switch slides the lists under a pointer that isn't moving, no row lights up or opens a preview, until the pointer moves.
   Test: SpaceSwitchLookTests.aSwipeSlidesTheNextSpacesPageIn
+- Press a row while a switch still slides the lists → it's the row of the space you went to, never one of the list sliding away.
+  Test: SpaceSwitchLookTests.aPressMidSwitchLandsInTheSpaceYouWentTo
 - Switch spaces → the window takes the new space's color before its page shows.
   Test: SpaceSwitchLookTests.aSwitchSaysTheSpaceBeforeThePage
 
@@ -81,7 +87,7 @@
 ## Sites that open in a space
 - Rules in Settings › Spaces → tried top to bottom; the first enabled rule that matches wins.
   Test: SiteRoutesTests.reorderingChangesWinnerAndWarningsTogether
-- Path and subpaths → matches whole segments on that one host, with or without www.; "github.com/org1" doesn't take /org10 or gist.github.com.
+- Path and Subpaths → matches whole segments on that one host, with or without www.; "github.com/org1" doesn't take /org10 or gist.github.com.
   Test: SiteRoutesTests.aPathRuleCoversTheSitesWWWAddress
 - A port in a rule (localhost:3000) → accepted but dropped; the rule covers every port.
   Test: SiteRoutesTests.portsAreAcceptedButDoNotRestrictTheRule
@@ -95,6 +101,9 @@
   Test: SiteRoutesTests.anEmbedsClickedNewWindowIsRoutedLikeALink
 - Private windows, Zigzag Mini and site apps → never sent anywhere; Open in Zigzag from Mini is.
   Test: SiteRoutesTests.miniAndAppsKeepTheirPages
+- Open in Zigzag from a Mini whose rule's space is on another profile, where the address opens again → a page with changes it may lose asks “Leave this page?” first; Stay keeps the Mini as it was.
+  Test: LeavePageTests.openInZigzagAsksWhereARuleLoadsThePageAgain
+  Test: LeavePageTests.openInZigzagMovesThePageWithoutAskingOnTheSameProfile
 - A link from another app that opens in Zigzag Mini → the Mini is in its rule's space, with that space's profile.
   Test: MiniWindowTests.aLinkFromAnotherAppOpensInItsSitesSpace
 
@@ -121,11 +130,20 @@
   Test: ProfileDirectoryTests.anIconSurvivesTheFileAndAnOldFileReadsWithout
 
 ## Sidebar
-- Sidebar position in Settings › Appearance, or View › Move Sidebar to Right → Left or Right; Left until changed.
+- Sidebar position in Settings › Sidebar, or View › Move Sidebar to Right → Left or Right; Left until changed.
   Test: SidebarSideTests.sidebarPositionIsALeftRightMenuOnTheSamePreference
-- Sidebar size in Settings › Appearance → Small, Medium, Large or Custom, a whole percentage from 80 to 150.
+- Settings › Sidebar › Space names off (on as it starts) → the space's name goes from above its tabs, in the open and screen-edge sidebars, and the rows move up into its place; the profile's name beside it goes too. The folded column has no name there either way: its space stays at the foot. The spaces a swipe brings in have none either. A private window still says Private.
+  Test: SpaceNameTests.offTheRowsCloseUpAndOnTheyAreAsTheyWere
+  Test: SpaceNameTests.aSpaceComingInHasNoNameEither
+  Test: SpaceNameTests.aPrivateWindowStillSaysPrivate
+  Test: EdgeSidebarTests.withSpaceNamesOffThePanelsRowsCloseUp
+- With names off → Large space names isn't offered, and a right-click on the sidebar's empty space has Hide or Show Pinned Tabs and Sort Alphabetically, which are in the name's own menu otherwise. A drop at the list's top still pins first.
+  Test: SpaceNameTests.largeSpaceNamesIsOfferedOnlyWithTheName
+  Test: SpaceNameTests.whatItsMenuHadIsInTheSidebarsOwn
+  Test: SpaceNameTests.dropsStillReachThePinnedTabs
+- Sidebar size in Settings › Sidebar → Small, Medium, Large or Custom, a whole percentage from 80 to 150.
   Test: SplitRowAlignmentTests.theCustomSizeIsAWholePercentageWithinItsRange
-- ⌃S → closes the sidebar, folding or hiding it as Settings › Appearance › When the sidebar is closed says, or opens it;
+- ⌃S → closes the sidebar, folding or hiding it as Settings › Sidebar › When the sidebar is closed says, or opens it;
   while it's hidden, its toggle sits in the bar above the page.
   Test: TopBarTests.theSidebarsToggleIsInTheBarOnlyWhileTheSidebarIsHidden
 - Pointer at the sidebar's edge of the window while it's hidden → it slides out once, and back when you leave it.

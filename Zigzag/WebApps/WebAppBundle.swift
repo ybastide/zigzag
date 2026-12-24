@@ -100,6 +100,13 @@ nonisolated enum WebAppBundle {
         try encoder.encode(marker(spec)).write(to: resources.appendingPathComponent(WebApps.markerName))
     }
 
+    /// The icon file of an app Zigzag made; nil when it's missing or damaged.
+    static func icns(in bundle: URL) -> Data? {
+        guard let data = try? Data(contentsOf: bundle.appendingPathComponent("Contents/Resources/AppIcon.icns")),
+              !WebAppIcon.icnsContents(data).isEmpty else { return nil }
+        return data
+    }
+
     /// Signs the app on this Mac, as it was made here: an ad hoc signature, which Apple silicon needs to run it at all.
     /// Gatekeeper looks only at apps that came from elsewhere (quarantined); one made here is never asked about.
     static func sign(_ bundle: URL) throws {
@@ -174,7 +181,8 @@ enum WebAppInstaller {
     }
 
     /// Opens the app just installed, as Chrome does: its small app starts and its window comes forward. The one it
-    /// replaced may still be on its way out; it waits for that first (briefly), so the new one isn't taken for it.
+    /// replaced may still be on its way out; it waits for that first (briefly), so the new one isn't taken for it. An
+    /// open window's small app stays, so there's nothing to wait for then.
     /// When its app is gone or won't start, a sheet says so with Reinstall and Show in Finder (#875).
     static func launch(_ app: WebApp, attempt: Int = 0) {
         guard let bundle = WebAppStore.shared.bundle(of: app) else {
@@ -182,7 +190,7 @@ enum WebAppInstaller {
             present(.bundleGone, for: app)
             return
         }
-        if !WebAppStore.runningLauncher(of: app.id).allSatisfy(\.isTerminated), attempt < 20 {
+        if WebAppWindowController.controller(for: app.id) == nil, isLauncherRunning(app.id), attempt < 20 {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { launch(app, attempt: attempt + 1) }
             return
         }
@@ -190,14 +198,39 @@ enum WebAppInstaller {
         // A test copy kept behind opens the window itself: the small app would come to the front.
         if ZigzagApplication.staysBehind { WebAppWindowController.show(app); return }
         #endif
+        start(bundle, of: app) { present(.launchFailed, for: app) }
+    }
+
+    /// Starts the small app again after it was quit, for `window`, which stays open. It waits for the one that quit to end,
+    /// as `launch` does, and starts behind, as the window is in front already.
+    static func relaunch(for window: WebAppWindowController, attempt: Int = 0) {
+        let app = window.app
+        guard WebAppWindowController.controller(for: app.id) === window else { return }
+        if isLauncherRunning(app.id), attempt < 20 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { relaunch(for: window, attempt: attempt + 1) }
+            return
+        }
+        #if DEBUG
+        // A test copy kept behind runs no small apps, as in `launch`.
+        if ZigzagApplication.staysBehind { return }
+        #endif
+        guard let bundle = WebAppStore.shared.bundle(of: app) else { return }
+        start(bundle, of: app, comesForward: false)
+    }
+
+    /// Whether a small app of `id` is running; tests give their own.
+    static var isLauncherRunning: @MainActor (_ id: String) -> Bool = { !WebAppStore.runningLauncher(of: $0).allSatisfy(\.isTerminated) }
+
+    private static func start(_ bundle: URL, of app: WebApp, comesForward: Bool = true, failed: @escaping @MainActor () -> Void = {}) {
         let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = comesForward
         configuration.addsToRecentItems = false
         configuration.promptsUserIfNeeded = false
         NSWorkspace.shared.openApplication(at: bundle, configuration: configuration) { _, error in
             guard let error else { return }
             DispatchQueue.main.async {
                 Diagnostics.note("Opening an installed app failed", site: app.url.host(), "\(error)")
-                present(.launchFailed, for: app)
+                failed()
             }
         }
     }
@@ -223,20 +256,37 @@ enum WebAppInstaller {
 
     /// Installs `app` again in place, with the same name, site, profile and icon, then opens it.
     static func reinstall(_ app: WebApp) {
-        guard let icon = WebAppIcon.render(nil, name: app.name) else {
-            present(.reinstallFailed, for: app)
-            return
-        }
         let originalFolder = URL(fileURLWithPath: app.bundlePath, isDirectory: true).deletingLastPathComponent()
         let folder = FileManager.default.fileExists(atPath: originalFolder.path) ? originalFolder : WebApps.folder
-        install(name: app.name, url: app.url, spaceID: app.spaceID, icon: icon, themeColor: app.themeColor, folder: folder,
-                replacing: app) { installed in
-            guard let installed else {
-                present(.reinstallFailed, for: app)
-                return
+        findIcon(for: app) { icns in
+            install(name: app.name, url: app.url, spaceID: app.spaceID, icns: icns, themeColor: app.themeColor, folder: folder,
+                    replacing: app) { installed in
+                guard let installed else {
+                    present(.reinstallFailed, for: app)
+                    return
+                }
+                launch(installed)
             }
-            launch(installed)
         }
+    }
+
+    /// The icon file `app` is installed again with: the one it has, else the site's icon looked up again, for as long as
+    /// the install sheet waits for it, else the one Zigzag shows for the site, else its letter.
+    private static func findIcon(for app: WebApp, done: @escaping (Data?) -> Void) {
+        if let icns = WebAppStore.shared.bundle(of: app).flatMap(WebAppBundle.icns(in:)) {
+            done(icns)
+            return
+        }
+        var settled = false
+        func settle(_ found: CGImage?) {
+            guard !settled else { return }
+            settled = true
+            let picture = found ?? FaviconStore.shared.cachedIcon(for: app.url)?.cgImage(forProposedRect: nil, context: nil, hints: nil)
+            done(WebAppIcon.render(picture, name: app.name).flatMap(WebAppIcon.icns(from:)))
+        }
+        let proxies = Profiles.shared.profile(forSpace: WebAppWindowController.space(for: app)).store.proxyConfigurations
+        Task { settle(await WebAppIconFinder.look(facts: WebAppIcon.PageFacts(), url: app.url, proxies: proxies).picture) }
+        DispatchQueue.main.asyncAfter(deadline: .now() + WebAppIconWell.patience) { settle(nil) }
     }
 
     /// Show in Finder for an app that couldn't be opened: the app itself when it's there, else its folder when that
@@ -251,17 +301,17 @@ enum WebAppInstaller {
         }
     }
 
-    /// Makes the app for `url` on `space`'s profile, named `name`, with `icon` (the 1024 one). `replacing`: the app
-    /// being reinstalled, whose id and profile are kept even if its space or profile is gone. `done` hears the record,
-    /// or nil if it couldn't be made.
-    static func install(name: String, url: URL, spaceID: UUID, icon: CGImage, themeColor: String? = nil, folder: URL = WebApps.folder,
+    /// Makes the app for `url` on `space`'s profile, named `name`, with `icns`, its icon file, or nil if that couldn't be
+    /// made. `replacing`: the app being reinstalled, whose id and profile are kept even if its space or profile is gone.
+    /// `done` hears the record, or nil if it couldn't be made.
+    static func install(name: String, url: URL, spaceID: UUID, icns: Data?, themeColor: String? = nil, folder: URL = WebApps.folder,
                         replacing known: WebApp? = nil, done: @escaping (WebApp?) -> Void) {
         let profileID = known?.profileID ?? Library.shared.profileID(ofSpace: spaceID)
         let id = known?.id ?? WebApps.makeID(url: url, profileID: profileID)
         let host = Bundle.main.bundleIdentifier ?? "com.github.ybastide.lacet"
         let previous = known ?? WebAppStore.shared.app(id)
         let old = previous.flatMap { WebAppStore.shared.bundle(of: $0) }
-        guard let icns = WebAppIcon.icns(from: icon) else { done(nil); return }
+        guard let icns else { done(nil); return }
         let spec = WebAppBundle.Spec(id: id, name: name, url: url, host: host, hostPath: Bundle.main.bundlePath,
                                      hostTeam: WebAppLauncher.team(of: Bundle.main.bundleURL),
                                      launcher: launcher, icns: icns, missingHostMessage: missingHostMessage)

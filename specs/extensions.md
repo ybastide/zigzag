@@ -171,6 +171,8 @@
   Test: ExtensionActionIconTests.onePasswordsIconFollowsTheBarInWebKit
 - An extension's popup → its page is light or dark with the Mac, as its pages in a tab are, whatever the window's space.
   Test: DarkPagesTests.anExtensionsPopupFollowsTheMacNotItsWindow
+- An extension's popup open, then another tab comes forward, by a key, a click or the extension itself → the popup closes, as in Chrome.
+  Test: ExtensionTabStateTests.anExtensionsPopupClosesAsAnotherTabComesForward
 - Pinning → any number; a new pin goes to the left of the others.
   Test: AddressTests.anyNumberArePinnedAndThreeShow
 - More than three pinned → the address bar shows three; the three already there stay until you pin another.
@@ -189,6 +191,12 @@
   Test: AddressTests.aHiddenPinNeedingAttentionDotsTheOverflowButton
 - A chrome-extension://<id>/… address, typed or given by an extension → opens that extension's page; an extension that isn't installed → "This extension isn't here".
   Test: ChromeExtensionAddressTests.chromesAddressBecomesZigzagsOwn
+- A tab on the page of an extension that's still loading, as just after launch → the page opens once the extension has loaded; go somewhere else in the tab meanwhile and it stays there.
+  Test: ExtensionTabStateTests.aTabWaitingForAnExtensionStaysWhereYouSendIt
+- That extension still not loaded after 6 seconds → "This extension isn't here".
+  No test yet.
+- The page of an extension that's turned off → "This extension isn't here", at once.
+  Test: ExtensionTabStateTests.thePageOfAnExtensionTurnedOffSaysSoAtOnce
 - A website's link to a chrome-extension:// address → goes nowhere; only Zigzag and the extension's own pages open them.
   Test: ChromeExtensionAddressTests.aWebsiteCantSendATabThere
 
@@ -238,6 +246,23 @@
   Test: SharedSoundGateTests.aQuietTapIsNoStallWhileTheTabIsSilent
 - An extension reading aloud (`chrome.tts`) while macOS's speech service doesn't answer → Zigzag never waits on it and stays responsive; after 3 seconds the utterance ends with an `onEvent` of type error saying the speech service didn't answer, and the next one speaks on a fresh voice.
   Test: ExtensionSpeechTests.aVoiceThatNeverAnswersNeverHoldsTheMainThreadAndIsReplaced
+
+## The tab you're on
+- You go to another space, or to a tab in one → an extension that follows the tab you're on (`tabs.onActivated`) hears which tab is in front now, as when you pick a tab in the space you're in.
+  Test: ExtensionTabStateTests.anExtensionHearsTheTabYoureOnChangeWithTheSpace
+
+## Tabs asleep
+- An extension that puts tabs to sleep (`tabs.discard`) → the tab sleeps as one Zigzag puts to sleep does, looks like any other tab, and loads again when you go to it. One on screen, playing sound, in a call, holding text you typed or a file you picked, on a site kept awake or one that sends you notifications stays awake, and the extension is told it couldn't.
+  Test: ExtensionTabStateTests.aDiscardedTabSleepsAndSaysSo
+- An extension asks for tabs → each says whether it's asleep (`discarded`) and when you were last on it (`lastAccessed`), and a query for tabs asleep, or awake, gives only those. Pinned tabs and favorites count as pinned, and a tab playing sound as audible.
+  Test: ExtensionTabStateTests.aDiscardedTabSleepsAndSaysSo
+- An extension with the tabs permission ("See the sites you visit") asks for tabs → each web page's address and title come with it on every site, as in Chrome, whatever sites it can reach; not on a site where extensions are off. Without that permission, only on sites it can reach.
+  Test: ExtensionTabStateTests.theTabsPermissionTellsAddressesAndNothingElseDoes
+- An extension puts a tab to sleep → its own listeners for tab changes hear so, and hear when the tab loads again. Tabs Zigzag puts to sleep itself aren't announced.
+  Test: ExtensionTabStateTests.anExtensionHearsATabItPutToSleepWake
+- A Firefox extension keeps a value with a tab (`sessions.setTabValue`) → it's there while the tab is, through sleep and a relaunch; a private window's stays in memory only. Chrome extensions have no such calls, as in Chrome.
+  Test: ExtensionTabStateTests.aFirefoxPackageKeepsValuesWithATab
+  Test: ExtensionTabStateTests.aChromePackageHasNoTabValues
 
 ## Background
 - A page's message to an extension unanswered after 3 seconds → Zigzag starts that extension's background, at most once every 10 seconds.
@@ -316,6 +341,33 @@
   Test: ExtensionWindowTests.aWindowOpenedBehindNeverTakesFocusOrTheFront
 - The window state and focus asked for → placed as Chrome places them; a minimized window stays minimized whatever `focused` says.
   Test: ExtensionWindowTests.aMinimizedOrUnfocusedWindowIsPlacedAsInChrome
+
+## Side panels
+- An extension's side panel opens, or closes → the panel is there, or gone, at once and the page glides narrower or wider beside it, from the keyboard too; with Reduce Motion the page takes its new width at once.
+  Test: ExtensionSidePanelTests.thePageGlidesAsThePanelOpensAndCloses
+- An extension's page in the side panel asks something (alert, confirm, prompt) → Zigzag's own sheet over the panel, in the extension's name; a site's frame in it asks in the site's.
+  Test: ExtensionSidePanelTests.aQuestionComesUpInTheExtensionsNameAndIsAnswered
+- Its page asks for files → the file picker opens over the window, and the page gets what you choose.
+  Test: ExtensionSidePanelTests.aFileChosenReachesThePage
+- A site its page opens in a new window at your click → opens in a tab, as a link there does.
+  Test: ExtensionSidePanelTests.aSiteOpenedInANewWindowOpensInATab
+- Close the panel, or its window, while its page asks → the page hears Cancel, and again for whatever it asks after that.
+  Test: ExtensionSidePanelTests.outOfItsWindowThePageHearsCancel
+  Test: ExtensionSidePanelTests.afterItsWindowClosesThePageHearsCancelEachTime
+
+## Sign-in windows
+- An extension's sign-in window (`identity.launchWebAuthFlow`) from a window in full screen → opens over it in the same Space, as a site's own sign-in pop-up does.
+  Test: ExtensionSignInTests.itOpensOverAFullScreenWindowInItsSpace
+- The page in it asks something, or for files → as in a tab, in the site's name.
+  Test: ExtensionSignInTests.aQuestionComesUpInTheSitesNameAndIsAnswered
+- A window that page opens at your click, as “Continue with Google” does → a pop-up window that can answer the page; without a click, nothing opens.
+  Test: ExtensionSignInTests.aClickedPopUpOpensWithThePageAsItsOpener
+  Test: ExtensionSignInTests.aPopUpWithoutAClickOpensNothing
+- The sign-in finishes, or its window closes → its page goes whole, its scripts with it; a pop-up it opened keeps them until it closes too.
+  Test: ExtensionSignInTests.aFinishedSignInLetsGoOfItsScripts
+  Test: ExtensionSignInTests.itsPopUpKeepsTheScriptsUntilItCloses
+- The same while the page asks something → it hears Cancel, and nothing it asks or opens after that comes up.
+  Test: ExtensionSignInTests.closedWhileItAsksThePageAsksNothingMore
 
 ## Keyboard shortcuts
 - An extension with commands → its own box under Extensions in Settings › Shortcuts, each command with its keys; the one that opens its button is called Open the extension. Its box in Settings › Extensions has Keyboard Shortcuts, whose Change… opens that box.

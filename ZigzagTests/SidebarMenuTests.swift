@@ -593,6 +593,192 @@ struct SidebarRowMenuTests {
         }
     }
 
+    /// ⌫ on a picked tab and an open pinned page is one step: one ⌘Z brings back both, the page open.
+    @Test func aPickedTabAndAnOpenPinComeBackWithOneUndo() throws {
+        try inWindow(["A", "B"]) { controller, tabs, space in
+            let manager = controller.tabManager, undo = controller.sidebarUndo
+            let pin = try #require(Library.shared.addBookmark(url: URL(string: "http://127.0.0.1:9/pin")!, title: "Pin", to: space))
+            manager.openBookmark(pin)
+            manager.select(tabs[0])
+            undo.groupsByEvent = false
+            undo.beginUndoGrouping()
+            controller.listRemove([.bookmark(pin.id), .tab(tabs[1].id)])
+            undo.endUndoGrouping()
+            #expect(Library.shared.bookmark(pin.id) == nil)
+            #expect(manager.currentTabs.map(\.displayTitle) == ["A"])
+            #expect(undo.undoActionName == "Close Tabs")
+            for _ in 0..<2 {
+                undo.undo()
+                #expect(Library.shared.bookmark(pin.id) != nil)
+                #expect(manager.bookmarkTab(for: pin.id) != nil)
+                #expect(manager.currentTabs.map(\.displayTitle) == ["A", "B"])
+                #expect(manager.selectedTab === tabs[0])
+                undo.redo()
+                #expect(Library.shared.bookmark(pin.id) == nil)
+                #expect(manager.currentTabs.map(\.displayTitle) == ["A"])
+            }
+        }
+    }
+
+    /// Runs `step` as one event's worth of undo, as a key or a click is.
+    private func oneStep(_ undo: UndoManager, _ step: () throws -> Void) rethrows {
+        undo.groupsByEvent = false
+        undo.beginUndoGrouping()
+        defer { undo.endUndoGrouping() }
+        try step()
+    }
+
+    enum SidebarStep: String, CaseIterable, Sendable { case move, nest, pin, favorite, remove, group, split }
+
+    /// ⌘Z brings a closed tab back, then takes back the step before it, whichever tab closed; ⇧⌘Z does both again.
+    @Test(arguments: SidebarStep.allCases) func theStepBeforeAClosedTabStillUndoes(step: SidebarStep) throws {
+        for closing in 0..<4 {
+            try inWindow(["A", "B", "C", "D"], local: true) { controller, tabs, space in
+                let manager = controller.tabManager, undo = controller.sidebarUndo
+                let favorite = Library.shared.addFavorite(url: URL(string: "about:blank#favorite")!, title: "Favorite", in: manager.profile.id)
+                if step == .remove { manager.openBookmark(favorite) }
+                /// The tabs in order, each with what it's under, its group and the pages beside it, then what's kept and open.
+                @MainActor func state() -> [String] {
+                    let list = manager.currentTabs.map { tab in
+                        let parent = tab.parentID.flatMap(manager.tab(with:))?.displayTitle ?? "", group = tab.groupID.flatMap(manager.group)?.name ?? ""
+                        return "\(tab.displayTitle) under \(parent) in \(group) beside \(manager.partners(of: tab).map(\.displayTitle))"
+                    }
+                    let kept = Library.shared.bookmarks(in: space) + Library.shared.favorites(in: manager.profile.id)
+                    return list + kept.map { "\($0.title) kept, open as \(manager.bookmarkTab(for: $0.id)?.displayTitle ?? "")" }
+                }
+                let before = state()
+                oneStep(undo) {
+                    switch step {
+                    case .move: controller.moveWithUndo(tabs[1], to: 3, in: space)
+                    case .nest: controller.listAsOne("Nest") { manager.nest(tabs[1], deeper: true) }
+                    case .pin: controller.move(.tab(tabs[1].id), to: .pinned)
+                    case .favorite: controller.move(.tab(tabs[1].id), to: .favorites)
+                    case .remove: controller.removeKept(.pinned(favorite.id))
+                    case .group: controller.listAsOne("Group") { manager.makeGroup(with: [tabs[1], tabs[2]], name: "Group") }
+                    case .split: controller.splitWithUndo(tabs[1], with: tabs[2])
+                    }
+                }
+                let after = state(), label = "\(step), \(tabs[closing].displayTitle) closed"
+                try #require(after != before)
+                oneStep(undo) { controller.closeWithUndo(tabs[closing]) }
+                let closed = state()
+                #expect(tabs[closing].isClosed && closed != after, "\(label)")
+                for _ in 0..<2 {
+                    undo.undo()
+                    #expect(state() == after, "\(label): it's back")
+                    undo.undo()
+                    #expect(state() == before, "\(label): the step before it is undone")
+                    undo.redo()
+                    #expect(state() == after, "\(label): the step again")
+                    undo.redo()
+                    #expect(state() == closed, "\(label): closed again")
+                }
+                #expect(manager.allTabs.allSatisfy { !$0.isClosed })
+            }
+        }
+    }
+
+    /// ⌘Z after Pin Tab makes the page a tab again, and it stays one if that pin comes back another way (a backup).
+    @Test func aTabUnpinnedWithUndoStaysATabWhenItsPinComesBack() throws {
+        try inWindow(["A", "B"], local: true) { controller, tabs, _ in
+            let manager = controller.tabManager
+            controller.move(.tab(tabs[1].id), to: .pinned)
+            let pin = try #require(tabs[1].bookmarkID), pinned = Library.shared.snapshot
+            controller.sidebarUndo.undo()
+            #expect(tabs[1].bookmarkID == nil && Library.shared.bookmark(pin) == nil)
+            Library.shared.restore(pinned)
+            #expect(Library.shared.bookmark(pin) != nil && manager.bookmarkTab(for: pin) == nil)
+            #expect(manager.currentTabs.map(\.id) == tabs.map(\.id))
+        }
+    }
+
+    /// Two splits, a page of the first closed and brought back: the step before it still undoes.
+    @Test func aStepBeforeASplitCameBackStillUndoes() throws {
+        try inWindow(["A", "B", "C", "D", "E"], local: true) { controller, tabs, space in
+            let manager = controller.tabManager, undo = controller.sidebarUndo
+            manager.makeSplit(tabs[0], with: tabs[1])
+            manager.makeSplit(tabs[2], with: tabs[3])
+            oneStep(undo) { controller.moveWithUndo(tabs[4], to: 0, in: space) }
+            oneStep(undo) { controller.closeWithUndo(tabs[0]) }
+            undo.undo()
+            #expect(manager.currentTabs.map(\.displayTitle) == ["E", "A", "B", "C", "D"])
+            undo.undo()
+            #expect(manager.currentTabs.map(\.displayTitle) == ["A", "B", "C", "D", "E"])
+            #expect(manager.split(for: tabs[1]) != nil && manager.split(for: tabs[3]) != nil)
+        }
+    }
+
+    /// Several closed at once, the one you were on brought back with ⇧⌘T: ⌘Z brings the rest back and leaves you on the
+    /// tab you've gone to since.
+    @Test func undoingSeveralClosedTabsStaysWhereYouWentAfterReopeningYours() throws {
+        try inWindow(["A", "B", "C"], local: true) { controller, tabs, _ in
+            let manager = controller.tabManager
+            controller.closeManyWithUndo([tabs[0], tabs[1]])
+            #expect(manager.reopenClosedTab()?.displayTitle == "A")
+            manager.select(tabs[2])
+            controller.sidebarUndo.undo()
+            #expect(manager.currentTabs.map(\.displayTitle) == ["A", "B", "C"])
+            #expect(manager.selectedTab === tabs[2])
+        }
+    }
+
+    /// A split turned and its line moved, or a tab given an icon, then a page of it closed and brought back: ⌘Z still
+    /// takes those back.
+    @Test func aSplitsLayoutAndATabsIconUndoAfterThePageCameBack() throws {
+        try inWindow(["A", "B"], local: true) { controller, tabs, _ in
+            let manager = controller.tabManager, undo = controller.sidebarUndo
+            manager.makeSplit(tabs[0], with: tabs[1])
+            @MainActor func split() throws -> TabManager.SplitPair { try #require(manager.split(for: tabs[0])) }
+            oneStep(undo) { controller.setIconWithUndo("star", for: tabs[1]) }
+            oneStep(undo) { controller.toggleSplitOrientationWithUndo(tabs[0]) }
+            let even = try split().shape
+            var lower = even
+            lower.moveRowLine(in: 0, to: 0.6, length: 600, minimum: 100)
+            oneStep(undo) { controller.applyTileShape(lower, undoTo: even) }
+            oneStep(undo) { controller.closeWithUndo(tabs[1]) }
+            undo.undo()
+            let back = try #require(manager.partner(of: tabs[0]))
+            #expect(back !== tabs[1] && back.customIcon == "star")
+            #expect(try split().shape.rowShares == [0.6, 0.6])
+            undo.undo()
+            #expect(try split().shape == even)
+            undo.undo()
+            #expect(try !split().vertical)
+            undo.undo()
+            #expect(back.customIcon == nil)
+            undo.redo()
+            #expect(back.customIcon == "star")
+            undo.redo()
+            #expect(try split().vertical)
+        }
+    }
+
+    /// A page of a split moved to another window, closed and brought back there: ⌘Z there still sends it back into its
+    /// split, and ⌘Z here then takes back what came before the move.
+    @Test func aTabMovedToAWindowGoesBackAfterItClosedAndCameBack() throws {
+        try inWindow(["A", "B", "C"], local: true) { controller, tabs, space in
+            let there = TabManager(spaceID: space)
+            defer { there.invalidate() }
+            there.adopt([Tab(url: URL(string: "about:blank#there")!, title: "X", spaceID: space)], in: space)
+            let target = BrowserWindowController(tabManager: there, frame: NSRect(x: 0, y: 0, width: 900, height: 600))
+            defer { target.window?.close() }
+            let manager = controller.tabManager, undo = target.sidebarUndo
+            manager.makeSplit(tabs[0], with: tabs[1])
+            oneStep(controller.sidebarUndo) { controller.moveWithUndo(tabs[2], to: 0, in: space) }
+            oneStep(undo) { controller.move([tabs[1]], to: target, at: 0, alone: true) }
+            #expect(there.currentTabs.map(\.displayTitle) == ["B", "X"] && manager.split(for: tabs[0]) == nil)
+            oneStep(undo) { target.closeWithUndo(tabs[1]) }
+            undo.undo()
+            undo.undo()
+            #expect(there.currentTabs.map(\.displayTitle) == ["X"])
+            #expect(manager.currentTabs.map(\.displayTitle) == ["C", "A", "B"])
+            #expect(manager.partner(of: tabs[0])?.displayTitle == "B")
+            controller.sidebarUndo.undo()
+            #expect(manager.currentTabs.map(\.displayTitle) == ["A", "B", "C"])
+            #expect(manager.partner(of: tabs[0])?.displayTitle == "B")
+        }
+    }
+
     @Test func aRemovedFolderComesBackAfterALiveFolderFetches() throws {
         try inWindow(["A"]) { controller, _, space in
             let pages = pins(["x", "y"], in: space)

@@ -210,6 +210,31 @@ struct AddressOptionsTests {
         }
     }
 
+    /// An empty tab's prompt: pins give way for it, and where there's still no room, as in the folded sidebar widened,
+    /// it's the one word rather than cut, still named whole to VoiceOver (#1057).
+    @Test func thePromptIsOneWordWhereItWouldBeCut() {
+        let whole = String(localized: "Search or enter address", comment: "Placeholder of the address in the sidebar, on a new tab.")
+        let word = String(localized: "Search", comment: "Placeholder of the address in the sidebar, on a new tab, where there’s no room for Search or enter address.")
+        let address = field(nil, width: 228)
+        address.setSaved(false, canSave: true)
+        address.setPins([AddressView.Pin(id: "a", image: nil, label: "a", badge: "", action: { _ in }, menu: { nil })], animated: false)
+        func says(width: CGFloat) -> String {
+            address.setFrameSize(NSSize(width: width, height: address.frame.height))
+            address.needsLayout = true
+            address.layoutSubtreeIfNeeded()
+            return label(in: address).stringValue
+        }
+        #expect(says(width: 228) == whole && address.visiblePinIDs.isEmpty)
+        #expect(says(width: 194) == word && address.accessibilityLabel() == whole)
+        Self.with(Self.hover) {
+            #expect(says(width: 194) == word)
+            address.isHovered = true
+            #expect(says(width: 194) == word, "the same under the pointer, the star there")
+            address.isHovered = false
+        }
+        #expect(says(width: 228) == whole)
+    }
+
     // MARK: Width
 
     @Test func theWidthIsOfferedOnlyWithTheAddressAboveThePage() throws {
@@ -335,6 +360,23 @@ struct AddressOptionsTests {
             pill.layoutSubtreeIfNeeded()
             #expect(!star.hidesGlyph && pill.frame == was)
         }
+    }
+
+    /// The star always there: the site is in the field's middle all the same, where it is with the star on hover (#1057).
+    @Test func theBarsAddressIsInItsMiddleBesideTheStar() {
+        func site() -> CGFloat {
+            let star = PaneHeaderView.button("star", toolTip: "Pin Page")
+            let bar = bar(Self.topic, star: star), pill = bar.pill
+            bar.isOverPage = true
+            bar.layoutSubtreeIfNeeded()
+            pill.layoutSubtreeIfNeeded()
+            #expect(pill.frame.width == PaneHeaderView.addressMaxWidth)
+            #expect(abs(label(in: pill).frame.midX - pill.bounds.midX) <= 0.5)
+            #expect(label(in: pill).frame.maxX - Label.inset <= star.frame.minX, "clear of the star")
+            return label(in: pill).frame.midX - pill.bounds.midX
+        }
+        let always = site()
+        Self.with(Self.hover) { #expect(site() == always) }
     }
 
     // MARK: Kept

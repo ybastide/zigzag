@@ -80,7 +80,7 @@
   Test: FileViewerTests.jsonAndCSVFromALocalServerOpenInTheirViewers
 - Quoted fields → may hold commas, line breaks and `""` for a quote, as spreadsheets write them; a file separated by semicolons or tabs is read by them.
   Test: FileViewerTests.csvFieldsAreReadAsSpreadsheetsWriteThem
-- Scroll down → the header stays at the top; columns of figures line up on the right.
+- Scroll down → the header stays at the top; columns of figures line up on the right, their headings too.
   Test: FileViewerTests.jsonAndCSVFromALocalServerOpenInTheirViewers
   Test: FileViewerTests.csvFieldsAreReadAsSpreadsheetsWriteThem
 - A file of more than 10,000 rows → the table shows the first 10,000 and says so; Raw has them all.
@@ -104,6 +104,12 @@
   Test: FileViewerTests.bigFilesRenderQuicklyAndOffTheMainThread
 - One bar at the top of every viewer, the same in each → the file's icon and name; Open in its app and Show in Finder for a file on your Mac; Wrap for text and code; Preview and Raw (Source for Markdown). The page or document takes the room under it.
   Test: FileViewerShots.everyFormatHasOneBarAndFillsTheTab
+- A message, a site's question or the find bar over a file → under the file's bar, clear of its buttons; in a split, under its pane's strip too.
+  Test: FileViewerShots.aToastAndTheFindBarSitUnderTheFilesBar
+  Test: FileViewerShots.inASplitTheySitUnderTheStripAndTheFilesBar
+  Test: MiniPDFTests.aPDFOnYourMacInZigzagMini
+  Test: FileViewerShots.translatingAFileInZigzagMiniSpeaksUnderItsBar
+  Test: MiniPDFTests.aMessageInAnInstalledAppMovesUnderAFilesBar
 - A file's tab → the file's icon as Finder shows it, a PDF's too; a file from the web, its site's icon.
   Test: FileViewerShots.aFileTabWearsItsFilesIcon
 - Pinch, ⌘+ or ⌘− on a Markdown, text, code, JSON or CSV file → it zooms as a page does, in the same steps, kept for the viewer as a site's zoom is; ⌘0 → back to the default page zoom.
@@ -112,8 +118,16 @@
   Test: FileViewerShots.codeMarkdownAndPDFsZoomAsAPageDoes
 - A PDF scrolled anywhere and left still, at any window size or zoom → what's on screen is drawn sharp and stays so, with nothing redrawn while it rests.
   Test: PDFPagesAtRestTests.aPDFAtRestAsksForNothingMore
+- A PDF opened again → on the page you left; PDFs told apart only by what follows ? in their address each keep their own page, and what follows ? is never saved.
+  Test: SafePDFTests.pdfsAtOneAddressKeepTheirOwnPlaces
+- A link to a page of a PDF (report.pdf#page=42) → it opens on that page, or on the last if it has fewer. Reload, and Back or Forward from another page, keep the page you left; Back and Forward between two pages of the same PDF go to the page each address names.
+  Test: MiniPDFTests.aLinkToAPageOfAPDFOpensThere
 - A PDF on your Mac → the same bar at the top, with Open in its app and Show in Finder, and no Download in the PDF's own bar; a PDF from the web keeps Download there.
   Test: FileViewerShots.aPDFOnYourMacHasOpenAndShowInFinderNotDownload
+- Download or ⌘S on a PDF from the web → saved under the name its server gives it, else its address's, ending in .pdf; one with neither is Document.pdf.
+  Test: MiniPDFTests.aDownloadedPDFKeepsItsServersName
+- A PDF or document that can't be saved → a message says so, and why when it's something you can fix, in Zigzag Mini and an installed app's window as in a tab.
+  Test: MiniPDFTests.aFileThatCantBeSavedSaysSoInZigzagMini
 
 ## Office and Apple documents
 - Open a Word, Excel, PowerPoint, Pages, Numbers, Keynote or RTF file on your Mac → it shows read-only in the tab in macOS's own Quick Look view, and the address bar names the file.

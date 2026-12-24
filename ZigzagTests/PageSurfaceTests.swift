@@ -518,8 +518,8 @@ struct PageSurfaceTests {
         #expect(night > 200, "on a deep one: \(night)")
     }
 
-    /// A page that never answers: Stop takes its picture away at once, and a click goes to the page under it meanwhile.
-    /// Left and come back to quickly, the picture stands in again.
+    /// A page that never answers: Stop takes its picture away at once, leaving its card with the site's name, and a click
+    /// goes to the page under it meanwhile. Left and come back to quickly, the picture stands in again.
     @Test func aPictureOfAPageThatNeverComesLetsGo() async throws {
         let server = try ColorPageServer()
         defer { server.listener.cancel() }
@@ -556,8 +556,13 @@ struct PageSurfaceTests {
             #expect(holder.covering == .picture && !controller.root.card.showsFrame && !controller.root.card.showsSurface)
             #expect(Self.middle(sleeper.wakePicture) == good, "a picture of something else: \(Self.middle(sleeper.wakePicture) ?? "none")")
         }
+        // Long enough for the card to say its name at once.
+        sleeper.debugWaited(1)
         sleeper.stopLoading()
         #expect(holder.coverView == nil, "the picture stayed after Stop")
+        let card = try #require(controller.root.card.debugLoadingCard)
+        #expect(Self.isSolid(controller.root.card, for: sleeper) && !card.isHidden && card.tab === sleeper, "a blank card after Stop")
+        #expect(card.debugStage == .name && card.debugWords.name == AddressView.name(of: sleeper.url) && !card.debugWords.name.isEmpty)
         #expect(PageHolder.unshownPictureLimit <= 15)
     }
 
@@ -650,6 +655,92 @@ struct PageSurfaceTests {
                     // Tab reaches every control in the order they're read: the first action, the other, Details.
                     let order = try await page.evaluateJavaScript("[...document.querySelectorAll('button, a')].filter(e => e.offsetParent && e.tabIndex >= 0).map(e => e.dataset.action || e.id).join(' ')") as? String
                     #expect(order == (code == NSURLErrorTimedOut ? "try-again go-back toggle" : "go-back try-again toggle"), "\(order ?? "")")
+                }
+            }
+        }
+    }
+
+    /// Copy copies what the system said and says Copied for a moment, then Copy again; pressed twice, one moment from
+    /// the second press. What's beside it stays put.
+    @Test func copySaysCopiedForAMoment() async throws {
+        try await errorPage(NSSize(width: 860, height: 720)) { page, _ in
+            // Nothing reaches the Mac's clipboard, and the timers run by hand.
+            let result = try await page.evaluateJavaScript("""
+            (() => {
+              document.getElementById('toggle').click();
+              const button = document.getElementById('copy'), timers = new Map(), said = [button.textContent];
+              const beside = () => document.querySelector('.anyway').getBoundingClientRect().x, place = beside();
+              let last = 0, copied = '';
+              document.execCommand = what => { copied = what + ' ' + getSelection(); return true; };
+              window.setTimeout = run => { timers.set(++last, run); return last; };
+              window.clearTimeout = id => { timers.delete(id); };
+              for (let i = 0; i < 2; i++) { button.click(); said.push(button.textContent); }
+              said.push(timers.size, Math.abs(beside() - place) < 0.5 ? 'still' : 'moved');
+              timers.forEach(run => run());
+              said.push(button.textContent);
+              // Where Copy is the longer word, as in German.
+              const words = button.parentElement.dataset;
+              words.word = button.textContent = 'Kopieren';
+              words.done = 'Kopiert';
+              const long = beside();
+              button.click();
+              said.push(button.textContent, Math.abs(beside() - long) < 0.5 ? 'still' : 'moved');
+              return [said.join(' '), copied];
+            })()
+            """) as? [String]
+            let got = try #require(result)
+            try #require(got.count == 2)
+            #expect(got[0] == "Copy Copied Copied 1 still Copy Kopiert still")
+            #expect(got[1].hasPrefix("copy ") && got[1].contains("NSURLErrorDomain -1202") && got[1].contains("https://example.com/some/page"), "\(got[1])")
+        }
+    }
+
+    /// The path to a setting stays on one line however wide the page is, in Chinese, which breaks between any two characters.
+    @Test func thePathToASettingStaysOnOneLine() async throws {
+        let messages = [("zh-Hans", "请检查网络连接，或在“设置 › 网络”中选择其他服务器，然后重试。"),
+                        ("zh-Hant", "請檢查網路連線，或在「設定 › 網路」中選擇其他伺服器，然後再試一次。")]
+        try await errorPage(NSSize(width: 860, height: 700)) { _, read in
+            for (language, message) in messages {
+                let lines = try await read("""
+                (() => {
+                  document.documentElement.lang = '\(language)';
+                  const message = document.querySelector('.message'), lines = [];
+                  message.innerHTML = '\(ErrorPage.phrased(message, language: language))';
+                  for (let width = 160; width <= 400; width += 10) {
+                    message.style.width = width + 'px';
+                    lines.push(message.querySelector('.path').getClientRects().length);
+                  }
+                  return lines;
+                })()
+                """)
+                #expect(lines.count == 25 && lines.allSatisfy { $0 == 1 }, "\(language): \(lines)")
+            }
+        }
+    }
+
+    /// What Details say wraps inside a narrow page: a reason with nowhere marked to break, a long host in one, and the
+    /// system's words, whose bracket stays with the word after it.
+    @Test func theReasonStaysInsideANarrowPage() async throws {
+        let host = "a-very-long-subdomain-name-for-a-preview-deploy-of-some-project-1234567890.example-deploys.app"
+        let reasons = [("ja", "このサイトの証明書は2026年12月24日に期限切れになりました。サイトが更新していないか、Macの日付と時刻が正しくない可能性があります。"),
+                       ("ko", "사이트의 인증서가 다른 주소 \(host)용입니다."), ("en", "The site’s certificate is for a different address, \(host).")]
+        for (language, reason) in reasons {
+            for width: CGFloat in [320, 860] {
+                try await errorPage(NSSize(width: width, height: 700)) { page, read in
+                    let r = try await read("""
+                    (() => {
+                      document.documentElement.lang = '\(language)';
+                      const why = document.getElementById('why'), words = document.getElementById('technical').firstChild;
+                      why.textContent = '\(reason)';
+                      document.getElementById('toggle').click();
+                      const top = at => { const r = document.createRange(); r.setStart(words, at); r.setEnd(words, at + 1); return r.getBoundingClientRect().top; };
+                      const bracket = words.data.indexOf('(');
+                      return [why.scrollWidth, why.clientWidth, bracket, top(bracket), top(bracket + 1)];
+                    })()
+                    """)
+                    try #require(r.count == 5)
+                    #expect(r[0] <= r[1], "\(language) at \(width): \(r)")
+                    #expect(r[2] > 0 && r[3] == r[4], "\(language) at \(width): \(r)")
                 }
             }
         }
