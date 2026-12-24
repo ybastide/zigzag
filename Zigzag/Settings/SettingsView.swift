@@ -900,7 +900,7 @@ enum SettingsVersionRow {
             let available = ready == nil ? Updater.shared.offer.available?.version : nil
             row.detailText = detail(ready: ready, coming: Updater.shared.activity, available: available)
             update.title = ready != nil ? String(localized: "Restart", comment: "Button that restarts Zigzag into an update that's ready: on the sidebar's update card, in a toast and in Settings › General.")
-                : available != nil ? String(localized: "Update", comment: "Button on the sidebar's update card and in Settings › General while automatic installs are off: downloads the update, then restarts Zigzag into it.")
+                : available != nil ? String(localized: "Update", comment: "Button on the sidebar's update card and in Settings › General for an update that waits for your click: downloads it, then restarts Zigzag into it.")
                 : checkTitle
         }
         refresh()
@@ -923,7 +923,7 @@ enum SettingsVersionRow {
         }
         if ready == nil, let available = available.map(VersionName.display) {
             return String(localized: "Version \(available) is available. You have \(version).",
-                          comment: "Under Zigzag's name in Settings › General while automatic installs are off and an update was found, beside Update. The placeholders are the new version and the one running.")
+                          comment: "Under Zigzag's name in Settings › General for an update that waits for your click, beside Update. The placeholders are the new version and the one running.")
         }
         guard let ready = ready.map(VersionName.display) else { return String(localized: "Version \(version)", comment: "Zigzag's version, in Settings › General.") }
         return String(localized: "Version \(ready) is ready to install. You have \(version).",
@@ -1132,7 +1132,7 @@ enum ExtensionSiteAccessRows {
                                     changed: @escaping (String?) -> Void) -> [FormRow] {
         allowed.map { site in
             let remove = IconButton(symbol: "xmark", size: .compact,
-                                    toolTip: String(localized: "Remove \(site.name)", comment: "VoiceOver name of the Remove button on a row in Settings › Developer: a site, like localhost, or a page size, like iPhone."))
+                                    toolTip: String(localized: "Remove \(site.name)", comment: "Tooltip of the × on a row in Settings: takes a site, a language, a page size or a local server, by name, off its list."))
             remove.onClick = { _ in
                 installs.removeAllowedPatterns(id, site.patterns)
                 changed(site.name)
@@ -1166,7 +1166,7 @@ enum ExtensionSiteAccessRows {
                                  list: List, changed: @escaping (String?) -> Void) -> [FormRow] {
         sites.map { site in
             let remove = IconButton(symbol: "xmark", size: .compact,
-                                    toolTip: String(localized: "Remove \(site)", comment: "VoiceOver name of the Remove button on a row in Settings › Developer: a site, like localhost, or a page size, like iPhone."))
+                                    toolTip: String(localized: "Remove \(site)", comment: "Tooltip of the × on a row in Settings: takes a site, a language, a page size or a local server, by name, off its list."))
             remove.onClick = { _ in
                 if list == .excluded { installs.removeExcludedSite(id, site) } else { installs.removeAccessSite(id, site) }
                 changed(site)
@@ -1511,7 +1511,7 @@ final class SpaceSettingsRow: CarriedSettingsRow {
 /// its name in the page's address (zigzag://settings/privacy), which a tab keeps with the session: a pane can be
 /// added anywhere in the column, but a name never changes.
 enum SettingsPane: String, CaseIterable {
-    case general, downloads, appearance, tabs, spaces, profiles, search, mini, translation, passwords, privacy
+    case general, downloads, appearance, sidebar, tabs, spaces, profiles, search, mini, translation, passwords, privacy
     case websiteData = "website-data"
     case extensions, network, shortcuts, automation, developer
 
@@ -1519,7 +1519,8 @@ enum SettingsPane: String, CaseIterable {
         switch self {
         case .general: String(localized: "General", comment: "A section of Settings.")
         case .downloads: String(localized: "Downloads", comment: "A section of Settings: where files go, and rules that hand downloads and links to other apps.")
-        case .appearance: String(localized: "Appearance", comment: "A section of Settings: how the window and sidebar look.")
+        case .appearance: String(localized: "Appearance", comment: "A section of Settings: how the window and websites look.")
+        case .sidebar: String(localized: "Sidebar", comment: "A section of Settings: how the sidebar looks and behaves.")
         case .tabs: String(localized: "Tabs", comment: "A section of Settings.")
         case .spaces: String(localized: "Spaces", comment: "A section of Settings.")
         case .profiles: String(localized: "Profiles", comment: "A section of Settings: profiles, each with its own extensions and sign-ins.")
@@ -1540,6 +1541,8 @@ enum SettingsPane: String, CaseIterable {
     /// More words "Find a setting" knows the whole section by.
     var keywords: String {
         switch self {
+        // Its settings were in Appearance: still found by its name.
+        case .sidebar: SettingsPane.appearance.title
         case .downloads: String(localized: "aria2 motrix torrent rtorrent yt-dlp mpv iina rule handoff script download", comment: "Words that find Settings › Downloads with Find a setting, separated by spaces. Add your language's words for them. Not shown.")
         case .automation: String(localized: "mcp ai agent automation api", comment: "Words that find Settings › Automation with Find a setting, separated by spaces. Add your language's words for them. Not shown.")
         case .developer: String(localized: "devtools web development localhost", comment: "Words that find Settings › Developer with Find a setting, separated by spaces. Add your language's words for them. Not shown.")
@@ -1553,6 +1556,7 @@ enum SettingsPane: String, CaseIterable {
         case .general: "gearshape"
         case .downloads: "arrow.down.circle"
         case .appearance: "paintbrush"
+        case .sidebar: "sidebar.left"
         case .tabs: "square.on.square"
         case .spaces: "square.stack"
         case .profiles: "person"
@@ -1580,7 +1584,7 @@ enum SettingsPane: String, CaseIterable {
         /// The heading over the group, in the column with names beside the symbols.
         var title: String {
             switch self {
-            case .browser: String(localized: "Browser", comment: "A heading in the column of Settings, over General, Appearance, Tabs, Spaces and Profiles.")
+            case .browser: String(localized: "Browser", comment: "A heading in the column of Settings, over General, Appearance, Sidebar, Tabs, Spaces and Profiles.")
             case .tools: String(localized: "Tools", comment: "A heading in the column of Settings, over Search, Zigzag Mini and Translation.")
             case .privacy: String(localized: "Privacy & Security", comment: "A heading in the column of Settings, over Passwords and Privacy.")
             case .advanced: String(localized: "Advanced", comment: "A heading in the column of Settings, over Extensions, Shortcuts, Automation and Developer.")
@@ -1596,7 +1600,7 @@ enum SettingsPane: String, CaseIterable {
     /// case, so a section the enum gains doesn't compile until it says where it goes.
     var place: (group: Group, placement: Placement) {
         switch self {
-        case .general, .downloads, .appearance, .tabs, .spaces, .profiles: (.browser, .shared)
+        case .general, .downloads, .appearance, .sidebar, .tabs, .spaces, .profiles: (.browser, .shared)
         case .search, .mini, .translation: (.tools, .shared)
         case .passwords, .privacy: (.privacy, .shared)
         case .extensions, .network: (.advanced, .profile)
@@ -1746,7 +1750,7 @@ final class SettingsView: NSView, NSTextFieldDelegate {
     private lazy var developerBarToggle = Toggle()
     private lazy var developerTrustToggle = Toggle()
     private lazy var localServersGroup = FormGroup()
-    /// Local servers whose certificate you chose to trust for good, with Remove for each.
+    /// Local servers whose certificate you chose to trust for good, each with its ×.
     private lazy var trustedCertificatesGroup = FormGroup()
     private lazy var trustedCertificatesAddSite = PillButton(title: String(localized: "Add Server…", comment: "Button beside Trusted Certificates in Settings › Developer: opens the sheet that opens a local server so its certificate can be trusted."))
     private lazy var addSiteButton = PillButton(title: String(localized: "Add Site…", comment: "Button beside Sites in Developer Mode in Settings › Developer: opens the sheet that turns Developer Mode on for a site."))
@@ -1815,9 +1819,12 @@ final class SettingsView: NSView, NSTextFieldDelegate {
     /// Settings › Network: the proxy of the profile shown (#996).
     private lazy var proxyRows = ProxySettingsRows()
     /// Appearance in three parts: the window and pages' frame, the sidebar, and how websites look.
-    private lazy var appearanceGroup = FormGroup()
-    private lazy var sidebarLookGroup = FormGroup()
+    private lazy var windowLookGroup = FormGroup()
+    private lazy var addressLookGroup = FormGroup()
     private lazy var websitesLookGroup = FormGroup()
+    private lazy var sidebarLookGroup = FormGroup()
+    private lazy var sidebarListGroup = FormGroup()
+    private lazy var sidebarEdgeGroup = FormGroup()
     private lazy var miniGroup = FormGroup()
     /// Zigzag Mini's shortcut, as the menu has it now.
     private lazy var miniKeys = KeyCaps()
@@ -1956,6 +1963,9 @@ final class SettingsView: NSView, NSTextFieldDelegate {
     private lazy var miniToggle = Toggle()
     private lazy var autohideMiniChromeToggle = Toggle()
     private lazy var inPageMiniToggle = Toggle()
+    private lazy var previewStyle = DropdownButton()
+    private lazy var previewClick = DropdownButton()
+    private var previewClickRow: FormRow?
     private lazy var energyToggle = Toggle()
     private let languagePicker = DropdownButton()
     private let launchChoice = DropdownButton()
@@ -1997,6 +2007,7 @@ final class SettingsView: NSView, NSTextFieldDelegate {
     private lazy var bookmarksBarToggle = Toggle()
     #if DEBUG
     var debugEdgeSidebarToggle: Toggle { edgeSidebarToggle }
+    var debugSpaceNamesToggle: Toggle { spaceNamesToggle }
     var debugEdgeSidebarOnlyOnItsSpaceToggle: Toggle { edgeSidebarOnlyOnItsSpaceToggle }
     var debugEdgeSidebarOnlyOnItsSpaceRow: FormRow? { edgeSidebarOnlyOnItsSpaceRow }
     var debugBookmarksBarSwitch: Toggle { bookmarksBarToggle }
@@ -2016,7 +2027,10 @@ final class SettingsView: NSView, NSTextFieldDelegate {
     private var closedToken: NSObjectProtocol?
     private var bookmarksBarToken: NSObjectProtocol?
     private var miniPlayerPlaceToken: NSObjectProtocol?
+    private lazy var spaceNamesToggle = Toggle()
     private lazy var largeNamesToggle = Toggle()
+    /// Kept to come and go with Space names.
+    private var largeNamesRow: FormRow?
     private lazy var tabsLabelToggle = Toggle()
     private lazy var newTabRowToggle = Toggle()
     private lazy var emptySearchToggle = Toggle()
@@ -2261,6 +2275,7 @@ final class SettingsView: NSView, NSTextFieldDelegate {
         case .general: buildGeneral()
         case .downloads: buildDownloads()
         case .appearance: buildAppearance()
+        case .sidebar: buildSidebar()
         case .tabs: buildTabs()
         case .spaces: buildSpaces()
         case .profiles: break
@@ -2385,9 +2400,37 @@ final class SettingsView: NSView, NSTextFieldDelegate {
     /// Appearance.
     private func buildAppearance() {
         borderlessToggle.onChange = { on in BrowserRootView.isBorderless = on }
-        appearanceGroup.add(FormRow(title: String(localized: "Borderless page", comment: "A setting in Settings › Appearance."),
+        windowLookGroup.add(FormRow(title: String(localized: "Borderless page", comment: "A setting in Settings › Appearance."),
                                     detail: String(localized: "The page meets the window’s edges instead of floating inside it. Hold ⌥⌘ and drag anywhere on the page to move the window.", comment: "Explanation under “Borderless page” in Settings › Appearance. ⌥⌘ are the Option and Command keys."),
                                     control: borderlessToggle))
+        bookmarksBarToggle.onChange = { on in BookmarksBar.isShown = on }
+        // The Bookmarks menu turns it on and off too, with Settings open.
+        bookmarksBarToken = NotificationCenter.default.addObserver(forName: BookmarksBar.shownChanged, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.bookmarksBarToggle.isOn = BookmarksBar.isShown }
+        }
+        let bookmarksRow = FormRow(title: String(localized: "Bookmarks bar", comment: "A setting in Settings › Appearance: the row of bookmarks over the page."),
+                                   detail: String(localized: "Shows the bookmarks in your Bookmarks Bar in a row over the page. Bookmarks › Show Bookmarks Bar does the same.", comment: "Explanation under “Bookmarks bar” in Settings › Appearance."),
+                                   control: bookmarksBarToggle)
+        bookmarksRow.keywords = String(localized: "bookmarks bar toolbar favorites row saved", comment: "Words that find the Bookmarks bar setting with Find a setting in Settings. Not shown.") + " 书签栏"
+        windowLookGroup.add(bookmarksRow)
+        emptySearchToggle.onChange = { on in EmptyPageOptions.showsSearch = on }
+        let emptySearchRow = FormRow(title: String(localized: "Search on the empty page", comment: "A setting in Settings › Appearance: a search field and the favorites on the page a space shows when no tab is open."),
+                                     detail: String(localized: "With no tab open, the page has a search field and your favorites.", comment: "Explanation under “Search on the empty page” in Settings › Appearance."),
+                                     control: emptySearchToggle)
+        emptySearchRow.keywords = String(localized: "new tab page start home blank search field favorites no tabs", comment: "Words that find the Search on the empty page setting with Find a setting in Settings. Not shown.")
+        windowLookGroup.add(emptySearchRow)
+        dockIconToggle.onChange = { on in AppIconTint.isOn = on }
+        let dockIconRow = FormRow(title: String(localized: "Dock icon follows the space", comment: "A setting in Settings › Appearance: Zigzag's icon in the Dock takes the color of the space in front."),
+                                  detail: String(localized: "Zigzag’s icon in the Dock and the app switcher takes the color of the space you’re in. Private windows leave it as it is.",
+                                                 comment: "Explanation under “Dock icon follows the space” in Settings › Appearance."),
+                                  control: dockIconToggle)
+        dockIconRow.keywords = String(localized: "app icon dock color tint command tab switcher", comment: "Words that find the Dock icon follows the space setting with Find a setting in Settings. Not shown.")
+        windowLookGroup.add(dockIconRow)
+        motionToggle.onChange = { on in Tokens.Motion.reducesMotionHere = on }
+        let motionRow = FormRow(title: String(localized: "Reduce motion", comment: "A setting in Settings › Appearance."),
+                                control: motionToggle)
+        self.motionRow = motionRow
+        windowLookGroup.add(motionRow)
         addressPlaceMenu.options = AddressBarPlace.allCases.map { place in
             switch place {
             case .off: DropdownButton.Option(title: String(localized: "Off", comment: "Address bar above the page: the address stays in the sidebar."))
@@ -2405,7 +2448,7 @@ final class SettingsView: NSView, NSTextFieldDelegate {
                                                       comment: "Explanation under “Address bar above the page” in Settings › Appearance."),
                                  control: addressPlaceMenu)
         addressRow.keywords = String(localized: "toolbar top bar url location", comment: "Words that find the Address bar above the page setting with Find a setting in Settings. Not shown.")
-        appearanceGroup.add(addressRow)
+        addressLookGroup.add(addressRow)
         addressWidth.options = [
             DropdownButton.Option(title: String(localized: "Standard", comment: "A choice for “Address bar width” in Settings › Appearance: the address's usual width.")),
             DropdownButton.Option(title: String(localized: "Wide", comment: "A choice for “Address bar width” in Settings › Appearance: the address fills the room in its bar.")),
@@ -2417,7 +2460,7 @@ final class SettingsView: NSView, NSTextFieldDelegate {
         widthRow.keywords = String(localized: "toolbar url location wider longer size", comment: "Words that find the Address bar width setting with Find a setting in Settings. Not shown.")
         addressWidthRow = widthRow
         widthRow.isAvailable = BrowserRootView.addressBarPlace != .off
-        appearanceGroup.add(widthRow)
+        addressLookGroup.add(widthRow)
         // The View menu and other windows' Settings move the bar too, with Settings open.
         addressPlaceToken = NotificationCenter.default.addObserver(forName: BrowserRootView.addressPlaceChanged, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
@@ -2434,7 +2477,7 @@ final class SettingsView: NSView, NSTextFieldDelegate {
                                detail: String(localized: "What the address says until you click it to edit it.", comment: "Explanation under “Address shows” in Settings › Appearance."),
                                control: addressShows)
         showsRow.keywords = String(localized: "url path full link domain website address bar", comment: "Words that find the Address shows setting with Find a setting in Settings. Not shown.")
-        appearanceGroup.add(showsRow)
+        addressLookGroup.add(showsRow)
         addressStar.options = [
             DropdownButton.Option(title: String(localized: "Always", comment: "A choice for “Star in the address” in Settings › Appearance: the star is always there.")),
             DropdownButton.Option(title: String(localized: "On hover", comment: "A choice for “Star in the address” in Settings › Appearance: the star shows while the pointer is on the address.")),
@@ -2444,161 +2487,7 @@ final class SettingsView: NSView, NSTextFieldDelegate {
                               detail: String(localized: "The star pins the page you’re on. A pinned page always shows it.", comment: "Explanation under “Star in the address” in Settings › Appearance."),
                               control: addressStar)
         starRow.keywords = String(localized: "bookmark pin save button hide address bar", comment: "Words that find the Star in the address setting with Find a setting in Settings. Not shown.")
-        appearanceGroup.add(starRow)
-        linkStatusToggle.onChange = { on in LinkStatusController.showsOnHover = on }
-        appearanceGroup.add(FormRow(title: String(localized: "Show link address on hover", comment: "A setting in Settings › Appearance: pointing at a link shows where it goes in a small bar in the page's corner."),
-                                    detail: String(localized: "Pointing at a link shows where it goes in the page’s bottom-left corner.", comment: "Explanation under “Show link address on hover” in Settings › Appearance."),
-                                    control: linkStatusToggle))
-        sidebarSide.options = [
-            DropdownButton.Option(title: String(localized: "Left", comment: "A choice for “Sidebar position” in Settings › Appearance: the sidebar along the window's left edge.")),
-            DropdownButton.Option(title: String(localized: "Right", comment: "A choice for “Sidebar position” in Settings › Appearance: the sidebar along the window's right edge.")),
-        ]
-        sidebarSide.onSelect = { index in
-            guard SidebarEdge.allCases.indices.contains(index) else { return }
-            BrowserRootView.sidebarEdge = SidebarEdge.allCases[index]
-        }
-        let sideRow = FormRow(title: String(localized: "Sidebar position", comment: "A setting in Settings › Appearance: which edge of the window the sidebar runs along, Left or Right."),
-                              control: sidebarSide)
-        // 侧边栏 is what people type, though Zigzag says 边栏 (docs/i18n/glossaries/zh-Hans.md): found by it, never shown.
-        sideRow.keywords = String(localized: "sidebar right left side position move", comment: "Words that find the Sidebar position setting with Find a setting in Settings. Not shown.") + " 侧边栏"
-        sidebarLookGroup.add(sideRow)
-        sidebarClosed.options = [
-            DropdownButton.Option(title: String(localized: "Hide it", comment: "A choice for “When the sidebar is closed” in Settings › Appearance: closing the sidebar hides it; the window's edge brings it out.")),
-            DropdownButton.Option(title: String(localized: "Fold it to icons", comment: "A choice for “When the sidebar is closed” in Settings › Appearance: closing the sidebar folds it to a column of icons.")),
-        ]
-        sidebarClosed.onSelect = { index in
-            guard Self.closedForms.indices.contains(index) else { return }
-            BrowserRootView.chooseClosedForm(Self.closedForms[index])
-        }
-        let closedRow = FormRow(title: String(localized: "When the sidebar is closed", comment: "A setting in Settings › Appearance: what the sidebar button and ⌃S close the sidebar to, Hide it or Fold it to icons."),
-                                control: sidebarClosed)
-        closedRow.keywords = String(localized: "sidebar closed fold folded icons hide hidden collapse toggle", comment: "Words that find the When the sidebar is closed setting with Find a setting in Settings. Not shown.") + " 侧边栏"
-        sidebarLookGroup.add(closedRow)
-        // A fold or hide from the View menu or a drag changes it too, with Settings open.
-        closedToken = NotificationCenter.default.addObserver(forName: BrowserRootView.closedFormChanged, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated {
-                self?.sidebarClosed.selectedIndex = Self.closedForms.firstIndex(of: BrowserRootView.closedForm) ?? 0
-            }
-        }
-        doubleClickTabToggle.onChange = { on in SidebarView.doubleClickOpensNewTab = on }
-        let doubleClickRow = FormRow(title: String(localized: "Double-click the sidebar for a new tab", comment: "A setting in Settings › Appearance."),
-                                     detail: String(localized: "A double-click on the empty space below your tabs opens a new tab. Turned off, it zooms the window, as a title bar does.", comment: "Explanation under “Double-click the sidebar for a new tab” in Settings › Appearance."),
-                                     control: doubleClickTabToggle)
-        doubleClickRow.keywords = String(localized: "double click new tab empty space zoom", comment: "Words that find the Double-click the sidebar for a new tab setting with Find a setting in Settings. Not shown.") + " 侧边栏 双击"
-        // The View menu moves it too, with Settings open.
-        sideToken = NotificationCenter.default.addObserver(forName: BrowserRootView.sidebarSideChanged, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated {
-                self?.sidebarSide.selectedIndex = SidebarEdge.allCases.firstIndex(of: BrowserRootView.sidebarEdge) ?? 0
-            }
-        }
-        // As macOS's System Settings › Appearance › Sidebar icon size, and a size of your own (#361): Medium as
-        // Zigzag has always been.
-        sidebarSize.options = Tokens.Sidebar.Size.allCases.map { size in
-            let title = switch size {
-            case .small: String(localized: "Small", comment: "A choice for “Sidebar size” in Settings › Appearance.")
-            case .medium: String(localized: "Medium", comment: "A choice for “Sidebar size” in Settings › Appearance: the usual size.")
-            case .large: String(localized: "Large", comment: "A choice for “Sidebar size” in Settings › Appearance.")
-            case .custom: String(localized: "Custom", comment: "A choice for “Sidebar size” in Settings › Appearance: a percentage of Medium that you set.")
-            }
-            return DropdownButton.Option(title: title)
-        }
-        sidebarSizeStepper.steps = Tokens.Sidebar.customSteps
-        sidebarSizeStepper.reset = { 1 }
-        sidebarSizeStepper.lessTip = String(localized: "Smaller Sidebar", comment: "Tooltip of the − button on the Sidebar size row of Settings › Appearance: a smaller size of your own.")
-        sidebarSizeStepper.moreTip = String(localized: "Larger Sidebar", comment: "Tooltip of the + button on the Sidebar size row of Settings › Appearance: a larger size of your own.")
-        sidebarSizeStepper.resetTip = String(localized: "Usual Size", comment: "Tooltip of the percentage on the Sidebar size row of Settings › Appearance: sets the size of your own back to 100%.")
-        sidebarSizeStepper.typingTip = nil
-        sidebarSizeStepper.percentName = String(localized: "Sidebar size %@, Usual Size", comment: "VoiceOver name of the percentage on the Sidebar size row of Settings › Appearance: the size now, then what pressing it does.")
-        sidebarSizeStepper.onChange = { value in Tokens.Sidebar.customScale = value }
-        let sizeControls = NSStackView(views: [sidebarSize, sidebarSizeStepper])
-        sizeControls.spacing = Tokens.Space.x2
-        sizeControls.alignment = .centerY
-        sizeControls.detachesHiddenViews = true
-        let sizeRow = FormRow(title: String(localized: "Sidebar size", comment: "A setting in Settings › Appearance: how large the sidebar's tabs, folders, space names, favorites and address are, as macOS's Sidebar icon size."),
-                              detail: String(localized: "The size of the tabs, folders, favorites and address. To make everything on your Mac larger, use Larger Text in System Settings › Displays.",
-                                             comment: "Explanation under “Sidebar size” in Settings › Appearance. Larger Text and System Settings › Displays are macOS's own names."),
-                              control: sizeControls)
-        sidebarSizeRow = sizeRow
-        // The menu and the percentage both set the size; the row shows whichever is chosen.
-        sidebarSize.onSelect = { [weak self] index in
-            Tokens.Sidebar.size = Tokens.Sidebar.Size.allCases[index]
-            self?.refreshSidebarSize()
-            self?.laidOutWidth = -1
-            self?.needsLayout = true
-        }
-        // 侧边栏 is what people type, though Zigzag says 边栏 (docs/i18n/glossaries/zh-Hans.md): found by it, never shown.
-        sizeRow.keywords = String(localized: "text size font bigger larger smaller scale zoom interface ui", comment: "Words that find the Sidebar size setting with Find a setting in Settings. Not shown.") + " 侧边栏"
-        sidebarLookGroup.add(sizeRow)
-        sidebarLookGroup.add(doubleClickRow)
-        edgeSidebarToggle.onChange = { [weak self] on in
-            EdgeSidebar.shared.setOn(on)
-            self?.refreshEdgeSidebarOnlyOnItsSpaceAvailability()
-        }
-        let edgeRow = FormRow(title: String(localized: "Sidebar from the screen edge", comment: "A setting in Settings › Appearance: moving the pointer to the screen's edge shows the sidebar over other apps, as the Dock does."),
-                              detail: String(localized: "Push the pointer against the edge of the screen on the sidebar’s side to bring the sidebar out over other apps, and click a tab to go to it. Not on a side the Dock or Stage Manager uses.",
-                                             comment: "Explanation under “Sidebar from the screen edge” in Settings › Appearance."),
-                              control: edgeSidebarToggle)
-        edgeRow.keywords = String(localized: "edge dock hover reveal hidden sidebar over apps corner", comment: "Words that find the Sidebar from the screen edge setting with Find a setting in Settings. Not shown.")
-        sidebarLookGroup.add(edgeRow)
-        edgeSidebarOnlyOnItsSpaceToggle.onChange = { on in EdgeSidebar.shared.setOnlyOnItsSpace(on) }
-        let onlyOnItsSpaceRow = FormRow(
-            title: String(localized: "Only on its window’s Space",
-                          comment: "A setting in Settings › Appearance, under Sidebar from the screen edge. On: the edge sidebar comes out only on the macOS Space (a desktop, not one of Zigzag's spaces) and display its browser window is on. Off by default."),
-            detail: String(localized: "Comes out only on the Space and display its browser window is on.",
-                           comment: "Explanation under “Only on its window’s Space” in Settings › Appearance. A macOS Space, a desktop, not one of Zigzag's spaces."),
-            control: edgeSidebarOnlyOnItsSpaceToggle)
-        onlyOnItsSpaceRow.keywords = String(localized: "desktop workspace display monitor mission control",
-                                             comment: "Words that find the Only on its window’s Space setting with Find a setting in Settings. Not shown.")
-        onlyOnItsSpaceRow.isAvailable = EdgeSidebar.isOn
-        edgeSidebarOnlyOnItsSpaceRow = onlyOnItsSpaceRow
-        sidebarLookGroup.add(onlyOnItsSpaceRow)
-        shortFloatingToggle.onChange = { on in BrowserRootView.shortFloatingSidebar = on }
-        sidebarLookGroup.add(FormRow(title: String(localized: "Shorter floating sidebar", comment: "A setting in Settings › Appearance: the sidebar that comes out over the page while hidden is shorter than the window."),
-                                    detail: String(localized: "With the sidebar hidden, it comes out over the page at two thirds of the window’s height.", comment: "Explanation under “Shorter floating sidebar” in Settings › Appearance."),
-                                    control: shortFloatingToggle))
-        bookmarksBarToggle.onChange = { on in BookmarksBar.isShown = on }
-        // The Bookmarks menu turns it on and off too, with Settings open.
-        bookmarksBarToken = NotificationCenter.default.addObserver(forName: BookmarksBar.shownChanged, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.bookmarksBarToggle.isOn = BookmarksBar.isShown }
-        }
-        let bookmarksRow = FormRow(title: String(localized: "Bookmarks bar", comment: "A setting in Settings › Appearance: the row of bookmarks over the page."),
-                                   detail: String(localized: "Shows the bookmarks in your Bookmarks Bar in a row over the page. Bookmarks › Show Bookmarks Bar does the same.", comment: "Explanation under “Bookmarks bar” in Settings › Appearance."),
-                                   control: bookmarksBarToggle)
-        bookmarksRow.keywords = String(localized: "bookmarks bar toolbar favorites row saved", comment: "Words that find the Bookmarks bar setting with Find a setting in Settings. Not shown.") + " 书签栏"
-        appearanceGroup.add(bookmarksRow)
-        emptySearchToggle.onChange = { on in EmptyPageOptions.showsSearch = on }
-        let emptySearchRow = FormRow(title: String(localized: "Search on the empty page", comment: "A setting in Settings › Appearance: a search field and the favorites on the page a space shows when no tab is open."),
-                                     detail: String(localized: "With no tab open, the page has a search field and your favorites.", comment: "Explanation under “Search on the empty page” in Settings › Appearance."),
-                                     control: emptySearchToggle)
-        emptySearchRow.keywords = String(localized: "new tab page start home blank search field favorites no tabs", comment: "Words that find the Search on the empty page setting with Find a setting in Settings. Not shown.")
-        appearanceGroup.add(emptySearchRow)
-        largeNamesToggle.onChange = { on in SpaceHeaderView.isLarge = on }
-        sidebarLookGroup.add(FormRow(title: String(localized: "Large space names", comment: "A setting in Settings › Appearance."),
-                                    detail: String(localized: "Shows the space’s name large and light above its tabs. When off, it’s a plain heading.", comment: "Explanation under “Large space names” in Settings › Appearance."),
-                                    control: largeNamesToggle))
-        tabsLabelToggle.onChange = { on in TabListOptions.showsLabel = on }
-        let labelRow = FormRow(title: String(localized: "Tabs label", comment: "A setting in Settings › Appearance: the word Tabs over the open tabs in the sidebar."),
-                               detail: String(localized: "The word Tabs over your open tabs. When off, a thin line takes its place.", comment: "Explanation under “Tabs label” in Settings › Appearance. “Tabs” is the label's own word in the sidebar."),
-                               control: tabsLabelToggle)
-        labelRow.keywords = String(localized: "sidebar heading title line separator divider clear", comment: "Words that find the Tabs label setting with Find a setting in Settings. Not shown.") + " 侧边栏"
-        sidebarLookGroup.add(labelRow)
-        newTabRowToggle.onChange = { on in TabListOptions.showsNewTabRow = on }
-        let newTabRowRow = FormRow(title: String(localized: "New Tab row", comment: "A setting in Settings › Appearance: the New Tab row over the open tabs in the sidebar."),
-                                   detail: String(localized: "The New Tab row over your open tabs. When off, it shows only in a space with no tabs.", comment: "Explanation under “New Tab row” in Settings › Appearance."),
-                                   control: newTabRowToggle)
-        newTabRowRow.keywords = String(localized: "sidebar new tab button plus add hide", comment: "Words that find the New Tab row setting with Find a setting in Settings. Not shown.") + " 侧边栏"
-        sidebarLookGroup.add(newTabRowRow)
-        favoritesPerRow.options = FavoritesView.perRowChoices.map { count in
-            DropdownButton.Option(title: count == 0 ? String(localized: "Automatic", comment: "A choice for “Favorites per row” in Settings › Appearance: as many as fit the sidebar's width.") : count.formatted())
-        }
-        favoritesPerRow.onSelect = { index in FavoritesView.perRow = FavoritesView.perRowChoices[index] }
-        sidebarLookGroup.add(FormRow(title: String(localized: "Favorites per row", comment: "A setting in Settings › Appearance: how many favorites' tiles sit side by side in the sidebar."),
-                                    detail: String(localized: "Automatic fits fewer, larger ones in a narrow sidebar.", comment: "Explanation under “Favorites per row” in Settings › Appearance."),
-                                    control: favoritesPerRow))
-        pinnedTilesToggle.onChange = { on in SidebarView.pinnedTabsAsTiles = on }
-        sidebarLookGroup.add(FormRow(title: String(localized: "Pinned tabs as tiles", comment: "A setting in Settings › Appearance: pinned tabs show as small tiles like the favorites' instead of rows."),
-                                    detail: String(localized: "Pinned tabs outside folders show as tiles under your favorites.", comment: "Explanation under “Pinned tabs as tiles” in Settings › Appearance."),
-                                    control: pinnedTilesToggle))
+        addressLookGroup.add(starRow)
         // Default zoom for sites without their own, as in Chrome and Safari.
         pageZoom.options = ZoomLevels.steps.map { DropdownButton.Option(title: ZoomLevels.percent($0)) }
         pageZoom.onSelect = { index in ZoomLevels.defaultZoom = ZoomLevels.steps[index] }
@@ -2646,19 +2535,161 @@ final class SettingsView: NSView, NSTextFieldDelegate {
         picturesRow.keywords = String(localized: "pdf images photos dim dimmed gray grayscale black and white night dark mode", comment: "Words that find the Pictures in dark PDFs setting with Find a setting in Settings. Not shown.")
         websitesLookGroup.add(picturesRow)
         refreshPureBlack()
-        dockIconToggle.onChange = { on in AppIconTint.isOn = on }
-        let dockIconRow = FormRow(title: String(localized: "Dock icon follows the space", comment: "A setting in Settings › Appearance: Zigzag's icon in the Dock takes the color of the space in front."),
-                                  detail: String(localized: "Zigzag’s icon in the Dock and the app switcher takes the color of the space you’re in. Private windows leave it as it is.",
-                                                 comment: "Explanation under “Dock icon follows the space” in Settings › Appearance."),
-                                  control: dockIconToggle)
-        dockIconRow.keywords = String(localized: "app icon dock color tint command tab switcher", comment: "Words that find the Dock icon follows the space setting with Find a setting in Settings. Not shown.")
-        appearanceGroup.add(dockIconRow)
-        motionToggle.onChange = { on in Tokens.Motion.reducesMotionHere = on }
-        let motionRow = FormRow(title: String(localized: "Reduce motion", comment: "A setting in Settings › Appearance."),
-                                control: motionToggle)
-        self.motionRow = motionRow
-        appearanceGroup.add(motionRow)
+        linkStatusToggle.onChange = { on in LinkStatusController.showsOnHover = on }
+        websitesLookGroup.add(FormRow(title: String(localized: "Show link address on hover", comment: "A setting in Settings › Appearance: pointing at a link shows where it goes in a small bar in the page's corner."),
+                                    detail: String(localized: "Pointing at a link shows where it goes in the page’s bottom-left corner.", comment: "Explanation under “Show link address on hover” in Settings › Appearance."),
+                                    control: linkStatusToggle))
         refreshMotion()
+    }
+
+    /// Sidebar.
+    private func buildSidebar() {
+        sidebarSide.options = [
+            DropdownButton.Option(title: String(localized: "Left", comment: "A choice for “Sidebar position” in Settings › Sidebar: the sidebar along the window's left edge.")),
+            DropdownButton.Option(title: String(localized: "Right", comment: "A choice for “Sidebar position” in Settings › Sidebar: the sidebar along the window's right edge.")),
+        ]
+        sidebarSide.onSelect = { index in
+            guard SidebarEdge.allCases.indices.contains(index) else { return }
+            BrowserRootView.sidebarEdge = SidebarEdge.allCases[index]
+        }
+        let sideRow = FormRow(title: String(localized: "Sidebar position", comment: "A setting in Settings › Sidebar: which edge of the window the sidebar runs along, Left or Right."),
+                              control: sidebarSide)
+        // 侧边栏 is what people type, though Zigzag says 边栏 (docs/i18n/glossaries/zh-Hans.md): found by it, never shown.
+        sideRow.keywords = String(localized: "sidebar right left side position move", comment: "Words that find the Sidebar position setting with Find a setting in Settings. Not shown.") + " 侧边栏"
+        sidebarLookGroup.add(sideRow)
+        sidebarClosed.options = [
+            DropdownButton.Option(title: String(localized: "Hide it", comment: "A choice for “When the sidebar is closed” in Settings › Sidebar: closing the sidebar hides it; the window's edge brings it out.")),
+            DropdownButton.Option(title: String(localized: "Fold it to icons", comment: "A choice for “When the sidebar is closed” in Settings › Sidebar: closing the sidebar folds it to a column of icons.")),
+        ]
+        sidebarClosed.onSelect = { index in
+            guard Self.closedForms.indices.contains(index) else { return }
+            BrowserRootView.chooseClosedForm(Self.closedForms[index])
+        }
+        let closedRow = FormRow(title: String(localized: "When the sidebar is closed", comment: "A setting in Settings › Sidebar: what the sidebar button and ⌃S close the sidebar to, Hide it or Fold it to icons."),
+                                control: sidebarClosed)
+        closedRow.keywords = String(localized: "sidebar closed fold folded icons hide hidden collapse toggle", comment: "Words that find the When the sidebar is closed setting with Find a setting in Settings. Not shown.") + " 侧边栏"
+        sidebarLookGroup.add(closedRow)
+        // A fold or hide from the View menu or a drag changes it too, with Settings open.
+        closedToken = NotificationCenter.default.addObserver(forName: BrowserRootView.closedFormChanged, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.sidebarClosed.selectedIndex = Self.closedForms.firstIndex(of: BrowserRootView.closedForm) ?? 0
+            }
+        }
+        // The View menu moves it too, with Settings open.
+        sideToken = NotificationCenter.default.addObserver(forName: BrowserRootView.sidebarSideChanged, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.sidebarSide.selectedIndex = SidebarEdge.allCases.firstIndex(of: BrowserRootView.sidebarEdge) ?? 0
+            }
+        }
+        // As macOS's System Settings › Appearance › Sidebar icon size, and a size of your own (#361): Medium as
+        // Zigzag has always been.
+        sidebarSize.options = Tokens.Sidebar.Size.allCases.map { size in
+            let title = switch size {
+            case .small: String(localized: "Small", comment: "A choice for “Sidebar size” in Settings › Sidebar.")
+            case .medium: String(localized: "Medium", comment: "A choice for “Sidebar size” in Settings › Sidebar: the usual size.")
+            case .large: String(localized: "Large", comment: "A choice for “Sidebar size” in Settings › Sidebar.")
+            case .custom: String(localized: "Custom", comment: "A choice for “Sidebar size” in Settings › Sidebar: a percentage of Medium that you set.")
+            }
+            return DropdownButton.Option(title: title)
+        }
+        sidebarSizeStepper.steps = Tokens.Sidebar.customSteps
+        sidebarSizeStepper.reset = { 1 }
+        sidebarSizeStepper.lessTip = String(localized: "Smaller Sidebar", comment: "Tooltip of the − button on the Sidebar size row of Settings › Sidebar: a smaller size of your own.")
+        sidebarSizeStepper.moreTip = String(localized: "Larger Sidebar", comment: "Tooltip of the + button on the Sidebar size row of Settings › Sidebar: a larger size of your own.")
+        sidebarSizeStepper.resetTip = String(localized: "Usual Size", comment: "Tooltip of the percentage on the Sidebar size row of Settings › Sidebar: sets the size of your own back to 100%.")
+        sidebarSizeStepper.typingTip = nil
+        sidebarSizeStepper.percentName = String(localized: "Sidebar size %@, Usual Size", comment: "VoiceOver name of the percentage on the Sidebar size row of Settings › Sidebar: the size now, then what pressing it does.")
+        sidebarSizeStepper.onChange = { value in Tokens.Sidebar.customScale = value }
+        let sizeControls = NSStackView(views: [sidebarSize, sidebarSizeStepper])
+        sizeControls.spacing = Tokens.Space.x2
+        sizeControls.alignment = .centerY
+        sizeControls.detachesHiddenViews = true
+        let sizeRow = FormRow(title: String(localized: "Sidebar size", comment: "A setting in Settings › Sidebar: how large the sidebar's tabs, folders, space names, favorites and address are, as macOS's Sidebar icon size."),
+                              detail: String(localized: "The size of the tabs, folders, favorites and address. To make everything on your Mac larger, use Larger Text in System Settings › Displays.",
+                                             comment: "Explanation under “Sidebar size” in Settings › Sidebar. Larger Text and System Settings › Displays are macOS's own names."),
+                              control: sizeControls)
+        sidebarSizeRow = sizeRow
+        // The menu and the percentage both set the size; the row shows whichever is chosen.
+        sidebarSize.onSelect = { [weak self] index in
+            Tokens.Sidebar.size = Tokens.Sidebar.Size.allCases[index]
+            self?.refreshSidebarSize()
+            self?.laidOutWidth = -1
+            self?.needsLayout = true
+        }
+        // 侧边栏 is what people type, though Zigzag says 边栏 (docs/i18n/glossaries/zh-Hans.md): found by it, never shown.
+        sizeRow.keywords = String(localized: "text size font bigger larger smaller scale zoom interface ui", comment: "Words that find the Sidebar size setting with Find a setting in Settings. Not shown.") + " 侧边栏"
+        sidebarLookGroup.add(sizeRow)
+        shortFloatingToggle.onChange = { on in BrowserRootView.shortFloatingSidebar = on }
+        sidebarLookGroup.add(FormRow(title: String(localized: "Shorter floating sidebar", comment: "A setting in Settings › Sidebar: the sidebar that comes out over the page while hidden is shorter than the window."),
+                                    detail: String(localized: "With the sidebar hidden, it comes out over the page at two thirds of the window’s height.", comment: "Explanation under “Shorter floating sidebar” in Settings › Sidebar."),
+                                    control: shortFloatingToggle))
+        spaceNamesToggle.onChange = { [weak self] on in
+            SpaceHeaderView.isShown = on
+            self?.refreshLargeNames()
+        }
+        let namesRow = FormRow(title: String(localized: "Space names", comment: "A setting in Settings › Sidebar: the space's name over its tabs in the sidebar. A switch, on unless turned off."),
+                               detail: String(localized: "The space’s name above its tabs. When off, the tabs move up into its place.", comment: "Explanation under “Space names” in Settings › Sidebar."),
+                               control: spaceNamesToggle)
+        namesRow.keywords = String(localized: "sidebar space name title label heading hide show", comment: "Words that find the Space names setting with Find a setting in Settings. Not shown.") + " 侧边栏"
+        sidebarListGroup.add(namesRow)
+        largeNamesToggle.onChange = { on in SpaceHeaderView.isLarge = on }
+        let largeRow = FormRow(title: String(localized: "Large space names", comment: "A setting in Settings › Sidebar."),
+                               detail: String(localized: "Shows the space’s name large and light above its tabs. When off, it’s a plain heading.", comment: "Explanation under “Large space names” in Settings › Sidebar."),
+                               control: largeNamesToggle)
+        largeNamesRow = largeRow
+        largeRow.isAvailable = SpaceHeaderView.isShown
+        sidebarListGroup.add(largeRow)
+        tabsLabelToggle.onChange = { on in TabListOptions.showsLabel = on }
+        let labelRow = FormRow(title: String(localized: "Tabs label", comment: "A setting in Settings › Sidebar: the word Tabs over the open tabs in the sidebar."),
+                               detail: String(localized: "The word Tabs over your open tabs. When off, a thin line takes its place.", comment: "Explanation under “Tabs label” in Settings › Sidebar. “Tabs” is the label's own word in the sidebar."),
+                               control: tabsLabelToggle)
+        labelRow.keywords = String(localized: "sidebar heading title line separator divider clear", comment: "Words that find the Tabs label setting with Find a setting in Settings. Not shown.") + " 侧边栏"
+        sidebarListGroup.add(labelRow)
+        newTabRowToggle.onChange = { on in TabListOptions.showsNewTabRow = on }
+        let newTabRowRow = FormRow(title: String(localized: "New Tab row", comment: "A setting in Settings › Sidebar: the New Tab row over the open tabs in the sidebar."),
+                                   detail: String(localized: "The New Tab row over your open tabs. When off, it shows only in a space with no tabs.", comment: "Explanation under “New Tab row” in Settings › Sidebar."),
+                                   control: newTabRowToggle)
+        newTabRowRow.keywords = String(localized: "sidebar new tab button plus add hide", comment: "Words that find the New Tab row setting with Find a setting in Settings. Not shown.") + " 侧边栏"
+        sidebarListGroup.add(newTabRowRow)
+        favoritesPerRow.options = FavoritesView.perRowChoices.map { count in
+            DropdownButton.Option(title: count == 0 ? String(localized: "Automatic", comment: "A choice for “Favorites per row” in Settings › Sidebar: as many as fit the sidebar's width.") : count.formatted())
+        }
+        favoritesPerRow.onSelect = { index in FavoritesView.perRow = FavoritesView.perRowChoices[index] }
+        sidebarListGroup.add(FormRow(title: String(localized: "Favorites per row", comment: "A setting in Settings › Sidebar: how many favorites' tiles sit side by side in the sidebar."),
+                                    detail: String(localized: "Automatic fits fewer, larger ones in a narrow sidebar.", comment: "Explanation under “Favorites per row” in Settings › Sidebar."),
+                                    control: favoritesPerRow))
+        pinnedTilesToggle.onChange = { on in SidebarView.pinnedTabsAsTiles = on }
+        sidebarListGroup.add(FormRow(title: String(localized: "Pinned tabs as tiles", comment: "A setting in Settings › Sidebar: pinned tabs show as small tiles like the favorites' instead of rows."),
+                                    detail: String(localized: "Pinned tabs outside folders show as tiles under your favorites.", comment: "Explanation under “Pinned tabs as tiles” in Settings › Sidebar."),
+                                    control: pinnedTilesToggle))
+        doubleClickTabToggle.onChange = { on in SidebarView.doubleClickOpensNewTab = on }
+        let doubleClickRow = FormRow(title: String(localized: "Double-click the sidebar for a new tab", comment: "A setting in Settings › Sidebar."),
+                                     detail: String(localized: "A double-click on the empty space below your tabs opens a new tab. Turned off, it zooms the window, as a title bar does.", comment: "Explanation under “Double-click the sidebar for a new tab” in Settings › Sidebar."),
+                                     control: doubleClickTabToggle)
+        doubleClickRow.keywords = String(localized: "double click new tab empty space zoom", comment: "Words that find the Double-click the sidebar for a new tab setting with Find a setting in Settings. Not shown.") + " 侧边栏 双击"
+        sidebarListGroup.add(doubleClickRow)
+        edgeSidebarToggle.onChange = { [weak self] on in
+            EdgeSidebar.shared.setOn(on)
+            self?.refreshEdgeSidebarOnlyOnItsSpaceAvailability()
+        }
+        let edgeRow = FormRow(title: String(localized: "Sidebar from the screen edge", comment: "A setting in Settings › Sidebar: moving the pointer to the screen's edge shows the sidebar over other apps, as the Dock does."),
+                              detail: String(localized: "Push the pointer against the edge of the screen on the sidebar’s side to bring the sidebar out over other apps, and click a tab to go to it. Not on a side the Dock or Stage Manager uses.",
+                                             comment: "Explanation under “Sidebar from the screen edge” in Settings › Sidebar."),
+                              control: edgeSidebarToggle)
+        edgeRow.keywords = String(localized: "edge dock hover reveal hidden sidebar over apps corner", comment: "Words that find the Sidebar from the screen edge setting with Find a setting in Settings. Not shown.")
+        sidebarEdgeGroup.add(edgeRow)
+        edgeSidebarOnlyOnItsSpaceToggle.onChange = { on in EdgeSidebar.shared.setOnlyOnItsSpace(on) }
+        let onlyOnItsSpaceRow = FormRow(
+            title: String(localized: "Only on its window’s Space",
+                          comment: "A setting in Settings › Sidebar, under Sidebar from the screen edge. On: the edge sidebar comes out only on the macOS Space (a desktop, not one of Zigzag's spaces) and display its browser window is on. Off by default."),
+            detail: String(localized: "Comes out only on the Space and display its browser window is on.",
+                           comment: "Explanation under “Only on its window’s Space” in Settings › Sidebar. A macOS Space, a desktop, not one of Zigzag's spaces."),
+            control: edgeSidebarOnlyOnItsSpaceToggle)
+        onlyOnItsSpaceRow.keywords = String(localized: "desktop workspace display monitor mission control",
+                                             comment: "Words that find the Only on its window’s Space setting with Find a setting in Settings. Not shown.")
+        onlyOnItsSpaceRow.isAvailable = EdgeSidebar.isOn
+        edgeSidebarOnlyOnItsSpaceRow = onlyOnItsSpaceRow
+        sidebarEdgeGroup.add(onlyOnItsSpaceRow)
     }
 
     /// Tabs.
@@ -2705,7 +2736,7 @@ final class SettingsView: NSView, NSTextFieldDelegate {
         movingGroup.add(vimKeysRow)
         nestToggle.onChange = { on in TabManager.nestsOpenedLinks = on }
         let nestRow = FormRow(title: String(localized: "Open ⌘-clicked links under their tab", comment: "A setting in Settings › Tabs: a link opened in a new tab goes in the sidebar nested under the tab it came from. ⌘ is the Command key."),
-                              detail: String(localized: "Drag a tab out to make it a tab of its own.", comment: "Explanation under “Open ⌘-clicked links under their tab” in Settings › Tabs."),
+                              detail: String(localized: "They’re nested under the tab they came from. Drag one out to make it a tab of its own.", comment: "Explanation under “Open ⌘-clicked links under their tab” in Settings › Tabs."),
                               control: nestToggle)
         nestRow.keywords = String(localized: "nested tree child command click", comment: "Words that find the Open ⌘-clicked links under their tab setting with Find a setting in Settings. Not shown.")
         tabsGroup.add(nestRow)
@@ -2961,8 +2992,52 @@ final class SettingsView: NSView, NSTextFieldDelegate {
                               control: autohideMiniChromeToggle))
         inPageMiniToggle.onChange = { on in InPageMiniSettings.isEnabled = on }
         miniGroup.add(FormRow(title: String(localized: "Open ⇧-clicked links in the page", comment: "A setting in Settings › Zigzag Mini."),
-                              detail: String(localized: "The Mini opens over the page you clicked from, and Expand makes it a window. When off, ⇧-clicked links open in a Mini window.", comment: "Explanation under “Open ⇧-clicked links in the page” in Settings › Zigzag Mini."),
+                              detail: String(localized: "The Mini opens over the page you clicked from, and its Open in Window button makes it a window. When off, ⇧-clicked links open in a Mini window.", comment: "Explanation under “Open ⇧-clicked links in the page” in Settings › Zigzag Mini."),
                               control: inPageMiniToggle))
+
+        previewStyle.options = LinkPreviewPresentation.allCases.map { mode in
+            let title = switch mode {
+            case .popover: String(localized: "Beside the Link", comment: "A choice for “Link preview” in Settings › Zigzag Mini: a small page beside the link.")
+            case .inPageMini: String(localized: "In-Page Mini", comment: "A choice for “Link preview” in Settings › Zigzag Mini: a Mini over the page. Also the tooltip of the button that turns a preview beside a link into one.")
+            case .standaloneMini: String(localized: "Mini Window", comment: "A choice for “Link preview” in Settings › Zigzag Mini: a Mini in a window of its own.")
+            case .off: String(localized: "Off", comment: "A choice for “Link preview” in Settings › Zigzag Mini: links keep the Mac's own preview.")
+            }
+            return DropdownButton.Option(title: title)
+        }
+        previewStyle.onSelect = { [weak self] index in
+            LinkPreviewPresentation.allCases[index].select()
+            self?.refreshPreviewSettings()
+        }
+        miniGroup.add(FormRow(title: String(localized: "Link preview", comment: "A setting in Settings › Zigzag Mini: where the page of a link you use Look Up on shows."),
+                              detail: String(localized: "Force click a link, or tap it with three fingers, to preview its page. Your Mac’s trackpad settings choose which. Off keeps the Mac’s own preview.", comment: "Explanation under “Link preview” in Settings › Zigzag Mini."),
+                              control: previewStyle))
+        previewClick.options = LinkPreviewActivation.allCases.map { behavior in
+            let title = switch behavior {
+            case .singleClick: String(localized: "Open in New Tab", comment: "A choice for “Clicking a preview” in Settings › Zigzag Mini: a click opens the preview as a tab.")
+            case .interactive: String(localized: "Interact with Page", comment: "A choice for “Clicking a preview” in Settings › Zigzag Mini: clicks go to the page.")
+            }
+            return DropdownButton.Option(title: title)
+        }
+        previewClick.onSelect = { index in
+            LinkPreviewPresentation.selected().setActivation(LinkPreviewActivation.allCases[index])
+        }
+        let clickRow = FormRow(title: String(localized: "Clicking a preview", comment: "A setting in Settings › Zigzag Mini: what a click on a link preview does."),
+                              detail: String(localized: "A click opens the preview as a tab, or works as on any page. Each preview style remembers its own choice.", comment: "Explanation under “Clicking a preview” in Settings › Zigzag Mini."),
+                              control: previewClick)
+        previewClickRow = clickRow
+        miniGroup.add(clickRow)
+        refreshPreviewSettings()
+    }
+
+    private func refreshPreviewSettings() {
+        let mode = LinkPreviewPresentation.selected()
+        previewStyle.selectedIndex = LinkPreviewPresentation.allCases.firstIndex(of: mode) ?? 0
+        previewClick.selectedIndex = LinkPreviewActivation.allCases.firstIndex(of: mode.activation()) ?? 0
+        // Off has no preview to click.
+        guard let previewClickRow, previewClickRow.isAvailable == (mode == .off) else { return }
+        previewClickRow.isAvailable = mode != .off
+        laidOutWidth = -1
+        needsLayout = true
     }
 
     /// Network: the profile's proxy.
@@ -3134,7 +3209,7 @@ final class SettingsView: NSView, NSTextFieldDelegate {
         aiAppsToken = MCPService.changed.observe { [weak self] in self?.refreshAIApps() }
         scriptJavaScriptToggle.onChange = { on in Scripting.allowsJavaScript = on }
         let scriptRow = FormRow(title: String(localized: "Allow JavaScript from Apple Events", comment: "A setting in Settings › Automation, under Scripts, as Safari names it."),
-                                detail: String(localized: "Scripts and apps you allow in Privacy & Security › Automation can then read and change any page you have open, signed in or not. Never in private windows.",
+                                detail: String(localized: "Scripts and apps you allow in System Settings › Privacy & Security › Automation can then read and change any page you have open, signed in or not. Never in private windows.",
                                                comment: "Explanation under “Allow JavaScript from Apple Events” in Settings › Automation."),
                                 control: scriptJavaScriptToggle)
         scriptRow.keywords = String(localized: "applescript osascript shortcuts apple events", comment: "Words that find the Allow JavaScript from Apple Events setting with Find a setting in Settings. Not shown.")
@@ -4453,7 +4528,7 @@ final class SettingsView: NSView, NSTextFieldDelegate {
         alwaysGroup.removeAllRows()
         let system = Locale.Language(identifier: Locale.preferredLanguages.first ?? "en")
         let systemName = PageTranslator.name(of: system)
-        translateInto.options = [DropdownButton.Option(title: String(localized: "\(systemName) (System)",
+        translateInto.options = [DropdownButton.Option(title: String(localized: "System (\(systemName))",
                                                                      comment: "The first choice of Translate pages into, in Settings › Translation: the Mac's language, by name."), image: nil)]
             + languages.map { DropdownButton.Option(title: $0.name, image: nil) }
         translateInto.selectedIndex = PageTranslator.chosenLanguage.flatMap { chosen in languages.firstIndex { $0.id == chosen }.map { $0 + 1 } } ?? 0
@@ -4491,8 +4566,8 @@ final class SettingsView: NSView, NSTextFieldDelegate {
                 title = site
                 icon = URL(string: "https://\(site)").flatMap { FaviconStore.shared.cachedIcon(for: $0) } ?? SettingsIcon.symbol("globe")
             }
-            let remove = PillButton(title: String(localized: "Remove", comment: "Button on a row in Settings › Developer: takes the site or the page size off its list."))
-            remove.setAccessibilityLabel(String(localized: "Remove \(title)", comment: "VoiceOver name of the Remove button on a row in Settings › Developer: a site, like localhost, or a page size, like iPhone."))
+            let remove = IconButton(symbol: "xmark", size: .compact,
+                                    toolTip: String(localized: "Remove \(title)", comment: "Tooltip of the × on a row in Settings: takes a site, a language, a page size or a local server, by name, off its list."))
             remove.onClick = { [weak self] _ in
                 choices.remove(entry)
                 self?.reloadTranslation()
@@ -4703,6 +4778,7 @@ final class SettingsView: NSView, NSTextFieldDelegate {
 
     #if DEBUG
     /// The titles of the rows a search shows, from every section.
+    func debugHeadings(of pane: SettingsPane) -> [String?] { groups(of: pane).map(\.title) }
     var debugFound: [String] {
         SettingsPane.allCases.flatMap { groups(of: $0) }.flatMap { $0.group.rows }.filter { !$0.isHidden }
             .flatMap { row -> [String] in
@@ -4956,11 +5032,11 @@ final class SettingsView: NSView, NSTextFieldDelegate {
     /// How many times the page has been laid out, for a check that it isn't laid out more than it needs.
     private(set) var debugLayouts = 0
     /// Each heading's controls and label as last laid out, by heading.
-    private(set) var debugHeadingControls: [String: (controls: NSRect, label: NSRect, inset: CGFloat)] = [:]
-    /// The space from a heading's controls to the top of its group, and from its label, less any inset the group asked for.
+    private(set) var debugHeadingControls: [String: (controls: NSRect, label: NSRect)] = [:]
+    /// The space from a heading's controls to the top of its group, and from its label.
     func debugHeadingGaps(_ heading: String) -> (controls: CGFloat, label: CGFloat)? {
         guard let parts = debugHeadingControls[heading], let group = groups(of: pane).first(where: { $0.title == heading })?.group else { return nil }
-        return (group.frame.minY - parts.inset - parts.controls.maxY, group.frame.minY - parts.inset - parts.label.maxY)
+        return (group.frame.minY - parts.controls.maxY, group.frame.minY - parts.label.maxY)
     }
 
     var debugState: [String: Any] {
@@ -4983,8 +5059,12 @@ final class SettingsView: NSView, NSTextFieldDelegate {
     // The groups' headings, each said once for the page and its search.
     private static var webAppsHeading: String { String(localized: "Installed Apps", comment: "A heading in Settings › General: the sites installed as apps with File › Install as App.") }
     private static var yourDataHeading: String { String(localized: "Your Data", comment: "A heading in Settings › General, over Sync with iCloud, Import from another browser and Export your data.") }
-    private static var sidebarHeading: String { String(localized: "Sidebar", comment: "A heading in Settings › Appearance, over the settings for how the sidebar looks and behaves.") }
+    private static var windowLookHeading: String { String(localized: "Window", comment: "A heading in Settings › Appearance, over Borderless page, Bookmarks bar and Reduce motion: the window itself.") }
+    private static var addressLookHeading: String { String(localized: "Address Bar", comment: "A heading in Settings › Appearance, over where the address bar is and what it shows.") }
     private static var websitesHeading: String { String(localized: "Websites", comment: "A heading in Settings › Appearance, over Page zoom and Dark pages: how websites look.") }
+    private static var sidebarLayoutHeading: String { String(localized: "Layout", comment: "A heading in Settings › Sidebar, over the sidebar's position and size.") }
+    private static var sidebarListHeading: String { String(localized: "Spaces & Tabs", comment: "A heading in Settings › Sidebar, over what the sidebar shows of a space: its name, tabs and favorites.") }
+    private static var sidebarEdgeHeading: String { String(localized: "Screen Edge", comment: "A heading in Settings › Sidebar, over the sidebar that comes out from the edge of the screen over other apps.") }
     private static var movingHeading: String { String(localized: "Moving Around", comment: "A heading in Settings › Tabs, over ⌃Tab, Vim keys, swiping, pinching and scrolling: how you move between tabs and pages.") }
     private static var backgroundTabsHeading: String { String(localized: "Background Tabs", comment: "A heading in Settings › Tabs, over archiving unused tabs and putting busy ones to sleep.") }
     private static var videoHeading: String { String(localized: "Video", comment: "A heading in Settings › Tabs, over the mini player and full screen video settings.") }
@@ -5057,7 +5137,8 @@ final class SettingsView: NSView, NSTextFieldDelegate {
         switch pane {
         case .general: [(nil, generalGroup), (Self.yourDataHeading, yourDataGroup)] + (webAppsGroup.rows.isEmpty ? [] : [(Self.webAppsHeading, webAppsGroup)]) + [(Self.updatesHeading, versionGroup)]
         case .downloads: [(nil, downloadPlaceGroup), (Self.downloadTypesHeading, downloadTypesGroup), (Self.downloadRulesHeading, downloadRulesGroup)] + (DownloadRulesStore.shared.rules.isEmpty ? [] : [(nil, downloadTestGroup)])
-        case .appearance: [(nil, appearanceGroup), (Self.sidebarHeading, sidebarLookGroup), (Self.websitesHeading, websitesLookGroup)]
+        case .appearance: [(Self.windowLookHeading, windowLookGroup), (Self.addressLookHeading, addressLookGroup), (Self.websitesHeading, websitesLookGroup)]
+        case .sidebar: [(Self.sidebarLayoutHeading, sidebarLookGroup), (Self.sidebarListHeading, sidebarListGroup), (Self.sidebarEdgeHeading, sidebarEdgeGroup)]
         case .tabs: [(nil, tabsGroup), (Self.movingHeading, movingGroup), (Self.backgroundTabsHeading, backgroundTabsGroup), (Self.videoHeading, videoGroup)]
         case .search: [(nil, searchGroup), (Self.searchIncludesHeading, searchIncludesGroup), (Self.yourSitesHeading, siteSearchGroup), (Self.learnedSitesHeading, learnedSiteGroup), (Self.builtInSitesHeading, builtInSiteGroup)]
         case .mini: [(nil, miniGroup)]
@@ -5130,7 +5211,7 @@ final class SettingsView: NSView, NSTextFieldDelegate {
 
         // A section: a quiet label low in its slot, standing in for a divider, then the group. A button that acts on the
         // whole group (New Space, Reset All) sits at the label's right, lined up with the rows' own controls.
-        func section(_ title: String?, _ group: FormGroup, accessory: NSView? = nil, groupTopInset: CGFloat = 0) {
+        func section(_ title: String?, _ group: FormGroup, accessory: NSView? = nil) {
             var accessory = accessory
             // The sites' list has its search and Remove All by its heading, narrower on a narrow page.
             if group === siteDataGroup {
@@ -5160,10 +5241,9 @@ final class SettingsView: NSView, NSTextFieldDelegate {
                 // Controls taller than the label keep the heading gap below their own bottom too.
                 y = max(y + slot, (accessory?.frame.maxY ?? 0) + Tokens.Space.x2)
                 #if DEBUG
-                debugHeadingControls[title ?? ""] = accessory.map { ($0.frame, label.frame, groupTopInset) }
+                debugHeadingControls[title ?? ""] = accessory.map { ($0.frame, label.frame) }
                 #endif
             }
-            y += groupTopInset
             group.frame = NSRect(x: pad, y: y, width: contentWidth, height: group.fittingHeight(for: contentWidth))
             group.needsLayout = true
             place(group)
@@ -5241,7 +5321,7 @@ final class SettingsView: NSView, NSTextFieldDelegate {
             // The sentence that explains the list, under it once it has sites; until then it's the list.
             if !SiteSearches.learned.isEmpty { note(Self.learnedExplanation) }
             section(Self.builtInSitesHeading, builtInSiteGroup)
-        case .general, .appearance, .tabs, .mini, .automation, .network:
+        case .general, .appearance, .sidebar, .tabs, .mini, .automation, .network:
             for (title, group) in groups(of: pane) { section(title, group) }
         case .spaces:
             section(nil, newSpacesGroup)
@@ -5275,12 +5355,10 @@ final class SettingsView: NSView, NSTextFieldDelegate {
             section(Self.neverTranslateHeading, neverGroup, accessory: neverReset)
         case .developer:
             section(nil, developerToolsGroup)
-            // Sites rows are one line, while Page Sizes rows carry a second: lower this group so the first Remove
-            // button lines up with Page Sizes.
-            section(Self.developmentSitesHeading, developmentSitesGroup, accessory: addSiteButton, groupTopInset: 7)
+            section(Self.developmentSitesHeading, developmentSitesGroup, accessory: addSiteButton)
             note(String(localized: "A site covers every port and its subdomains: localhost is localhost:3000 and app.localhost too.", comment: "Under the list in Settings › Developer."))
             section(Self.localServersHeading, localServersGroup)
-            section(Self.trustedCertificatesHeading, trustedCertificatesGroup, accessory: trustedCertificatesAddSite, groupTopInset: 7)
+            section(Self.trustedCertificatesHeading, trustedCertificatesGroup, accessory: trustedCertificatesAddSite)
             // Said under the list once it has servers; until then its empty line says how it fills.
             if !CertificateExceptions.rememberedSites(in: profile.id).isEmpty { note(String(localized: "Local servers whose certificate you chose to trust in this profile. Zigzag doesn’t warn again while a server shows that certificate. Removing a server brings the warning back.",
                         comment: "Under Trusted Certificates in Settings › Developer.")) }
@@ -5696,10 +5774,10 @@ final class SettingsView: NSView, NSTextFieldDelegate {
     /// An engine's icon: its site's, or for Custom with no address yet, a plain magnifying glass (never Google's).
     private static func engineIcon(_ engine: SearchEngine) -> NSImage? {
         if engine == .custom, !SearchEngine.isValidTemplate(SearchEngine.customTemplate) {
-            return Tokens.Symbol.image("magnifyingglass", size: Tokens.Symbol.inline)
+            return Tokens.Symbol.image("magnifyingglass", size: Tokens.Symbol.pointSize)
         }
         return FaviconStore.shared.cachedIcon(for: engine.homeURL).map(menuIcon)
-            ?? (engine == .custom ? Tokens.Symbol.image("magnifyingglass", size: Tokens.Symbol.inline) : MenuPanel.placeholder)
+            ?? (engine == .custom ? Tokens.Symbol.image("magnifyingglass", size: Tokens.Symbol.pointSize) : MenuPanel.placeholder)
     }
 
     /// Zigzag's engines, then those extensions give, with the one you search with picked.
@@ -5846,6 +5924,15 @@ final class SettingsView: NSView, NSTextFieldDelegate {
         sidebarLookGroup.needsLayout = true
     }
 
+    /// Large space names is for a name that shows.
+    private func refreshLargeNames() {
+        let shown = SpaceHeaderView.isShown
+        guard let largeNamesRow, largeNamesRow.isAvailable != shown else { return }
+        largeNamesRow.isAvailable = shown
+        laidOutWidth = -1
+        needsLayout = true
+    }
+
     /// Address bar width is for the bar above the page: not there with the address in the sidebar.
     private func refreshAddressWidth() {
         let shown = BrowserRootView.addressBarPlace != .off
@@ -5928,16 +6015,8 @@ final class SettingsView: NSView, NSTextFieldDelegate {
         if isBuilt(.appearance) {
             borderlessToggle.isOn = BrowserRootView.isBorderless
             addressPlaceMenu.selectedIndex = BrowserRootView.addressBarPlace.menuIndex
-            sidebarSide.selectedIndex = SidebarEdge.allCases.firstIndex(of: BrowserRootView.sidebarEdge) ?? 0
-            sidebarClosed.selectedIndex = Self.closedForms.firstIndex(of: BrowserRootView.closedForm) ?? 0
-            doubleClickTabToggle.isOn = SidebarView.doubleClickOpensNewTab
             linkStatusToggle.isOn = LinkStatusController.showsOnHover
-            shortFloatingToggle.isOn = BrowserRootView.shortFloatingSidebar
             bookmarksBarToggle.isOn = BookmarksBar.isShown
-            pinnedTilesToggle.isOn = SidebarView.pinnedTabsAsTiles
-            largeNamesToggle.isOn = SpaceHeaderView.isLarge
-            tabsLabelToggle.isOn = TabListOptions.showsLabel
-            newTabRowToggle.isOn = TabListOptions.showsNewTabRow
             emptySearchToggle.isOn = EmptyPageOptions.showsSearch
             addressShows.selectedIndex = AddressOptions.showsFull ? 1 : 0
             addressWidth.selectedIndex = AddressOptions.isWide ? 1 : 0
@@ -5945,16 +6024,28 @@ final class SettingsView: NSView, NSTextFieldDelegate {
             refreshAddressWidth()
             refreshMotion()
             dockIconToggle.isOn = AppIconTint.isOn
+            pageZoom.selectedIndex = ZoomLevels.steps.firstIndex { abs($0 - ZoomLevels.defaultZoom) < 0.001 } ?? ZoomLevels.steps.firstIndex(of: 1) ?? 0
+            darkPages.selectedIndex = DarkPages.Mode.allCases.firstIndex(of: DarkPages.mode) ?? 0
+            pureBlackToggle.isOn = DarkPages.pureBlack
+            pdfPictures.selectedIndex = PDFPictures.chosen.rawValue
+        }
+        if isBuilt(.sidebar) {
+            sidebarSide.selectedIndex = SidebarEdge.allCases.firstIndex(of: BrowserRootView.sidebarEdge) ?? 0
+            sidebarClosed.selectedIndex = Self.closedForms.firstIndex(of: BrowserRootView.closedForm) ?? 0
+            doubleClickTabToggle.isOn = SidebarView.doubleClickOpensNewTab
+            shortFloatingToggle.isOn = BrowserRootView.shortFloatingSidebar
+            pinnedTilesToggle.isOn = SidebarView.pinnedTabsAsTiles
+            spaceNamesToggle.isOn = SpaceHeaderView.isShown
+            largeNamesToggle.isOn = SpaceHeaderView.isLarge
+            refreshLargeNames()
+            tabsLabelToggle.isOn = TabListOptions.showsLabel
+            newTabRowToggle.isOn = TabListOptions.showsNewTabRow
             favoritesPerRow.selectedIndex = FavoritesView.perRowChoices.firstIndex(of: FavoritesView.perRow) ?? 0
             edgeSidebarToggle.isOn = EdgeSidebar.isOn
             edgeSidebarOnlyOnItsSpaceToggle.isOn = EdgeSidebar.isOnlyOnItsSpace
             refreshEdgeSidebarOnlyOnItsSpaceAvailability()
             // Sidebar size's dropdown, and whether the percentage beside it shows.
             refreshSidebarSize()
-            pageZoom.selectedIndex = ZoomLevels.steps.firstIndex { abs($0 - ZoomLevels.defaultZoom) < 0.001 } ?? ZoomLevels.steps.firstIndex(of: 1) ?? 0
-            darkPages.selectedIndex = DarkPages.Mode.allCases.firstIndex(of: DarkPages.mode) ?? 0
-            pureBlackToggle.isOn = DarkPages.pureBlack
-            pdfPictures.selectedIndex = PDFPictures.chosen.rawValue
         }
         refreshPureBlack()
         if isBuilt(.automation) {
@@ -5972,6 +6063,7 @@ final class SettingsView: NSView, NSTextFieldDelegate {
             miniToggle.isOn = MiniWindowController.opensExternalLinks
             autohideMiniChromeToggle.isOn = MiniChromeAutohide.isOn
             inPageMiniToggle.isOn = InPageMiniSettings.isEnabled
+            refreshPreviewSettings()
             miniKeys.keys = Shortcuts.allItems.first { $0.action == #selector(AppDelegate.newMiniWindow(_:)) }.map(Shortcuts.caps) ?? []
             miniRow?.detailText = Self.miniDetail
         }
@@ -6253,7 +6345,7 @@ final class SettingsView: NSView, NSTextFieldDelegate {
         downloadsAskToggle.onChange = { SitePermissions.asksBeforeDownloads = $0 }
         let downloadsAskRow = FormRow(
             title: String(localized: "Ask before a site downloads files", comment: "A setting in Settings › Privacy, under Site Permissions: whether a site's first download gets a question."),
-            detail: String(localized: "With this on, the first file a site sends asks whether it may. A site you allow keeps its answer; with this off, downloads save as they always did.", comment: "Explanation under “Ask before a site downloads files” in Settings › Privacy."),
+            detail: String(localized: "Zigzag asks before saving the first file a site sends. When off, files save without asking.", comment: "Explanation under “Ask before a site downloads files” in Settings › Privacy."),
             control: downloadsAskToggle)
         downloadsAskRow.keywords = String(localized: "downloads files save block allow site permission ask", comment: "Words that find the Ask before a site downloads files setting. Not shown.")
         sitesGroup.add(downloadsAskRow)
@@ -6320,8 +6412,8 @@ final class SettingsView: NSView, NSTextFieldDelegate {
         // Site controls offer Keep cookies only while quitting clears them (#383).
         func keptDetail(clearsOnQuit: Bool) -> String {
             kept.isEmpty && clearsOnQuit
-                ? String(localized: "Clear Cookies… and quitting don’t remove a listed site’s cookies, so you stay signed in. Add a site here, or turn on Keep cookies in its Site Controls.", comment: "Explanation under “Keep cookies for these sites” in Settings › Privacy, while no site is listed.")
-                : String(localized: "Clear Cookies… and quitting don’t remove these sites’ cookies, so you stay signed in.", comment: "Explanation under “Keep cookies for these sites” in Settings › Privacy, over the sites listed.")
+                ? String(localized: "Sites you add keep their cookies when you clear cookies or quit, so you stay signed in. Add one here, or turn on Keep cookies in its Site Controls.", comment: "Explanation under “Keep cookies for these sites” in Settings › Privacy, while no site is listed.")
+                : String(localized: "Sites you add keep their cookies when you clear cookies or quit, so you stay signed in.", comment: "Explanation under “Keep cookies for these sites” in Settings › Privacy, with sites listed, or none while quitting keeps cookies.")
         }
         let keptRow = FormRow(title: String(localized: "Keep cookies for these sites", comment: "A setting in Settings › Privacy: the sites whose cookies Clear Cookies… and quitting leave alone, listed under it."),
                               detail: keptDetail(clearsOnQuit: KeptCookies.clearsOnQuit(in: profile.id)),
@@ -6815,7 +6907,7 @@ final class SettingsView: NSView, NSTextFieldDelegate {
         }
     }
 
-    /// Settings › Developer's sizes: each with its width and height, and Remove.
+    /// Settings › Developer's sizes: each with its width and height, and its ×.
     private func reloadPageSizes() {
         pageSizesGroup.removeAllRows()
         let sizes = PageSizes.all
@@ -6825,8 +6917,8 @@ final class SettingsView: NSView, NSTextFieldDelegate {
         list("developer sizes", in: pageSizesGroup, summary: String(localized: "\(sizes.count) sizes", comment: "Heads the folded list of page sizes in Settings › Developer, there when more than three are listed: how many."),
              words: sizes.map { "\($0.name) \($0.dimensions)" }) {
             sizes.map { size in
-                let remove = PillButton(title: String(localized: "Remove", comment: "Button on a row in Settings › Developer: takes the site or the page size off its list."))
-                remove.setAccessibilityLabel(String(localized: "Remove \(size.name)", comment: "VoiceOver name of the Remove button on a row in Settings › Developer: a site, like localhost, or a page size, like iPhone."))
+                let remove = IconButton(symbol: "xmark", size: .compact,
+                                        toolTip: String(localized: "Remove \(size.name)", comment: "Tooltip of the × on a row in Settings: takes a site, a language, a page size or a local server, by name, off its list."))
                 remove.onClick = { _ in PageSizes.remove(size) }
                 return FormRow(title: size.name, detail: size.dimensions, control: remove)
             }
@@ -6894,7 +6986,7 @@ final class SettingsView: NSView, NSTextFieldDelegate {
         if pane == .developer, !isSearching { layoutDocument() }
     }
 
-    /// Settings › Developer's list: each site you develop on, with Remove.
+    /// Settings › Developer's list: each site you develop on, with its ×.
     private func reloadDevelopmentSites() {
         developmentSitesGroup.removeAllRows()
         let sites = DevelopmentSites.sites
@@ -6904,8 +6996,8 @@ final class SettingsView: NSView, NSTextFieldDelegate {
         list("developer sites", in: developmentSitesGroup, summary: String(localized: "\(sites.count) sites", comment: "Heads the folded list of sites in Developer Mode in Settings › Developer, there when more than three are listed: how many."),
              words: sites) {
             sites.map { site in
-                let remove = PillButton(title: String(localized: "Remove", comment: "Button on a row in Settings › Developer: takes the site or the page size off its list."))
-                remove.setAccessibilityLabel(String(localized: "Remove \(site)", comment: "VoiceOver name of the Remove button on a row in Settings › Developer: a site, like localhost, or a page size, like iPhone."))
+                let remove = IconButton(symbol: "xmark", size: .compact,
+                                        toolTip: String(localized: "Remove \(site)", comment: "Tooltip of the × on a row in Settings: takes a site, a language, a page size or a local server, by name, off its list."))
                 remove.onClick = { _ in DevelopmentSites.remove(site) }
                 let favicon = URL(string: "http://\(site)").flatMap { FaviconStore.shared.cachedIcon(for: $0) } ?? SettingsIcon.symbol("globe")
                 return FormRow(title: site, icon: favicon, control: remove)
@@ -6913,7 +7005,7 @@ final class SettingsView: NSView, NSTextFieldDelegate {
         }
     }
 
-    /// Settings › Developer's list of local servers whose certificate is trusted across launches, with Remove. The
+    /// Settings › Developer's list of local servers whose certificate is trusted across launches, each with its ×. The
     /// list is the profile's chosen in the column: a choice is never another profile's.
     private func reloadTrustedCertificates() {
         trustedCertificatesGroup.removeAllRows()
@@ -6926,8 +7018,8 @@ final class SettingsView: NSView, NSTextFieldDelegate {
         list("developer certificates", in: trustedCertificatesGroup, summary: String(localized: "\(sites.count) servers", comment: "Heads the folded list of trusted certificates in Settings › Developer, there when more than three are listed: how many local servers."),
              words: sites.map(\.name)) {
             sites.map { site in
-                let remove = PillButton(title: String(localized: "Remove", comment: "Button on a row in Settings › Developer: takes the site or the page size off its list."))
-                remove.setAccessibilityLabel(String(localized: "Remove \(site.name)", comment: "VoiceOver name of the Remove button on a row in Settings › Developer: a local server whose certificate is trusted, like 10.0.0.10:8443."))
+                let remove = IconButton(symbol: "xmark", size: .compact,
+                                        toolTip: String(localized: "Remove \(site.name)", comment: "Tooltip of the × on a row in Settings: takes a site, a language, a page size or a local server, by name, off its list."))
                 remove.onClick = { _ in CertificateExceptions.forgetRemembered(site, of: profileID) }
                 return FormRow(title: site.name, icon: SettingsIcon.symbol("lock"), control: remove)
             }

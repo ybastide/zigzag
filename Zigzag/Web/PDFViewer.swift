@@ -33,6 +33,10 @@ final class PDFViewerView: NSView {
     private(set) var document: SafePDF?
     /// The title the PDF gives itself, once it's loaded and if it has one.
     var documentTitle: String?
+    /// What the server named the file, if it did.
+    var serverName: String?
+    /// The page its address names (`#page=42`) comes before the one you left.
+    var opensAtNamedPage = false
     private let isPrivate: Bool
     /// The profile of the tab it's in: a copy downloaded from it is that profile's.
     private let profile: UUID
@@ -59,9 +63,11 @@ final class PDFViewerView: NSView {
     private var showsSidebar = false
     private var saveWork: DispatchWorkItem?
 
-    /// Links in the PDF open like links on a page: web links here, other apps' links through `onExternalLink`.
-    var onOpenLink: ((URL) -> Void)?
+    /// Links in the PDF open like links on a page: web links here, with their click; other apps' through `onExternalLink`.
+    var onOpenLink: ((URL, NSEvent) -> Void)?
     var onExternalLink: ((URL) -> Void)?
+    /// The PDF is here, its pages placed and its text ready to be asked for.
+    var onShown: (() -> Void)?
     /// The helper failed on this PDF after it showed: WebKit's viewer takes over.
     var onFail: (() -> Void)?
     /// Swipes to go back or forward, handed to the page underneath with which way the pages can still scroll.
@@ -105,7 +111,7 @@ final class PDFViewerView: NSView {
         pdfView.bottomInset = Self.barHeight + Tokens.Space.x4
         pdfView.alphaValue = 0
         pdfView.onPageChanged = { [weak self] in self?.pageChanged() }
-        pdfView.onOpenURL = { [weak self] url in self?.openLink(url) }
+        pdfView.onOpenURL = { [weak self] url, click in self?.openLink(url, click: click) }
         pdfView.onThumbnail = { [weak self] page in self?.thumbnails.thumbnailArrived(page) }
         addSubview(pdfView)
 
@@ -158,7 +164,7 @@ final class PDFViewerView: NSView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    /// The pages are here: on the page you left off at, faded in over the blank once they're drawn.
+    /// The pages are here: on the page its address names or you left off at, faded in over the blank once they're drawn.
     func show(_ document: SafePDF, info: SafePDF.Info) {
         self.document = document
         data = document.data
@@ -170,8 +176,9 @@ final class PDFViewerView: NSView {
         twoPagesButton.showsFillAtRest = Self.twoPages
         // Dark from its first draw, if that's how you read PDFs.
         applyDarkPages()
-        let saved = Self.place(for: url).flatMap { $0 < info.pageSizes.count ? $0 : nil } ?? 0
-        pdfView.show(document, info: info, startPage: saved)
+        let saved = Self.place(for: url, size: document.data.count, isPrivate: isPrivate).flatMap { $0 < info.pageSizes.count ? $0 : nil }
+        let named = Self.page(namedIn: url)
+        pdfView.show(document, info: info, startPage: (opensAtNamedPage ? named ?? saved : saved ?? named) ?? 0)
         thumbnails.pages = pdfView
         contents.outline = info.outline
         // The Pages and Contents switch only when there are contents to show.
@@ -186,6 +193,7 @@ final class PDFViewerView: NSView {
             }
         }
         bar.present(arrival: .pop)
+        onShown?()
     }
 
     override var isFlipped: Bool { true }
@@ -206,7 +214,8 @@ final class PDFViewerView: NSView {
         spinner.frame = NSRect(x: (bounds.width - s.width) / 2, y: top + (bounds.height - top - s.height) / 2, width: s.width, height: s.height)
     }
 
-    private var headerHeight: CGFloat { header == nil ? 0 : FileHeaderView.height }
+    /// What the bar over a PDF on your Mac takes of the top.
+    var headerHeight: CGFloat { header == nil ? 0 : FileHeaderView.height }
 
     private func pagesFrame(side: CGFloat) -> NSRect {
         let top = headerHeight
@@ -305,9 +314,9 @@ final class PDFViewerView: NSView {
     }
 
     /// Never a file on your Mac: a local PDF's relative links would otherwise reach the files beside it.
-    private func openLink(_ url: URL) {
+    private func openLink(_ url: URL, click: NSEvent) {
         switch Reader.route(for: url) {
-        case .browse: onOpenLink?(url)
+        case .browse: onOpenLink?(url, click)
         case .externalApp: onExternalLink?(url)
         case .ignore: break
         }
@@ -405,16 +414,29 @@ final class PDFViewerView: NSView {
         thumbnails.reload()
     }
 
+    /// The page `#page=42` names, counted from 0, other parameters beside it or not (`#page=42&zoom=100`).
+    static func page(namedIn url: URL) -> Int? {
+        for parameter in (url.fragment ?? "").split(separator: "&") {
+            let pair = parameter.split(separator: "=", maxSplits: 1)
+            if pair.count == 2, pair[0].lowercased() == "page", let number = Int(pair[1]) { return max(number, 1) - 1 }
+        }
+        return nil
+    }
+
     // MARK: Remembering your place
 
     private static let placesKey = "pdfPlaces"
 
     /// The PDF's address without what follows `?` or `#`: a web PDF's query often carries a sign-in token, which
-    /// has no business sitting in your settings.
-    private static func key(for url: URL) -> String {
+    /// has no business sitting in your settings. The file's size stands in for it: the query may be all that tells
+    /// one PDF from another.
+    private static func key(for url: URL, size: Int) -> String {
         var parts = URLComponents(url: url, resolvingAgainstBaseURL: false)
         parts?.fragment = nil
-        if !url.isFileURL { parts?.query = nil }
+        if !url.isFileURL, parts?.query != nil {
+            parts?.query = nil
+            parts?.fragment = String(size)
+        }
         return parts?.string ?? url.absoluteString
     }
 
@@ -438,15 +460,27 @@ final class PDFViewerView: NSView {
         all.filter { (($0.value as? [Any])?.last as? Double ?? 0) < date.timeIntervalSince1970 }
     }
 
-    private static func place(for url: URL) -> Int? {
-        (UserDefaults.standard.dictionary(forKey: placesKey)?[key(for: url)] as? [Any])?.first as? Int
+    private static func place(for url: URL, size: Int, isPrivate: Bool) -> Int? {
+        var all = UserDefaults.standard.dictionary(forKey: placesKey) ?? [:]
+        let own = key(for: url, size: size)
+        if let kept = all[own] as? [Any] { return kept.first as? Int }
+        // Kept without the size, up to 1.1.0 beta 12: the first PDF opened at that address takes it over.
+        guard !url.isFileURL, let end = own.lastIndex(of: "#"), url.query() != nil else { return nil }
+        let old = String(own[..<end])
+        guard let kept = all[old] as? [Any] else { return nil }
+        if !isPrivate {
+            all[old] = nil
+            all[own] = kept
+            UserDefaults.standard.set(all, forKey: placesKey)
+        }
+        return kept.first as? Int
     }
 
     /// The page you're on, kept a moment after you stop (not while scrolling past), for the last 200 PDFs.
     private func rememberPlace(_ index: Int) {
-        guard !isPrivate, pdfView.document != nil else { return }
+        guard !isPrivate, let data else { return }
         saveWork?.cancel()
-        let key = Self.key(for: url)
+        let key = Self.key(for: url, size: data.count)
         let work = DispatchWorkItem {
             var all = UserDefaults.standard.dictionary(forKey: Self.placesKey) ?? [:]
             all[key] = [index, Date().timeIntervalSince1970]
@@ -475,8 +509,8 @@ final class PDFViewerView: NSView {
     /// Page As (⌘S) asks where a copy goes. Either way, the bytes as they came, untouched.
     func save() {
         guard let data, let window else { return }
-        let name = url.lastPathComponent.lowercased().hasSuffix(".pdf") ? url.lastPathComponent : "Document.pdf"
-        let controller = WindowManager.shared.controller(for: window)
+        let name = Self.fileName(of: url, serverName: serverName)
+        let host = WindowManager.shared.promptHost(for: window)
         if url.isFileURL {
             let panel = NSSavePanel()
             panel.allowedContentTypes = [.pdf]
@@ -485,7 +519,7 @@ final class PDFViewerView: NSView {
                 guard response == .OK, let target = panel.url else { return }
                 MainActor.assumeIsolated {
                     do { try data.write(to: target) } catch {
-                        if let controller { Toast.show(SaveFailure.message(String(localized: "Couldn’t save the PDF", comment: "Toast when saving a copy of a PDF fails; a reason may follow as its own sentence."), error), symbol: "exclamationmark.triangle", duration: 4, in: controller) }
+                        host?.promptToast(SaveFailure.message(String(localized: "Couldn’t save the PDF", comment: "Toast when saving a copy of a PDF fails; a reason may follow as its own sentence."), error), symbol: "exclamationmark.triangle", duration: 4)
                     }
                 }
             }
@@ -498,16 +532,24 @@ final class PDFViewerView: NSView {
                 guard let item = try await DownloadManager.shared.save(data, named: name, from: self.url, isPrivate: self.isPrivate, profile: self.profile, window: window),
                       let file = item.destination else { return }
                 // The saved copy, opened later, opens on the same page.
-                if !self.isPrivate { Self.setPlace(page, for: file) }
+                if !self.isPrivate { Self.setPlace(page, for: file, size: data.count) }
             } catch {
-                if let controller { Toast.show(SaveFailure.message(String(localized: "Couldn’t download the PDF", comment: "Toast when downloading a PDF fails; a reason may follow as its own sentence."), error), symbol: "exclamationmark.triangle", duration: 4, in: controller) }
+                host?.promptToast(SaveFailure.message(String(localized: "Couldn’t download the PDF", comment: "Toast when downloading a PDF fails; a reason may follow as its own sentence."), error), symbol: "exclamationmark.triangle", duration: 4)
             }
         }
     }
 
-    private static func setPlace(_ index: Int, for url: URL) {
+    /// What a copy is saved as: the server's name, else the address's own .pdf name.
+    static func fileName(of url: URL, serverName: String?) -> String {
+        if let given = serverName?.trimmingCharacters(in: .whitespacesAndNewlines), !given.isEmpty {
+            return given.lowercased().hasSuffix(".pdf") ? given : given + ".pdf"
+        }
+        return url.lastPathComponent.lowercased().hasSuffix(".pdf") ? url.lastPathComponent : "Document.pdf"
+    }
+
+    private static func setPlace(_ index: Int, for url: URL, size: Int) {
         var all = UserDefaults.standard.dictionary(forKey: placesKey) ?? [:]
-        all[key(for: url)] = [index, Date().timeIntervalSince1970]
+        all[key(for: url, size: size)] = [index, Date().timeIntervalSince1970]
         UserDefaults.standard.set(all, forKey: placesKey)
     }
 

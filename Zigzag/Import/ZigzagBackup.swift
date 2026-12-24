@@ -565,12 +565,13 @@ struct ZigzagBackup {
         "borderlessPage", "addressBarPlace", "addressAbovePage", "sidebarOnRight", "sidebarDoubleClickNewTab", "SidebarSize", "SidebarSizePercent",
         "LargeSpaceNames", "FavoritesPerRow", "PinnedTabsAsTiles", "ShortFloatingSidebar", "SidebarClosedForm", "ShowBookmarksBar", "ShowLinkAddressOnHover", "DefaultZoom", "ReduceMotion",
         "DarkPages", "DarkPagesPureBlack", "PDFDarkPictures", "EdgeSidebar", "EdgeSidebarOnlyOnItsSpace", "DockIconFollowsSpace",
-        TabListOptions.labelKey, TabListOptions.newTabKey, AddressOptions.fullKey, AddressOptions.wideKey, AddressOptions.starKey,
+        SpaceHeaderView.shownKey, TabListOptions.labelKey, TabListOptions.newTabKey, AddressOptions.fullKey, AddressOptions.wideKey, AddressOptions.starKey,
         EmptyPageOptions.searchKey,
         // Tabs and windows
         "ControlTabOrder", "VimKeys", "NestsOpenedLinks", "WindowsShareTabs", "ArchiveTabsAfter", "SleepsBusyTabs", "NewTabPlace", "NewTabPlaceOtherwise",
         "PictureInPictureFollowsTabs", "PictureInPictureWhenLeaving", "FullScreenFills", "SwipeBetweenPages", "OffersToPinWanderedPage",
-        "CommandBarPosition", "InPageMini", "ShortcutOverrides", "SearchSuggestions", "CommandBarSources", "CustomSearchTemplate", "SiteSearches", "LearnedSiteSearches", "BuiltInSiteSearches", "pdfTwoPages",
+        "CommandBarPosition", "InPageMini", "LinkPreviewPresentation", "LinkPreviewActivation.popover", "LinkPreviewActivation.inPageMini",
+        "LinkPreviewActivation.standaloneMini", "ShortcutOverrides", "SearchSuggestions", "CommandBarSources", "CustomSearchTemplate", "SiteSearches", "LearnedSiteSearches", "BuiltInSiteSearches", "pdfTwoPages",
         // Privacy
         "BlockAdsAndTrackers", "AdsAllowedSites", "ProtectsIPFromWebRTC", "JavaScriptAllowed", "JavaScriptOnSites", "JavaScriptOffSites",
         "CookieBanners", "CookieBannersHandledSites", "CookieBannersLeftSites", "SiteAsksBeforeDownloads", "PinsInPrivateWindows",
@@ -654,7 +655,8 @@ nonisolated indirect enum SettingValue: Codable, Equatable, Sendable {
         switch object {
         case let number as NSNumber:
             if CFGetTypeID(number) == CFBooleanGetTypeID() { self = .bool(number.boolValue) }
-            else if CFNumberIsFloatType(number) { self = .double(number.doubleValue) }
+            // JSON has no 2.0, only 2: a whole number is an Int before and after it.
+            else if CFNumberIsFloatType(number) { self = Int(exactly: number.doubleValue).map(Self.int) ?? .double(number.doubleValue) }
             else { self = .int(number.intValue) }
         case let string as String: self = .string(string)
         case let data as Data: self = .data(data)

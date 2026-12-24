@@ -48,6 +48,9 @@
 - History, cookies and website data, passwords, downloads, picture icons and space pictures → stay on this Mac. Passwords sync through iCloud Keychain as before. Open tabs and extensions stay too, until they're turned on under What syncs.
   Test: SyncTests.onlyPreferencesTravelNeverWhatIsAboutThisMac
   Test: SyncEverythingTests.openTabsAndExtensionsOffSendNothingOfThem
+- A picture set here as a site's icon → stays when another Mac changes or resets its site icons; only an icon that Mac set for the same site takes its place.
+  Test: SyncTests.picturesSetAsSiteIconsStayWhenAnotherMacChangesItsIcons
+  Test: SyncTests.aMacWithOnlyPicturesSendsNoSiteIcons
 
 ## Choosing what syncs
 - Sync with iCloud on → under it, a switch for each of Spaces and pinned tabs, Favorites, Settings, Open tabs and Extensions; hidden while sync is off. The switches are this Mac's own and never sync.
@@ -96,8 +99,9 @@
   Test: SyncTabsHostTests.aTabClosedElsewhereGoesToRecentlyClosed
 - Many tabs closed one after another between two reads → every close goes to the other Macs, not only the ones Recently Closed still holds.
   Test: SyncTabsHostTests.everyCloseBetweenTwoReadsIsSentPastTheReopenLimit
-- A tab pinned, made a favorite or moved into Zigzag Mini → it's no longer an open tab: closed on the other Macs as a close is, and never opened a second time here; back among the tabs, it's open again everywhere.
+- A tab pinned, made a favorite or moved into Zigzag Mini → it's no longer an open tab: closed on the other Macs as a close is, and never opened a second time here; back among the tabs, it's open again everywhere. Used later on another Mac, it stays open there.
   Test: SyncTabsHostTests.aTabThatLeavesTheListIsClosedElsewhereAndNeverMadeAgainHere
+  Test: SyncEverythingTests.aTabStillPinnedHereAndUsedLaterElsewhereIsntClosedThereAgain
 - A tab archived on one Mac (Archive tabs after) → stays open on the others, where it may be in use; on the Mac that archived it, it isn't laid out again unless it changes elsewhere later.
   Test: SyncTabsHostTests.aTabArchivedHereStaysOpenElsewhereAndIsntLaidOutHereAgain
 - A tab missing on a Mac without being closed (a session that didn't come back, Start fresh, a closed window, a Mac that never had it) → never taken as closed; it comes back from iCloud once a window is up.
@@ -109,6 +113,14 @@
   Test: SyncEverythingTests.aTabOnScreenIsntClosedFromAnotherMac
   Test: SyncTabsHostTests.aTabOnScreenOrPlayingIsNeverClosedOrMovedFromAnotherMac
   Test: SyncTabsHostTests.whatsOnScreenIsReadAsProtected
+  Test: SyncEverythingTests.aTabOnScreenMovedToAnotherSpaceElsewhereIsntSentBack
+  Test: SyncEverythingTests.aTabOnScreenMovedToAnotherSpaceElsewhereKeepsItsPlace
+  Test: SyncEverythingTests.aTabOnScreenMovedThenClosedElsewhereIsntSentBack
+  Test: SyncEverythingTests.aTabOnScreenThatLeftAndCameBackElsewhereStaysOpenThere
+- Tabs nested under a tab on screen, moved with it on another Mac → they move here, and are nested under it again once it has followed. Changed here before that, they stay nested on the other Macs.
+  Test: SyncEverythingTests.tabsMovedWithOneOnScreenElsewhereStayNestedUnderIt
+  Test: SyncEverythingTests.aNestedTabChangedBeforeItsParentFollowsStaysNested
+  Test: SyncEverythingTests.aNestedTabOnScreenAsItsParentFollowsIsNestedOnceYouLeaveIt
 - A tab with text you typed and haven't sent, closed or moved on another Mac → stays as it is here, as a tab on screen does, so the text isn't lost.
   Test: SyncTabsHostTests.aTabWithTextTypedIsNeverClosedOrMovedFromAnotherMac
 - The same tab changed on two Macs → the later change wins, tab by tab; one closed on one Mac and used later on another comes back on both. A tab that came back with the session counts from when the session was last saved; one reopened later (Reopen Last Session, a backup) counts from then. A Mac whose clock runs ahead counts from when iCloud saved its change, and dates its own by iCloud's clock; one whose clock runs behind dates what it does after the newest change it has seen.
@@ -117,6 +129,8 @@
   Test: SyncTabsHostTests.aTabCountsFromItsSessionOnlyWhenItCameBackWithIt
   Test: SyncTabsHostTests.tabsAreDatedByICloudsClock
   Test: SyncEverythingTests.tabsChangedOnAMacWhoseClockIsBehindComeAfterWhatItLastSaw
+- A tab closed, open again since, then closed again on either Mac → closes on the others too, as the first time.
+  Test: SyncEverythingTests.aTabThatCameBackAfterACloseClosesAgainFromEitherMac
 - Tabs moved on one Mac → the same order on the others; a tab only on one Mac keeps its place after the tab it follows.
   Test: SyncEverythingTests.aMoveOnOneMacReordersTheOther
   Test: SyncTabsHostTests.aMoveElsewhereReordersTheWindow
@@ -208,6 +222,8 @@
   Test: SyncTests.aMoveAndAnInsertAtOnceBothKeepTheirPlaces
 - Preferences changed on two Macs → each keeps the later value of each preference.
   Test: SyncTests.preferencesMeetKeyByKey
+- A site zoomed to a whole 200% or 300% → counts from when you zoomed it, like any other zoom, so it isn't sent again unchanged and doesn't undo a later zoom from another Mac.
+  Test: SyncTests.aWholeZoomIsntSentAgainNorUndoesAnotherMacsZoom
 - Site rules or pinned splits changed on two Macs at once → each Mac's changes are kept, rule by rule and split by split.
   Test: SyncTests.siteRulesAndSplitsEditedOnTwoMacsKeepBoth
 - Many pages added at one spot → only the places around it change, never the whole list's, so other Macs' edits to the rest aren't overwritten.

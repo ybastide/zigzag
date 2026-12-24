@@ -1777,6 +1777,47 @@ struct PreviousAppTests {
         PreviousApp.skip(build: "201", defaults: defaults)
         #expect(defaults.string(forKey: "SUSkippedVersion") == "201")
     }
+
+    /// Sparkle skips a beta it drops; what was skipped before, or nothing, is put back.
+    @Test(arguments: [nil, "195"] as [String?]) func aDroppedBetaIsntLeftSkipped(skipped: String?) throws {
+        let suite = "zigzag-previous-test-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removeScratchSuite(suite) }
+        defaults.set(skipped, forKey: "SUSkippedVersion")
+        var record = SkipRecord()
+        record.dropping("230", defaults: defaults)
+        defaults.set("230", forKey: "SUSkippedVersion")
+        record.putBack(defaults: defaults)
+        #expect(defaults.string(forKey: "SUSkippedVersion") == skipped)
+    }
+
+    /// A stable version dropped for a beta, then the beta dropped too: neither stays skipped.
+    @Test(arguments: [nil, "195"] as [String?]) func aStableVersionDroppedForABetaIsOfferedAgain(skipped: String?) throws {
+        let suite = "zigzag-previous-test-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removeScratchSuite(suite) }
+        defaults.set(skipped, forKey: "SUSkippedVersion")
+        var record = SkipRecord()
+        for build in ["240", "241"] {
+            record.dropping(build, defaults: defaults)
+            defaults.set(build, forKey: "SUSkippedVersion")
+        }
+        record.putBack(defaults: defaults)
+        #expect(defaults.string(forKey: "SUSkippedVersion") == skipped)
+    }
+
+    /// Skip on the card, or a check you asked for (which clears the record), counts over what was there before.
+    @Test(arguments: [nil, "250"] as [String?]) func whatYouSkippedSinceTheDropStays(since: String?) throws {
+        let suite = "zigzag-previous-test-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removeScratchSuite(suite) }
+        defaults.set("195", forKey: "SUSkippedVersion")
+        var record = SkipRecord()
+        record.dropping("240", defaults: defaults)
+        defaults.set(since, forKey: "SUSkippedVersion")
+        record.putBack(defaults: defaults)
+        #expect(defaults.string(forKey: "SUSkippedVersion") == since)
+    }
 }
 
 /// A link Zigzag hands to macOS comes back as its own, so it opens in a tab rather than Zigzag Mini.
@@ -2471,6 +2512,21 @@ struct SwipeExitTests {
 @MainActor
 @Suite(.serialized, .animationsOn)
 struct SwipeGestureTests {
+    @Test func lookUpSkipsSwipeSnapshotsUntilTheNextEvent() {
+        let enabled = SwipeNavigator.isOn
+        let tracking = SwipeNavigator.swipeTrackingOverride
+        defer {
+            SwipeNavigator.isOn = enabled
+            SwipeNavigator.swipeTrackingOverride = tracking
+        }
+        SwipeNavigator.isOn = true
+        SwipeNavigator.swipeTrackingOverride = true
+        #expect(!SwipeNavigator.anyOn(during: .quickLook))
+        #expect(SwipeNavigator.anyOn(during: .scrollWheel))
+        #expect(SwipeNavigator.anyOn(during: nil))
+    }
+
+
     private final class Host: NSWindowController {
         let overlay = NSView(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
         var tab: Tab?

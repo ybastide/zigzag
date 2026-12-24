@@ -425,11 +425,16 @@ struct FileViewerShots {
         }
         for (a, b) in zip(items, items.dropFirst()) { #expect(b.frame.minX - a.frame.maxX == inset, "\(a.frame) \(b.frame)") }
         #expect(bounds.width - items[items.count - 1].frame.maxX == inset)
+        // The first page opens from the document's top, and stays there as the pages change size.
+        let clip = viewer.pdfView.scrollView.contentView
+        #expect(clip.bounds.minY == 0)
         viewer.debug("dark")
         viewer.debug("twoup")
+        #expect(clip.bounds.minY == 0)
         try await Task.sleep(for: .seconds(0.5))
         try await save(window: try #require(controller.window), page: nil, "pdf-bar-lit-dark")
         viewer.debug("twoup")
+        #expect(clip.bounds.minY == 0)
     }
 
     /// A PDF on your Mac: the file viewers' bar with Open in its app and Show in Finder, no Download; one from the web keeps it.
@@ -456,6 +461,94 @@ struct FileViewerShots {
         let web = PDFViewerView(url: try #require(URL(string: "https://example.com/Syllabus.pdf")), isPrivate: true)
         #expect(web.debugHasDownload && web.debugHeader == nil)
         #expect(web.debugBar.items.count == viewer.debugBar.items.count + 1)
+    }
+
+    /// A toast and the find bar leave a file's bar clear: they sit under it, and back at the top on a page without one.
+    @Test func aToastAndTheFindBarSitUnderTheFilesBar() async throws {
+        let folder = try Self.scratch()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let code = folder.appendingPathComponent("Greeting.swift"), pdf = folder.appendingPathComponent("Paper.pdf")
+        try Data("let greeting = \"Hello\"\n".utf8).write(to: code)
+        try SafePDFTests.pdf(pages: 2).write(to: pdf)
+        let (controller, tab, manager) = try await window(dark: false)
+        defer { controller.window?.close(); manager.invalidate() }
+        Toast.show("Copied", duration: 30, in: controller)
+        defer { Toast.hide(in: controller) }
+        func toast() -> ToastView? { controller.root.overlay.subviews.compactMap { $0 as? ToastView }.last { !$0.dismissing } }
+        let top = try #require(toast()).frame.minY
+        #expect(controller.findBarHeaderHeight == 0)
+
+        tab.load(code)
+        _ = try await shown(in: tab, file: code)
+        #expect(tab.fileHeader != nil)
+        #expect(try #require(toast()).frame.minY - top == FileHeaderView.height)
+        #expect(controller.findBarHeaderHeight == FileHeaderView.height)
+
+        tab.load(pdf)
+        for _ in 0..<200 where tab.pdfViewer?.document == nil { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(tab.pdfViewer != nil && tab.fileHeader == nil)
+        #expect(try #require(toast()).frame.minY - top == FileHeaderView.height)
+        #expect(controller.findBarHeaderHeight == FileHeaderView.height)
+
+        manager.newTab(url: URL(string: "about:blank"), select: true)
+        for _ in 0..<40 where controller.findBarHeaderHeight != 0 { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(try #require(toast()).frame.minY == top)
+        #expect(controller.findBarHeaderHeight == 0)
+    }
+
+    /// In a split the file's bar is under its pane's strip: a toast, a question and the find bar are under both, and a
+    /// toast stays under them with the pane enlarged.
+    @Test func inASplitTheySitUnderTheStripAndTheFilesBar() async throws {
+        let folder = try Self.scratch()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let before = Library.shared.snapshot
+        defer { Library.shared.restore(before) }
+        let code = folder.appendingPathComponent("Greeting.swift")
+        try Data("let greeting = \"Hello\"\n".utf8).write(to: code)
+        let (controller, tab, manager) = try await window(dark: false)
+        defer { controller.window?.close(); manager.invalidate() }
+        tab.load(code)
+        _ = try await shown(in: tab, file: code)
+        let bar = try #require(tab.fileHeader), root = controller.root, overlay = root.overlay
+        manager.makeSplit(tab, with: manager.newTab(url: URL(string: "about:blank"), select: false))
+        manager.select(tab)
+        root.layoutSubtreeIfNeeded()
+        #expect(root.tiles != nil)
+        Toast.show("Copied", duration: 30, in: controller)
+        defer { Toast.hide(in: controller) }
+        let toast = try #require(overlay.subviews.compactMap { $0 as? ToastView }.last { !$0.dismissing })
+        func barEnd() -> CGFloat { bar.convert(bar.bounds, to: overlay).maxY }
+        func gap() -> CGFloat { toast.frame.minY - barEnd() }
+        #expect(abs(gap() - Tokens.Space.x3) < 0.5, "\(toast.frame) \(barEnd())")
+        let room = barEnd() - controller.focusedPaneFrame.minY
+        #expect(abs(controller.promptTopRoom(for: tab) - room) < 0.5)
+        #expect(abs(controller.findBarHeaderHeight - room) < 0.5)
+
+        controller.toggleZoom(tab)
+        let zoomed = try #require(root.zoomedPane), card = root.paneCards[zoomed]
+        for _ in 0..<60 where card.frame != root.zoomFrame || abs(gap() - Tokens.Space.x3) > 0.5 { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(card.frame == root.zoomFrame)
+        #expect(abs(gap() - Tokens.Space.x3) < 0.5, "\(toast.frame) \(barEnd())")
+    }
+
+    /// What Translate Page says over a file in Zigzag Mini, which can stay up a while, is under the file's bar too.
+    @Test func translatingAFileInZigzagMiniSpeaksUnderItsBar() async throws {
+        let folder = try Self.scratch()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let before = Library.shared.snapshot
+        defer { Library.shared.restore(before) }
+        // Nothing but code, which is never translated: it says so, whatever this Mac's language.
+        let notes = folder.appendingPathComponent("Notes.md")
+        try Data("```\nlet a = 1\n```\n".utf8).write(to: notes)
+        let (controller, _, manager) = try await window(dark: false)
+        defer { controller.window?.close(); manager.invalidate() }
+        let mini = MiniWindowController.open(url: notes)
+        defer { mini.window?.close() }
+        _ = try await shown(in: mini.tab, file: notes)
+        controller.translatePage(tab: mini.tab)
+        func toast() -> ToastView? { mini.overlay.subviews.compactMap { $0 as? ToastView }.first }
+        for _ in 0..<250 where toast() == nil { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(try #require(toast()).frame.minY == FileHeaderView.height + Tokens.Space.x3)
     }
 
     /// The size of the page's dark ink in WebKit's own picture of it, in points.

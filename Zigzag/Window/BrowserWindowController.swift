@@ -81,6 +81,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     }()
     /// Inside a `pageChange`: the steps it's made of (pin, then into a folder) are its own, one ⌘Z and one redo.
     var isInPageChange = false
+    /// Inside a change `askCrossing` asked about: its steps don't ask again.
+    var isCrossingAnswered = false
     lazy var linkStatus = LinkStatusController(overlay: root.overlay)
     /// With the sidebar hidden, notes a link opened in a background tab (#272).
     lazy var newTabNote = NewTabNote(controller: self)
@@ -111,6 +113,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         root.onLayoutChange = { [weak self] in
             guard let self else { return }
             self.layoutTrafficLights()
+            self.linkPreview?.scheduleLayout()
             self.commandBar.reposition()
             self.findBar.reposition()
             self.capture.reposition()
@@ -126,11 +129,12 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         }
         root.onInPageMiniLayout = { [weak self] _ in self?.inPageMini.browserLayoutChanged() }
         root.inPageMiniFrame = { [weak self] in
-            guard let self, let window = self.window, let frame = self.inPageMini.record?.controller.dockedScreenFrame else { return nil }
+            guard let self, let window = self.window, let frame = (self.inPageMini.record?.controller ?? self.linkPreview?.controller)?.dockedScreenFrame else { return nil }
             return self.root.convert(window.convertFromScreen(frame), from: nil)
         }
         root.onInPageMiniSlide = { [weak self] show, duration in
             self?.inPageMini.sidebarSlid(show: show, duration: duration)
+            self?.linkPreview?.controller?.sidebarSlid(show: show, duration: duration)
             self?.miniPlayer.sidebarSlid(show: show, duration: duration)
         }
         // Only a docked Mini needs the window's Esc monitor: with the setting off, none is installed.
@@ -145,9 +149,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         root.onGrabberMoved = { [weak self] in self?.layoutTrafficLights() }
         browserWindow.onTrafficLightsOnScreenChange = { [weak self] in self?.trafficLightsOnScreenChanged() }
         root.onFingerWhereBarWent = { [weak self] point in self?.fingerLanded(where: point) ?? false }
-        // An AI app's strip coming or going moves what hangs from the page's top with it.
+        // An AI app's strip or a file's bar coming or going moves what hangs from the page's top with it.
         for card in root.paneCards {
-            card.onAIStripRoom = { [weak self] slide, timing in
+            card.onTopRoom = { [weak self] slide, timing in
                 guard let self else { return }
                 PermissionPrompt.reposition(in: self, slide: slide, timing: timing)
                 NoticeCard.reposition(in: self, slide: slide, timing: timing)
@@ -308,6 +312,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         sidebar.foldedLabelHost = { [weak self] in self?.root.overlay }
         // Resting on the tiles brings the whole sidebar out over the column, as the edge does while hidden (#1010).
         sidebar.onRest = { [weak self] in self?.root.reveal(true) }
+        sidebar.onPointerExit = { [weak self] in self?.root.followPointer() }
         sidebar.onFocusUnfold = { [weak self] in self?.root.revealedByKeyboard = true }
         // Not over Downloads, Site Controls, a folder's panel or another panel out over the page.
         sidebar.foldedRestBlocked = { [weak self] in
@@ -443,12 +448,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         })
         applySpaceColor(animated: false)
         sidebar.reloadSpaces(current: tabManager.currentSpaceID)
-        sidebar.onMoveSpace = { [weak self] id, index in
-            guard let self, !self.tabManager.isPrivate else { return }
-            self.libraryChange(String(localized: "Move Space", comment: "What Edit › Undo undoes after a space is dragged to a new place.")) {
-                Library.shared.moveSpace(id, to: index)
-            }
-        }
+        wireSpaceMoves(sidebar)
         sidebar.favorites.onOpen = { [weak self] favorite in self?.openKept(favorite) }
         sidebar.favorites.onMenu = { [weak self] favorite in
             guard let self else { return nil }
@@ -482,6 +482,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     /// As above, for the group of `ids`: a group's pages, not just where its lines were, so ⌘Z after selecting another
     /// split leaves that one alone (#435).
     private func applyTileShape(_ shape: TileShape, undoTo inverse: TileShape?, in ids: [UUID]) {
+        let ids = ids.map(tabManager.reopenedID)
         // The group the drag was in, wherever it is: another split can be showing when ⌘Z runs, and the step must
         // still put its lines back rather than be used up doing nothing (#435).
         guard let group = tabManager.splits.first(where: { $0.ids == ids }) else { return }
@@ -547,7 +548,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     private(set) var handoff: NSUserActivity?
 
     private func spaceChanged() {
-        inPageMini.closeShown()
+        inPageMini.hostTabLeft()
         let spaces = tabManager.listedSpaces
         let old = lastSpaceID
         let oldIndex = old.flatMap { id in spaces.firstIndex { $0.id == id } } ?? 0
@@ -627,7 +628,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     private weak var favoriteDropWindow: BrowserWindowController?
     /// The page a drag is pulling out of its split or group: a middle takes it as it will be once out.
     private var pulledPage: TabManager.RowPage?
-    /// Settings › Appearance › Pinned tabs as tiles turned on or off (#539).
+    /// Settings › Sidebar › Pinned tabs as tiles turned on or off (#539).
     private var pinnedTilesToken: NSObjectProtocol?
     private var privatePinsToken: NSObjectProtocol?
 
@@ -639,40 +640,63 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         return controller
     }
 
-    /// A kept item let go over this window's list: on the row's middle that lit for it, the two side by side or it
-    /// joins the split there; else pinned where the line showed (in the folder the gap is in), or a tab among the
-    /// tabs. `drop`: the target another window's line resolved. Returns the row it landed as.
-    private func dropOnList(_ page: TabManager.RowPage, to drop: SidebarDrop?, at screenPoint: NSPoint) -> NSView? {
-        if let split = sidebar.list.externalSplitTarget {
-            dropOnMiddle(page, onto: split.page, onRight: split.onRight)
-            return tabManager.liveTab(of: split.page).flatMap { sidebar.list.row(for: $0) } ?? sidebar.list.row(forBookmark: split.page.id)
-        }
+    /// Where a kept item let go over this window's list lands: a row's middle, or a gap in the list of a space.
+    private enum ListLanding {
+        case middle(of: TabManager.RowPage, onRight: Bool)
+        case gap(SidebarListView.Section, index: Int, folder: UUID?, space: UUID)
+    }
+
+    /// The row's middle that lit for the item, else where the line showed (in the folder the gap is in). `drop`: the
+    /// target another window's line resolved.
+    private func listLanding(of page: TabManager.RowPage, to drop: SidebarDrop?, at screenPoint: NSPoint) -> ListLanding {
+        if let split = sidebar.list.externalSplitTarget { return .middle(of: split.page, onRight: split.onRight) }
         let landing = drop.map { (section: $0.section, index: $0.index, folder: $0.folder) }
             ?? sidebar.list.dropTarget(at: screenPoint, allowsPinned: true, carrying: [page.sidebarItem])
-        let space = tabManager.currentSpaceID
-        if landing.section == .bookmarks {
-            move(page, to: landing.folder == nil ? .pinned : .folder, folder: landing.folder, at: TabManager.ItemLanding(space: space, index: landing.index))
+        return .gap(landing.section, index: landing.index, folder: landing.folder, space: tabManager.currentSpaceID)
+    }
+
+    /// A kept item let go over this window's list: on a row's middle the two go side by side or it joins the split
+    /// there; in a gap it's pinned, or a tab among the tabs. Returns the row it landed as.
+    private func dropOnList(_ page: TabManager.RowPage, at landing: ListLanding) -> NSView? {
+        switch landing {
+        case .middle(let target, let onRight):
+            dropOnMiddle(page, onto: target, onRight: onRight)
+            return tabManager.liveTab(of: target).flatMap { sidebar.list.row(for: $0) } ?? sidebar.list.row(forBookmark: target.id)
+        case .gap(.bookmarks, let index, let folder, let space):
+            move(page, to: folder == nil ? .pinned : .folder, folder: folder, at: TabManager.ItemLanding(space: space, index: index))
             return sidebar.list.row(forBookmark: page.id)
+        case .gap(.tabs, let index, _, let space):
+            move(page, to: .tabs, at: TabManager.ItemLanding(space: space, index: index))
+            let tabs = tabManager.tabs(in: space)
+            return tabs.indices.contains(index) ? sidebar.list.row(for: tabs[index]) : nil
         }
-        move(page, to: .tabs, at: TabManager.ItemLanding(space: space, index: landing.index))
-        let tabs = tabManager.tabs(in: space)
-        return tabs.indices.contains(landing.index) ? sidebar.list.row(for: tabs[landing.index]) : nil
     }
 
     /// A pinned page or favorite carried over from another window: its open pages come along (one already open here
-    /// stays instead), it lands as it would from this window's own, and this window comes forward.
+    /// stays instead), it lands as it would from this window's own, and this window comes forward. Into a space on
+    /// another profile it asks first, before any page leaves its window.
     func take(_ bookmarkID: UUID, from source: BrowserWindowController, to drop: SidebarDrop? = nil, at screenPoint: NSPoint) -> NSView? {
+        let page = TabManager.RowPage.pinned(bookmarkID), space = tabManager.currentSpaceID
+        // Read now: the line and the lit row are gone by the time the sheet is answered.
+        let landing = listLanding(of: page, to: drop ?? sidebar.list.externalDropTarget, at: screenPoint)
         let ids = Library.shared.pinnedSplit(containing: bookmarkID).map(\.ids) ?? [bookmarkID]
-        // Sharing windows have the same pages (#162): nothing to bring over.
-        for id in ids where source.tabManager.store !== tabManager.store {
-            if tabManager.bookmarkTab(for: id) != nil {
-                if let live = source.tabManager.bookmarkTab(for: id) { source.tabManager.close(live) }
-            } else if let live = source.tabManager.detachBookmarkTab(id) {
-                tabManager.insertBookmarkTab(live, bookmarkID: id)
-            }
-        }
         window?.makeKeyAndOrderFront(nil)
-        return dropOnList(.pinned(bookmarkID), to: drop ?? sidebar.list.externalDropTarget, at: screenPoint)
+        var landed: NSView?
+        askCrossing(loadedPages(of: page, from: source), to: space) { [weak self, weak source] in
+            guard let self else { return }
+            // Sharing windows have the same pages (#162): nothing to bring over.
+            if let source, source.tabManager.store !== tabManager.store {
+                for id in ids {
+                    if tabManager.bookmarkTab(for: id) != nil {
+                        if let live = source.tabManager.bookmarkTab(for: id) { source.tabManager.close(live) }
+                    } else if let live = source.tabManager.detachBookmarkTab(id) {
+                        tabManager.insertBookmarkTab(live, bookmarkID: id, space: space)
+                    }
+                }
+            }
+            landed = dropOnList(page, at: landing)
+        }
+        return landed
     }
 
     /// The star at the end of the address (#326) and the share button beside it: the star is the quick save, or with ⇧
@@ -869,7 +893,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         showTopBar()
     }
 
-    /// Settings › Appearance › Sidebar position, or View › Move Sidebar to Right: the sidebar slides over to the
+    /// Settings › Sidebar › Sidebar position, or View › Move Sidebar to Right: the sidebar slides over to the
     /// other edge and the pages glide the other way. What was open beside the sidebar is put away first.
     /// When the sidebar is closed changed in Settings or by sync: closed, this window closes that way now (#1028).
     @objc func followClosedForm() {
@@ -919,7 +943,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
             Headless.showWindow(over: self)
             return false
         }
-        let before = tabManager.currentSpace, leaving = tabManager.selectedTab, leavingSplit = swipeSplit(of: leaving)
+        let before = tabManager.currentSpace, leaving = tabManager.selectedTab, leavingSplit = swipeSplit(of: leaving, in: before.id)
         let side: CGFloat = offset < 0 ? 1 : -1
         // The pages set off with the lists the moment the fingers lift, before the switch's work, so nothing waits on
         // it (#649, #650); when the picture coming in isn't of the page landed on, they go once it has switched.
@@ -997,10 +1021,10 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         for container in [root.sidebarContainer, edgeContainer].compactMap({ $0 }) { container.endLanding() }
         // A fresh picture of the page leaving, for when the fingers lift and the live page turns to the new space.
         if !root.pagesSlid {
-            for tab in swipeSplit(of: tabManager.selectedTab)?.panes ?? [tabManager.selectedTab].compactMap({ $0 }) { tab.captureSnapshot(keep: false) }
+            for tab in swipeSplit(of: tabManager.selectedTab, in: space.id)?.panes ?? [tabManager.selectedTab].compactMap({ $0 }) { tab.captureSnapshot(keep: false) }
         }
         let incoming = tabManager.selectedTab(in: next.id)
-        root.slidePages(share: share, side: side, incoming: incoming, split: swipeSplit(of: incoming), of: next)
+        root.slidePages(share: share, side: side, incoming: incoming, split: swipeSplit(of: incoming, in: next.id), of: next)
         showsSwipeLook = true
         let (color, end) = root.paint(space, toward: next, share: share)
         root.sidebarContainer.tint = color
@@ -1011,9 +1035,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         copyEdgeLook()
     }
 
-    /// The split `tab` is in, as a swipe shows it: its pages and their shape; nil for a page alone.
-    private func swipeSplit(of tab: Tab?) -> (panes: [Tab], shape: TileShape)? {
-        guard let tab, let pair = tabManager.split(for: tab) else { return nil }
+    /// The split `tab` is in, as a swipe shows it in `space`: its pages and their shape; nil for a page alone.
+    private func swipeSplit(of tab: Tab?, in space: UUID) -> (panes: [Tab], shape: TileShape)? {
+        guard let tab, let pair = tabManager.split(for: tab, in: space) else { return nil }
         let panes = pair.ids.compactMap { tabManager.tab(with: $0) }
         return panes.count == pair.count ? (panes, pair.shape) : nil
     }
@@ -1023,20 +1047,23 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     private func prepareSwipe(to spaces: [UUID]) {
         guard !tabManager.isPrivate else { return }
         // The page on screen as its picture, dressed now for the lift.
-        root.readySwipePanes(swipeSplit(of: tabManager.selectedTab)?.panes.count ?? 0)
-        root.readyLeaving(tabManager.selectedTab, split: swipeSplit(of: tabManager.selectedTab), of: tabManager.currentSpace)
+        let current = swipeSplit(of: tabManager.selectedTab, in: tabManager.currentSpaceID)
+        root.readySwipePanes(current?.panes.count ?? 0)
+        root.readyLeaving(tabManager.selectedTab, split: current, of: tabManager.currentSpace)
         for id in spaces {
             guard let space = Library.shared.space(id) else { continue }
             // Only a picture of pixels (from disk or WebKit): one drawn by code draws on the main thread when shown.
             let selected = tabManager.selectedTab(in: id)
             // A split's cards made now too, each with its strip.
-            root.readySwipePanes(max(swipeSplit(of: selected)?.panes.count ?? 0, swipeSplit(of: tabManager.selectedTab)?.panes.count ?? 0))
-            for tab in swipeSplit(of: selected)?.panes ?? [selected].compactMap({ $0 }) {
+            let split = swipeSplit(of: selected, in: id)
+            root.readySwipePanes(max(split?.panes.count ?? 0, current?.panes.count ?? 0))
+            let pages = split?.panes ?? [selected].compactMap { $0 }
+            for tab in pages {
                 if let picture = tab.snapshot, !picture.representations.contains(where: { $0 is NSCustomImageRep }) { tab.prepareReadySnapshot() }
             }
             root.prepareGlass(for: space)
             // Its pages told now that they're coming into this window, a split's every one, so the landing doesn't wait on them (#649).
-            for tab in tabManager.selectedTab(in: id).map(tabManager.panes(of:)) ?? [] {
+            for tab in pages {
                 if let page = tab.webView, page.window == nil { Self.prepareMove(of: page, to: window) }
             }
         }
@@ -1047,7 +1074,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     private func drawSwipeAhead(to id: UUID) {
         guard !tabManager.isPrivate, !showsSwipeLook, let space = Library.shared.space(id), window?.isVisible == true else { return }
         let incoming = tabManager.selectedTab(in: id)
-        root.drawSwipeAhead(incoming, split: swipeSplit(of: incoming), of: space)
+        root.drawSwipeAhead(incoming, split: swipeSplit(of: incoming, in: id), of: space)
     }
 
     /// Tells WebKit a page is about to come into `window` (nil: it isn't after all). Moved in unannounced, a page that
@@ -1124,6 +1151,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         root.topBar.showPin(sidebar.address.canSave, pinned: sidebar.address.isSaved)
     }
 
+    /// The page coming forward has the keyboard, unless the command bar or the tab overview is up: they keep it.
+    private var pageTakesKeys: Bool { !commandBar.isVisible && !desk.isVisible }
+
     private func showSelectedTab() {
         Freezes.mark("tab switch")
         SwitchSteps.time("shown tab") { showSelectedTabNow() }
@@ -1138,15 +1168,17 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         if SitePanel.isOpen(in: window), SitePanel.shown?.describes(tab) == false { SitePanel.closeCurrent() }
         updateHandoff()
         if tab !== shownTab {
+            // An extension's popup is about its page too. First: it hands the keyboard back, for the page coming forward.
+            if #available(macOS 15.4, *) { ExtensionCenter.closePopups(in: window) }
             // So is Capture.
             capture.cancel()
             // Each tab shows with its bar there (#359).
             resetAutohide(animated: false)
-            // Reader stays over its pane when you click into the other half of the split; anywhere else, it goes.
-            let readerStillShown = readerTab != nil && (tab.map { tabManager.partners(of: $0) } ?? []).contains { $0 === readerTab }
-            if !readerStillShown { closeReader() }
+            // Reader stays over its pane while you go between the pages of its split; anywhere else, it goes.
+            // So it does once its page has moved on to another address meanwhile.
+            if readerTab.flatMap(paneIndex) == nil || readerTab?.url != readerURL { closeReader() }
             // A page leaving the screen gives back the browser's space first, so its video can follow you.
-            if let full = pageFullScreenTab, full !== tab { PageFullScreen.exit(full) }
+            if let full = pageFullScreenTab, paneIndex(of: full) == nil { PageFullScreen.exit(full) }
             // A video playing in a page you're leaving follows you in the mini player; coming back puts it in its page.
             let before = root.paneCards.enumerated().compactMap { i, card in i == 0 || !card.isHidden ? card.webView : nil }
                 .compactMap { ($0 as? BrowserWebView)?.owner }
@@ -1154,13 +1186,15 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
             if !isUnattended { SwitchSteps.time("mini player") { miniPlayer.switched(from: before, to: tab.map { tabManager.panes(of: $0) } ?? []) } }
             shownTab = tab
             selectedTabToken = tab?.changed.observe { [weak self] change in self?.selectedTabChanged(change) }
-            if let tab, !tabManager.isShownElsewhere(tab), let webView = pageView(of: tab), window?.isKeyWindow == true, !commandBar.isVisible {
+            if let tab, !tabManager.isShownElsewhere(tab), let webView = pageView(of: tab), window?.isKeyWindow == true, pageTakesKeys {
+                // Reader's article, while it covers the page.
+                let page = readerHere?.webView ?? webView
                 // Not if you opened a field in between (#739); a field that had the keys already, a leaving bar's, doesn't count.
                 let keysAtSelection = window?.firstResponder
                 DispatchQueue.main.async { [weak self] in
-                    guard let window = self?.window as? BrowserWindow,
+                    guard let self, let window = self.window as? BrowserWindow, self.pageTakesKeys,
                           !window.fieldHasKeys || window.firstResponder === keysAtSelection else { return }
-                    window.makeFirstResponder(webView)
+                    window.makeFirstResponder(page)
                 }
             }
         }
@@ -1178,7 +1212,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
             if SidebarListView.isCollapsed(space) || tabManager.groups(in: space).contains(where: { !$0.isOpen }) {
                 bothSidebars { $0.list.reload(animated: true) }
             } else {
-                bothSidebars { $0.list.refreshRows() }
+                bothSidebars { $0.refreshRows() }
             }
         }
         SwitchSteps.time("favorites") { reloadFavorites() }
@@ -1383,7 +1417,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
 
     /// Adding from the store: verify the package, show what it can do, install only once confirmed.
     enum InstallStage {
-        case downloading, reviewing, adding, added(String), failed(String), cancelled, theme
+        case downloading, reviewing, adding, added(String), failed(String, canRetry: Bool = true), cancelled, theme
         var isReviewing: Bool { if case .reviewing = self { true } else { false } }
     }
 
@@ -1404,7 +1438,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
             case .theme: Toast.show(ExtensionStore.InstallError.theme.message, symbol: "exclamationmark.triangle", duration: 4, in: self)
             case .adding: Toast.show(String(localized: "Adding…", comment: "Toast while an extension is being added."), symbol: "arrow.down.circle", duration: 3600, in: self)
             case .added(let name): Toast.show(String(localized: "Added \(name)", comment: "Toast after an extension is added. The name is the extension's."), symbol: "checkmark.circle", duration: 2, in: self)
-            case .failed(let message): Toast.show(message, symbol: "exclamationmark.triangle", duration: 4, in: self)
+            case .failed(let message, _): Toast.show(message, symbol: "exclamationmark.triangle", duration: 4, in: self)
             }
         }
         report(.downloading)
@@ -1416,7 +1450,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
                 // A theme has nothing for Zigzag to install: the store bar says so in its line, anywhere else a toast does (#454).
                 report(.theme)
             case .failure(let error):
-                report(.failed(error.message))
+                report(.failed(error.message, canRetry: error.canRetry))
             case .success(let prepared):
                 report(.reviewing)
                 let info = prepared.extensionInfo
@@ -1460,7 +1494,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
                                 controller?.offerSearchEngine(of: id)
                                 controller?.offerICloudPasswords(of: id, in: profile)
                             }
-                        case .failure(let error): report(.failed(error.message))
+                        case .failure(let error): report(.failed(error.message, canRetry: error.canRetry))
                         }
                     }
                 }, onCancel: {
@@ -1933,6 +1967,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         settleBarBeforePages()
         // A link address belongs to the page it was pointed at in: a different page, a different space, it goes.
         linkStatus.show(nil, in: root.cardFrame)
+        // Its page was on this card and another window has taken it (#162): Reader closes, not left behind Show Here.
+        if let readerTab, readerCard?.shownElsewhere == nil, tabManager.isShownElsewhere(readerTab) { closeReader() }
         let tab = tabManager.selectedTab
         let pair = tab.flatMap { tabManager.split(for: $0) }
         let pages = pair.map { $0.ids.compactMap { tabManager.tab(with: $0) } } ?? []
@@ -2030,6 +2066,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
             card.showsHeader = false
             card.stripFloats = false
         }
+        placeReader()
         updatePageFullScreenForLayout()
     }
 
@@ -2219,6 +2256,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         let point = root.convert(windowPoint, from: nil)
         // Clicks on what floats over the page (find, the command bar, a prompt) are for it, not the pane below.
         if let base = root.overlay.superview, root.overlay.hitTest(base.convert(windowPoint, from: nil)) != nil { return }
+        // Nor are those on the sidebar out over a page, or on the line between two, which reaches a little into both.
+        let hit = root.hitTest(root.superview.map { $0.convert(windowPoint, from: nil) } ?? windowPoint)
+        if hit is ResizeHandle || Self.isInSidebar(hit, root.sidebarContainer) { return }
         guard let clickedID = Self.pane(at: point, frames: panes, ids: pair.ids, current: tab.id),
               let clicked = tabManager.tab(with: clickedID) else { return }
         tabManager.select(clicked)
@@ -2367,7 +2407,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     private func dressAddress(_ field: AddressView, for tab: Tab?, in space: UUID) {
         let shown = extensionPins(for: tab, in: space, starting: false)
         let translation = translation(for: tab)
-        let reading = isShowingReader && readerTab != nil && (tab.map { tabManager.partners(of: $0) } ?? []).contains { $0 === readerTab }
+        let reading = isShowingReader && readerTab != nil && (tab.map { tabManager.panes(of: $0) } ?? []).contains { $0 === readerTab }
         field.atOnce {
             field.setSiteControls(needsAttention: shown.attention)
             field.setPins(shown.pins, hidden: shown.hidden, animated: false)
@@ -2594,7 +2634,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     private func translateMore(_ tab: Tab, from source: Locale.Language?) {
         let key = ObjectIdentifier(tab)
         guard tab.isTranslated, !tab.isClosed, let webView = tab.webView, translations.run(for: key) == nil,
-              !planningTranslation.contains(key), followingTranslation.insert(key).inserted else { return }
+              !isPlanningTranslation(tab), followingTranslation.insert(key).inserted else { return }
         Task { @MainActor [weak self, weak tab] in
             let text = await PageTranslator.more(in: webView)
             let target = PageTranslator.readerLanguage
@@ -2618,10 +2658,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
 
     /// Each tab's translation while it runs.
     private var translations = TranslationRuns<ObjectIdentifier, PageTranslation>()
-    /// Tabs whose page is being read to work out what to translate, before their translation starts.
-    private var planningTranslation: Set<ObjectIdentifier> = []
-    /// The tab whose "Translating…" is showing.
-    private weak var translationToastTab: Tab?
+    /// Tabs whose page is being read to work out what to translate, before their translation starts, and which
+    /// document it is (`Tab.documentCommits`).
+    private var planningTranslation: [ObjectIdentifier: Int] = [:]
     /// Sites already offered this session, so browsing a site in another language doesn't ask on every page.
     private var translationDeclined: Set<String> = []
     /// Sites translated this session and their source language; their other pages auto-translate when in that language.
@@ -2633,6 +2672,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     /// back keeps going (#465).
     private static let translationTimeout: TimeInterval = 45
 
+    /// Whether the document in `tab` now is being read, not one it has left.
+    private func isPlanningTranslation(_ tab: Tab) -> Bool { planningTranslation[ObjectIdentifier(tab)] == tab.documentCommits }
+
     /// The page in view: a Zigzag Mini's, or the tab you're on.
     private func translationInView(_ tab: Tab) -> Bool {
         translationMini(tab) != nil || PageTranslator.isInView(tab, selected: tabManager.selectedTab)
@@ -2643,18 +2685,26 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         MiniWindowController.all.first { $0.tab === tab && $0.holdsPage }
     }
 
-    /// A translation toast over the page it's about: a Zigzag Mini's, or this window's.
+    /// A translation toast over the page it's about: a Zigzag Mini's, or this window's. The page's web view is its
+    /// owner, so it goes with that page and never takes another toast down with it.
     private func translationToast(_ tab: Tab, _ text: String, symbol: String, action: (title: String, run: () -> Void)? = nil,
                                   duration: TimeInterval, announces: Bool = true) {
         if let mini = translationMini(tab) {
-            Toast.show(text, symbol: symbol, action: action, duration: duration, over: mini.overlay, area: mini.overlay.bounds, announces: announces)
+            Toast.show(text, symbol: symbol, action: action, duration: duration, over: mini.overlay, area: mini.promptToastPlace.area, announces: announces, owner: tab.webView)
         } else {
-            Toast.show(text, symbol: symbol, action: action, duration: duration, announces: announces, in: self)
+            Toast.show(text, symbol: symbol, action: action, duration: duration, owner: tab.webView, announces: announces, in: self)
         }
     }
 
-    private func hideTranslationToast(_ tab: Tab) {
-        if let mini = translationMini(tab) { Toast.hide(over: mini.overlay) } else { Toast.hide(in: self) }
+    /// Whether a toast that isn't about `tab`'s translation, like Undo, is up where its own would show.
+    private func showsAnotherToast(than tab: Tab) -> Bool {
+        Toast.showsAnother(than: tab, tab.webView, over: translationMini(tab)?.overlay ?? root.overlay)
+    }
+
+    /// Takes down the translation toast about the page in `webView`, here or over its Zigzag Mini.
+    private func hideTranslationToast(for webView: WKWebView) {
+        Toast.hide(for: webView, in: self)
+        for mini in MiniWindowController.all { Toast.hide(for: webView, over: mini.overlay) }
     }
 
     /// The page the visible translation offer is for; removed when the tab or page changes.
@@ -2680,7 +2730,16 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         case .translate: translatePage(asked: false)
         case .offer:
             showTranslationOffer(tab, language: language)
-        case .nothing: break
+        case .nothing: tab.translationOffer = .made
+        }
+    }
+
+    /// Offers or translates the page in view if that's still due. A turn later: closing tabs selects the next one
+    /// before its own toast is up.
+    private func offerDueTranslation() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.tabManager.selectedTab?.translationOffer == .due else { return }
+            self.offerTranslation()
         }
     }
 
@@ -2698,9 +2757,16 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
             if let site { self?.translationDeclined.insert(site) }
         }
         if let mini = translationMini(tab) {
-            Toast.show(text, symbol: "translate", action: translate, options: options, duration: 6, closes: true, over: mini.overlay, area: mini.overlay.bounds, onClose: declined)
+            Toast.show(text, symbol: "translate", action: translate, options: options, duration: 6, closes: true, over: mini.overlay, area: mini.promptToastPlace.area, onClose: declined)
             return
         }
+        // Another toast, like Undo, stays up: the offer comes once it has gone.
+        guard !showsAnotherToast(than: tab) else {
+            tab.translationOffer = .due
+            Toast.onceGone(in: self) { [weak self] in self?.offerDueTranslation() }
+            return
+        }
+        tab.translationOffer = .made
         translationOfferPage = tab.url
         Toast.show(text, symbol: "translate", action: translate, options: options, duration: 6, closes: true, owner: tab, onClose: declined, in: self)
     }
@@ -2719,9 +2785,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         let site = ContentBlocker.site(of: tab.url)
         let never = (tab.foreignLanguage.map { choices.neverLanguages.contains(PageTranslator.code(of: $0)) } ?? false)
             || site.map { choices.neverSites.contains($0) || neverTranslatedHere.contains($0) } ?? false
-        let key = ObjectIdentifier(tab)
         return (PageTranslator.offersButton(foreign: foreign, translated: tab.isTranslated, never: never), tab.isTranslated,
-                translations.run(for: key).map { !$0.quiet } ?? planningTranslation.contains(key))
+                translations.run(for: ObjectIdentifier(tab)).map { !$0.quiet } ?? isPlanningTranslation(tab))
     }
 
     /// The translate button's menu: Translate or Show Original, then the Always and Never choices.
@@ -2798,10 +2863,11 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         if let running = translations.run(for: key), running.quiet { endTranslation(running, for: key) }
         // Already on its way: asked again, it just says so.
         if let running = translations.run(for: key) {
-            if translationInView(tab) { showTranslating(running) }
+            if translationInView(tab) { showTranslating(running, asked: asked) }
             return
         }
-        guard !planningTranslation.contains(key) else { return }
+        guard !isPlanningTranslation(tab) else { return }
+        tab.translationOffer = .made
         let site = ContentBlocker.site(of: tab.url)
         if tab.isTranslated {
             PageTranslator.follow(webView, nil)
@@ -2809,10 +2875,11 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
             tab.isTranslated = false
             if let site { translatedSites[site] = nil }
             updateTranslateButton()
-            if translationInView(tab) { hideTranslationToast(tab) }
+            hideTranslationToast(for: webView)
             return
         }
-        planningTranslation.insert(key)
+        let document = tab.documentCommits
+        planningTranslation[key] = document
         updateTranslateButton()
         // Read the page's language again now: what was seen as it loaded can be out of date (a site that changes
         // its page without loading a new one), and translating from the wrong language never finishes.
@@ -2823,12 +2890,14 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         // to find what it's in (#218).
         Task { @MainActor [weak self] in
             defer {
-                self?.planningTranslation.remove(key)
+                if self?.planningTranslation[key] == document { self?.planningTranslation[key] = nil }
                 self?.updateTranslateButton()
             }
             let target = PageTranslator.readerLanguage
             let kept = site.flatMap { self?.translatedSites[$0] }
             let seen = await PageTranslator.pageLanguage(of: webView, header: tab.headerLanguage) ?? (webView.isLoading ? tab.foreignLanguage : nil)
+            // Another page came in meanwhile: it's offered or translated on its own.
+            guard tab.documentCommits == document else { return }
             // Watched from here, so nothing the page adds while it's translated is missed.
             let text = await PageTranslator.text(in: webView, watching: true)
             let planned = await Task.detached(priority: .userInitiated) {
@@ -2838,7 +2907,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
             var status: [LanguageAvailability.Status] = []
             for group in planned { status.append(await PageTranslator.status(from: group.source, to: target)) }
             let (groups, unsupported, offer) = PageTranslator.runnable(planned, status: status, asked: asked)
-            guard let self, tab.webView === webView, !tab.isClosed else { return }
+            guard let self, tab.webView === webView, tab.documentCommits == document, !tab.isClosed else { return }
             // Not translating after all: the page isn't watched.
             if offer || groups.isEmpty { PageTranslator.restore(in: webView) }
             // Language not installed: offer it so the user starts the download.
@@ -2847,7 +2916,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
                 return
             }
             guard !groups.isEmpty else {
-                guard self.translationInView(tab) else { return }
+                guard self.translationInView(tab), asked || !self.showsAnotherToast(than: tab) else { return }
                 if let language = unsupported.first {
                     self.translationToast(tab, String(localized: "Can’t translate \(PageTranslator.name(of: language)) on this Mac", comment: "Toast when the page's text is in a language Apple's translation can't translate on this Mac. The language is its name, like Latin."), symbol: "translate", duration: 3)
                 } else {
@@ -2855,14 +2924,14 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
                 }
                 return
             }
-            self.startTranslating(tab, webView: webView, pieces: text.pieces, shown: Set(text.shown ?? []), groups: groups, into: target, site: site)
+            self.startTranslating(tab, webView: webView, pieces: text.pieces, shown: Set(text.shown ?? []), groups: groups, into: target, site: site, asked: asked)
         }
     }
 
-    private func showTranslating(_ run: PageTranslation, announces: Bool = true) {
-        guard let tab = run.tab else { return }
-        let inMini = translationMini(tab) != nil
-        if !inMini { translationToastTab = tab }
+    /// A translation just `asked` for takes the place of any toast; otherwise another one that's up, like Undo, stays
+    /// until it goes.
+    private func showTranslating(_ run: PageTranslation, asked: Bool = false, announces: Bool = true) {
+        guard let tab = run.tab, asked || !showsAnotherToast(than: tab) else { return }
         let percent = PageTranslator.percent(run.fraction)
         let text = percent > 0
             ? String(localized: "Translating from \(run.name)… \(percent)%", comment: "Toast while a page is translated, with how much is done. The language is its name, like French; then a percent, like 40%.")
@@ -2870,20 +2939,20 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         translationToast(tab, text, symbol: "translate", duration: Self.translationTimeout + 5, announces: announces)
     }
 
-    /// Another page came into view (another tab chosen): the toast of a translation
-    /// running for the page that left goes, and the one for the page now in view, if it's translating, shows.
+    /// Another page came into view (another tab chosen): the translation toast about the page that left goes, and the
+    /// one for the page now in view, if it's translating, shows.
     func translationViewChanged() {
         withdrawStaleTranslationOffer()
-        if let shown = translationToastTab, !translationInView(shown) || translations.run(for: ObjectIdentifier(shown)) == nil {
-            translationToastTab = nil
-            Toast.hide(in: self)
-        }
-        if translationToastTab == nil, let inView = tabManager.selectedTab, let run = translations.run(for: ObjectIdentifier(inView)) { showTranslating(run) }
+        let tab = tabManager.selectedTab, page = Toast.owner(in: self) as? WKWebView
+        if let page, page !== tab?.webView { Toast.hide(for: page, in: self) }
+        if let tab, page !== tab.webView, let run = translations.run(for: ObjectIdentifier(tab)), !run.quiet { showTranslating(run) }
+        // Loaded while you were on another tab: translated or offered now.
+        offerDueTranslation()
     }
 
     /// `quiet`: a round for text a translated page added or changed, from `source`, the page's language.
     private func startTranslating(_ tab: Tab, webView: WKWebView, pieces: [String], shown: Set<Int>, groups: [PageTranslator.Group],
-                                  into target: Locale.Language, site: String?, quiet: Bool = false, from source: Locale.Language? = nil) {
+                                  into target: Locale.Language, site: String?, asked: Bool = false, quiet: Bool = false, from source: Locale.Language? = nil) {
         var names: [String] = []
         for group in groups where !names.contains(PageTranslator.name(of: group.source)) { names.append(PageTranslator.name(of: group.source)) }
         let run = PageTranslation(tab: tab, webView: webView, name: Words.list(names), site: site, source: quiet ? source : groups.first?.source, quiet: quiet)
@@ -2897,7 +2966,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
             guard let self, let run, change == .document || change == .webView || (change == .url && !run.onItsPage) else { return }
             self.endTranslation(run, for: key)
         }
-        if !quiet, translationInView(tab) { showTranslating(run) }
+        if !quiet, translationInView(tab) { showTranslating(run, asked: asked) }
         watchTranslation(run, for: key)
         run.host.translate(webView, pieces: pieces, shown: shown, groups: groups, into: target,
                            memory: tab.isPrivate ? TranslationMemory() : .shared, samePage: { [weak run] in run?.onItsPage ?? false },
@@ -2906,7 +2975,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
             run.lastProgress = Date()
             run.fraction = fraction
             guard !run.quiet else { return }
-            if let tab = run.tab, self.translationToastTab === tab || self.translationMini(tab) != nil, self.translationInView(tab) { self.showTranslating(run, announces: false) }
+            if let tab = run.tab, self.translationInView(tab) { self.showTranslating(run, announces: false) }
         }, completion: { [weak self, weak run, weak tab] result in
             guard let self, let run, self.translations.isCurrent(run, for: key) else { return }
             self.endTranslation(run, for: key)
@@ -2924,7 +2993,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
                 if let site = run.site, let source = run.source { self.translatedSites[site] = source }
                 self.updateTranslateButton()
                 self.followTranslation(tab, webView: webView, from: run.source)
-                guard inView else { return }
+                // Another toast, like Undo, stays up: the translate button shows it's translated.
+                guard inView, !self.showsAnotherToast(than: tab) else { return }
                 self.translationToast(tab, String(localized: "Translated from \(run.name)", comment: "Toast after a page is translated. The language is its name, like French."), symbol: "translate",
                                       action: (title: String(localized: "Show Original", comment: "Button in the toast after a page is translated: shows it untranslated again."), run: { [weak self, weak tab] in
                                           if let tab { self?.translatePage(tab: tab) }
@@ -2990,11 +3060,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         run.host.view.removeFromSuperview()
         run.token = nil
         run.timeout?.cancel()
-        if let tab = run.tab, translationMini(tab) != nil { hideTranslationToast(tab) }
-        if let tab = run.tab, translationToastTab === tab {
-            translationToastTab = nil
-            Toast.hide(in: self)
-        }
+        if !run.quiet, let webView = run.webView { hideTranslationToast(for: webView) }
         // Failed, timed out or cancelled too: the button leaves the accent.
         updateTranslateButton()
     }
@@ -3182,8 +3248,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         readerTab = tab
         tab.readerWebView = view.webView
         readerURL = url
-        let index = tabManager.split(for: tab)?.ids.firstIndex(of: tab.id) ?? 0
-        let card = root.paneCards[min(index, root.paneCards.count - 1)]
+        let card = readerPane ?? root.card
         readerCard = card
         card.setOverlay(view)
         // Visible from the start (WebKit doesn't paint into a hidden view); the article is local and draws
@@ -3197,6 +3262,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
             guard let self, event.keyCode == 53, event.window === self.window, self.reader != nil,
                   Self.readerTakesEscape(floatingPanel: self.hasFloatingPanel, findBarVisible: self.findBar.isVisible,
                                          markedText: (self.window?.firstResponder as? NSTextInputClient)?.hasMarkedText() == true) else { return event }
+            // The page's question over the article takes Esc first.
+            if let page = self.readerTab?.webView, PageDialogSheet.isUp(on: page) { return event }
             self.closeReader()
             return nil
         }
@@ -3204,6 +3271,25 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         paintTopBar()
         // An open Find follows the article in, and back out to the page.
         findBar.pageChanged()
+    }
+
+    /// The pane Reader's page is in now; nil once it's off the screen.
+    private var readerPane: PageCardView? {
+        readerTab.flatMap(paneIndex).flatMap { root.paneCards.indices.contains($0) ? root.paneCards[$0] : nil }
+    }
+
+    /// The panes changed: Reader goes where its page went, and leaves with it.
+    private func placeReader() {
+        guard let reader else { return }
+        guard let card = readerPane else { closeReader(); return }
+        guard card !== readerCard else { return }
+        // Its choices hang under the button that is about to move.
+        ReaderOptions.close(for: reader)
+        let hadKeys = (window?.firstResponder as? NSView)?.isDescendant(of: reader) == true
+        readerCard?.setOverlay(nil)
+        card.setOverlay(reader)
+        readerCard = card
+        if hadKeys { window?.makeFirstResponder(reader.webView) }
     }
 
     /// The reading page shown now, if Reader is on over the page you're in.
@@ -3239,7 +3325,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
             guard card.overlay === view else { view.removeFromSuperview(); return }
             card.setOverlay(nil)
         }
-        if let webView = tabManager.selectedTab?.webView { window?.makeFirstResponder(webView) }
+        if pageTakesKeys, let webView = selectedWebView { window?.makeFirstResponder(webView) }
         updateReaderButton()
         paintTopBar()
         findBar.pageChanged()
@@ -3498,6 +3584,9 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     // MARK: Traffic lights
 
     private var trafficLightsPicture: NSImage?
+    #if DEBUG
+    var debugTrafficLightsPicture: NSImage? { trafficLightsPicture }
+    #endif
     /// Until this moment the sidebar is visually sliding, and the real traffic lights stay hidden.
     private var slideEndsAt = Date.distantPast
     private var isSliding: Bool { Date() < slideEndsAt || sidebarPulled }
@@ -3571,7 +3660,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         sidebar.showTrafficLightsPicture(sliding && !fullScreen && sidebar.trafficLightsWidth > 0 ? trafficLightsPicture : nil)
         // A finger in use with the sidebar hidden: they show with its toggle, where the docked sidebar has them.
         let withGrabber = !root.isImmersive && root.grabberPlace == .lights && !docked && !floating && !inBar && !folded
-        window.trafficLightsHidden = sliding || !(docked || floating || inBar || withGrabber || folded)
+        // The column has them only with the address in it: away with an Autohide bar, they'd come down on its tiles.
+        window.trafficLightsHidden = sliding || !(docked || floating || inBar || withGrabber || columnKeepsControls)
         let container = root.sidebarContainer.frame
         let lightHeight = metrics.trafficLightHeight
         sidebar.trafficLightSide = lightHeight
@@ -3583,16 +3673,18 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         let atDock = docked || withGrabber || (shortCard && !floating) || folded
         let barLightsX = root.barLightsX(lightHeight: lightHeight)
         // Folded to icons, one above the other down the column's middle (#737).
-        let stacked = folded && !inBar && !fullScreen
+        let stacked = columnKeepsControls && !inBar && !fullScreen
         window.trafficLightsColumn = stacked ? (x: dockedMinX, width: root.dockedWidth) : nil
-        let x = inBar ? barLightsX : stacked ? dockedMinX + round((root.dockedWidth - lightHeight) / 2)
-            : (atDock ? dockedMinX : container.minX) + metrics.lightsX
+        // The bar starts where the folded column ends; widened, the column starts at its container's edge.
+        let x = inBar ? root.topBarFrame.minX + barLightsX : stacked ? dockedMinX + round((root.dockedWidth - lightHeight) / 2)
+            : (atDock && !(folded && floating) ? dockedMinX : container.minX) + metrics.lightsX
         // In the bar, on its middle line, wherever the bar starts or Autohide has it: not the sidebar's line, which is
         // still the docked one while it slides away.
         let center = inBar ? root.barTop + Tokens.Sidebar.lightsCenter : (atDock ? 0 : container.minY) + sidebar.trafficLightCenterY
         let y = center - lightHeight / 2
         window.trafficLightOrigin = NSPoint(x: x, y: y)
-        if !sliding, docked || floating || inBar, let image = window.trafficLightsImage() { trafficLightsPicture = image }
+        // Not for the folded column, which widens with the lights where they are (#1010).
+        if !sliding, !folded, docked || floating || inBar, let image = window.trafficLightsImage() { trafficLightsPicture = image }
         // The lights' room in the bar stays while the sidebar floats over it, so nothing in the bar moves as it does.
         // In full screen it's there only while they're down with the menu bar (#542).
         root.topBar.chrome = WindowChromeMetrics(lightsX: barLightsX,
@@ -3741,11 +3833,13 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     /// The split ended (or began), the tab changed, or the setting did: a page that was in The Whole Screen and is
     /// no longer alone leaves the space. Only the page's own request takes it.
     private func updatePageFullScreenForLayout() {
-        guard let tab = tabManager.selectedTab else { return }
-        if let full = pageFullScreenTab,
-           Self.wholeScreenEnds(selectedIsFull: tab === full, inSplit: tabManager.split(for: tab) != nil) {
-            // A page that leaves the screen takes its full screen with it; a split keeps the fill in its pane.
-            if tab !== full { PageFullScreen.exit(full) }
+        // Closed as the last page here: nothing else would give the space back.
+        guard let tab = tabManager.selectedTab else { endWholeScreen(); return }
+        if let full = pageFullScreenTab, tabManager.isShownElsewhere(full)
+            || Self.wholeScreenEnds(selectedIsFull: tab === full, inSplit: tabManager.split(for: tab) != nil) {
+            // A page that leaves the screen takes its full screen with it; a split keeps the fill in its pane, and so
+            // does another window that shows the page now (#162).
+            if paneIndex(of: full) == nil { PageFullScreen.exit(full) }
             endWholeScreen()
         }
         if let full = pageFullScreenTab, full === tab, PageFullScreen.fills(for: tab.url) == .page {
@@ -3952,20 +4046,28 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         inPageMiniEscMonitor = nil
     }
 
-    /// Closing the AI apps' window while they work hides it again instead (Headless). A window whose tabs close with it
-    /// asks their pages first, as closing each tab would; Stay keeps it open.
+    /// Closing the AI apps' window while they work hides it again instead (Headless). The pages that close with the
+    /// window are asked first, as closing each alone would; Stay keeps it open.
     func windowShouldClose(_ sender: NSWindow) -> Bool {
         guard !Headless.parksInsteadOfClosing(self) else { return false }
-        guard tabManager.isLastView else { return true }
         var answered: Bool?
         var waiting = false
-        Tab.askToLeave(tabManager.allTabs) { leaves in
+        Tab.askToLeave(pagesClosing(with: sender)) { leaves in
             guard waiting else { answered = leaves; return }
-            if leaves { sender.close() }
+            if leaves, !self.windowClosed { sender.close() }
         }
         if let answered { return answered }
         waiting = true
         return false
+    }
+
+    /// The Mini over the page first, as it would cover a tab's question, then the tabs no other window shows. A private
+    /// window's own Minis and pop-ups go with it too. Not the edge preview: it goes with its panel.
+    private func pagesClosing(with window: NSWindow) -> [any AsksToLeave] {
+        let minis = MiniWindowController.all.filter { $0.source === self && $0.isExtensionWindow && ($0.isDockedInPage || tabManager.isPrivate) }
+        let popups = ([window] + minis.compactMap(\.window)).flatMap(PopupWindowController.closing(with:))
+        let pages: [any AsksToLeave] = minis
+        return pages + (tabManager.isLastView ? tabManager.allTabs : []) + popups
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -4004,6 +4106,8 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
         zoomEscMonitor = nil
         if let monitor = autohidePointerMonitor { EventMonitors.remove(monitor) }
         autohidePointerMonitor = nil
+        // An extension's page in the side panel would go on asking in the closed window, with no one to answer.
+        root.sidePanel.clear()
         pinnedTilesToken.map(NotificationCenter.default.removeObserver)
         pinnedTilesToken = nil
         privatePinsToken.map(NotificationCenter.default.removeObserver)
@@ -4019,7 +4123,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     /// page's link (⌘-click, Reader) is `.page`. `httpFallback`: `url` is https for a scheme-less address, retried over
     /// http if unreachable (`CommandRanker.Destination`); Zigzag Mini and new windows don't fall back.
     func open(_ url: URL, disposition: OpenDisposition = .foregroundTab, opener: Tab? = nil, allowSwitch: Bool = true, by sender: Tab.LoadSender = .zigzag,
-              httpFallback: Bool = false) {
+              httpFallback: Bool = false, keepsToAIApps: Bool = false) {
         // A page that comes to the front, say a link from Mail, isn't left under the command bar the empty window opened with.
         if disposition == .foregroundTab || disposition == .currentTab, commandBar.isVisible { commandBar.dismiss(restoringFocus: false) }
         if allowSwitch, disposition == .foregroundTab, let existing = tabManager.existingTab(for: url) {
@@ -4035,7 +4139,7 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
                 tabManager.newTab(url: url, by: sender, httpFallback: httpFallback)
             }
         case .foregroundTab:
-            tabManager.newTab(url: url, opener: opener, by: sender, httpFallback: httpFallback)
+            tabManager.newTab(url: url, opener: opener, by: sender, httpFallback: httpFallback, keepsToAIApps: keepsToAIApps)
         case .backgroundTab:
             let tab = tabManager.newTab(url: url, select: false, opener: opener, by: sender, httpFallback: httpFallback)
             // Background link with the sidebar hidden: show a note. Not for tabs Zigzag opened itself (guide, restore).
@@ -4051,7 +4155,13 @@ final class BrowserWindowController: NSWindowController, NSWindowDelegate {
     }
 
     /// Whether a Zigzag Mini opened from this window's pages is up, for the getting-started guide.
-    var hasMiniFromPage: Bool { MiniWindowController.all.contains { $0.source === self && $0.holdsPage } }
+    var hasMiniFromPage: Bool { MiniWindowController.all.contains { $0.source === self && $0.holdsPage && !$0.openedAsPreview } }
+
+    /// The link preview beside a link in this window's page, or in the Mini over it.
+    var linkPreview: LinkPreviewHost? {
+        // Not through childWindows: a preview hidden under the sidebar is no longer one.
+        inPageMini.record?.tab.webView?.linkPopup ?? tabManager.shownTabs.lazy.compactMap { $0.webView?.linkPopup }.first
+    }
 
     /// A link in Zigzag Mini over this window (⇧-click, Open Link in Zigzag Mini), in its page's profile and privacy.
     @discardableResult
@@ -4166,6 +4276,14 @@ extension BrowserWindowController: TabHost {
 
     func tab(_ tab: Tab, openURL url: URL, disposition: OpenDisposition, by sender: Tab.LoadSender = .page) {
         // A page's link: the page's doing wherever it opens, never yours (Tab sends only links to the web here).
+        var disposition = disposition
+        if disposition != .currentTab, AgentControl.shared.opensBehind(tab) {
+            if tab.keepsToAIApps {
+                openForApp(url, from: tab, by: sender)
+                return
+            }
+            disposition = .backgroundTab
+        }
         // A result opened from a search page keeps the search one Back away.
         if disposition == .backgroundTab || disposition == .foregroundTab, let current = tab.url, SearchFolding.isSearchResultsPage(current),
            let history = tab.interactionStateForSaving {
@@ -4178,26 +4296,43 @@ extension BrowserWindowController: TabHost {
     }
 
     func tab(_ tab: Tab, routesLink url: URL, arrival: SiteRoutes.Arrival, inBackground: Bool) -> Bool {
-        openRouted(url, arrival: arrival, from: tab, inBackground: inBackground, by: .page)
+        let byApp = AgentControl.shared.opensBehind(tab)
+        return openRouted(url, arrival: arrival, from: tab, inBackground: inBackground || byApp, keepsCommandBar: byApp, by: .page)
     }
 
     @discardableResult
     func tab(_ tab: Tab, openInPageMini url: URL, configuration: WKWebViewConfiguration?, by sender: Tab.LoadSender) -> Bool {
-        openInPageMini(url, configuration: configuration, opener: tab, by: sender)
+        guard !AgentControl.shared.opensBehind(tab) else { return false }
+        return openInPageMini(url, configuration: configuration, opener: tab, by: sender)
+    }
+
+    /// A new tab an AI app's click opens from a tab of its own: the app's too, on the same profile and within the same
+    /// limits. Nil past them. `configuration`: WebKit's, for a window the page opens.
+    @discardableResult
+    private func openForApp(_ url: URL?, configuration: WKWebViewConfiguration? = nil, from tab: Tab, by sender: Tab.LoadSender = .zigzag) -> Tab? {
+        if let refusal = AgentControl.shared.countNewTab() {
+            AgentControl.shared.noteRefusedTab(tab.id, refusal)
+            return nil
+        }
+        let newTab = tabManager.newTab(url: url, select: false, configuration: configuration, opener: tab, by: sender, keepsToAIApps: true)
+        AgentControl.shared.noteOpened(newTab)
+        return newTab
     }
 
     func tab(_ tab: Tab, createWebViewWith configuration: WKWebViewConfiguration, for action: WKNavigationAction, features: WKWindowFeatures) -> WKWebView? {
         // Pin Link: WebKit named the link the menu was for; it's pinned, and nothing opens.
-        if BrowserWebView.takePendingBookmark(for: tab.webView) {
-            if let url = action.request.url { bookmark(url, title: tab.hoveredLink == url ? tab.hoveredLinkTitle ?? "" : "") }
+        if let text = BrowserWebView.takePendingBookmark(for: tab.webView, to: action.request.url) {
+            if let url = action.request.url { bookmark(url, title: text) }
             return nil
         }
-        if let shiftHeld = BrowserWebView.takePendingPin(for: tab.webView) {
+        if let pin = BrowserWebView.takePendingPin(for: tab.webView, to: action.request.url) {
             if let url = action.request.url, ["http", "https"].contains(url.scheme?.lowercased() ?? "") {
-                saveLinkToPins(url, title: tab.hoveredLink == url ? tab.hoveredLinkTitle ?? "" : "", shiftHeld: shiftHeld)
+                saveLinkToPins(url, title: pin.text, shiftHeld: pin.shiftHeld)
             }
             return nil
         }
+        // Your own choice from the page's menu is never an app's.
+        let byApp = BrowserWebView.pendingDisposition(for: tab.webView) == nil && AgentControl.shared.opensBehind(tab)
         // Site routes (#286) apply to Open Link in New Tab and clicked new-tab links. Sized windows (sign-in pop-ups)
         // and Zigzag Mini are skipped.
         if let url = action.request.url, Tab.route(forPageLink: url, from: tab.url) == .load,
@@ -4208,8 +4343,8 @@ extension BrowserWindowController: TabHost {
                 fromMainFrame: action.sourceFrame.isMainFrame, frameHost: action.sourceFrame.securityOrigin.host, pageHost: tab.url?.host())
             if pending == .foregroundTab || pending == .backgroundTab || clicked {
                 let flags = action.modifierFlags
-                let background = pending == .backgroundTab || (clicked && flags.contains(.command) && !flags.contains(.shift))
-                if openRouted(url, arrival: .linkNewTab, from: tab, inBackground: background, by: .page) {
+                let background = byApp || pending == .backgroundTab || (clicked && flags.contains(.command) && !flags.contains(.shift))
+                if openRouted(url, arrival: .linkNewTab, from: tab, inBackground: background, keepsCommandBar: byApp, by: .page) {
                     _ = BrowserWebView.takePendingDisposition(for: tab.webView)
                     return nil
                 }
@@ -4238,6 +4373,12 @@ extension BrowserWindowController: TabHost {
             tab.openFromPage(url, isClick: PopupNotice.isUserInitiated(action), asker: action.sourceFrame.securityOrigin)
             return nil
         }
+        if byApp {
+            if tab.keepsToAIApps { return openForApp(action.request.url, configuration: configuration, from: tab)?.ensureWebView() }
+            let newTab = tabManager.newTab(url: nil, select: false, configuration: configuration, opener: tab, site: action.request.url)
+            newTabNote.show(newTab, site: action.request.url)
+            return newTab.ensureWebView()
+        }
         // Sized window.open() calls get a small window; with no one there, a tab.
         if !isUnattended, features.width != nil || features.height != nil || features.toolbarsVisibility?.boolValue == false {
             return PopupWindowController.open(configuration: configuration, features: features, parent: window, opener: tab)
@@ -4258,12 +4399,19 @@ extension BrowserWindowController: TabHost {
         endReaderRead()
     }
 
+    /// Back with nothing earlier in the tab: it closes, asking first as ⌘W does, and the tab that opened it shows, unless
+    /// you've gone to another meanwhile. The tabs opened from it stay.
     func tabWantsToReturnToOpener(_ tab: Tab) {
-        guard let opener = tab.opener else { return }
-        tabManager.returnPane(of: tab, to: opener)
-        // The page closed itself, so it has asked already: the tabs it opened stay.
-        closeWithUndo(tab, alone: true, asking: false)
-        if !opener.isClosed { tabManager.select(opener) }
+        let front = tabManager.selectedTab
+        tab.askToLeave { [weak self, weak tab, weak front] leaves in
+            guard leaves, let self, let tab, !tab.isClosed else { return }
+            // The opener may have closed while the page asked.
+            let opener = tab.opener.flatMap { $0.isClosed ? nil : $0 }
+            let isHere = tabManager.selectedTab === tab || tabManager.selectedTab === front
+            if let opener { tabManager.returnPane(of: tab, to: opener) }
+            closeWithUndo(tab, alone: true, asking: false)
+            if let opener, isHere { tabManager.select(opener) }
+        }
     }
 
     func tabWantsToBeShown(_ tab: Tab) {
@@ -4271,7 +4419,14 @@ extension BrowserWindowController: TabHost {
         guard !isOutOfSight else { return }
         NSApp.activate()
         window?.makeKeyAndOrderFront(nil)
-        if tabManager.selectedTab !== tab { tabManager.select(tab) }
+        // The overview would cover the page: it steps aside, as for a card you click.
+        if desk.isVisible {
+            desk.hide(openingTab: tab)
+        } else if tabManager.selectedTab !== tab {
+            tabManager.select(tab)
+        }
+        // Rows picked in the sidebar give the page the keys, so Return and Esc answer it.
+        if sidebar.list.marksHaveFocus { window?.makeFirstResponder(selectedWebView) }
     }
 
     func tabWantsFocus(_ tab: Tab) {
@@ -4359,16 +4514,16 @@ extension BrowserWindowController: SidebarDelegate {
     /// close with it, as one step, and a toast says how many (#155); `alone` closes just this one. A page with changes it
     /// may lose asks first, unless `asking` is false (it already did).
     func closeWithUndo(_ tab: Tab, alone: Bool = false, asking: Bool = true) {
+        if !alone {
+            let closing = tabManager.closing(tab)
+            if closing.count > 1 { closeManyWithUndoToast(closing, asking: asking); return }
+        }
         if asking {
             tab.askToLeave { [weak self, weak tab] leaves in
                 guard leaves, let tab, !tab.isClosed else { return }
-                self?.closeWithUndo(tab, alone: alone, asking: false)
+                self?.closeWithUndo(tab, alone: true, asking: false)
             }
             return
-        }
-        if !alone {
-            let closing = tabManager.closing(tab)
-            if closing.count > 1 { closeManyWithUndoToast(closing); return }
         }
         let id = tab.id
         // A pinned page you'd wandered away from: the pin keeps its own address, and the note offers to keep where
@@ -4396,7 +4551,9 @@ extension BrowserWindowController: SidebarDelegate {
     private func registerReopenUndo(_ id: UUID) {
         sidebarUndo.registerUndo(withTarget: self) { controller in
             guard let reopened = controller.tabManager.reopenClosedTab(id) else { return }
-            controller.sidebarUndo.registerUndo(withTarget: controller) { $0.closeWithUndo(reopened) }
+            controller.sidebarUndo.registerUndo(withTarget: controller) { controller in
+                if let tab = controller.tabManager.tabNow(reopened.id) { controller.closeWithUndo(tab) }
+            }
             controller.sidebarUndo.setActionName(String(localized: "Close Tab", comment: "Undo action name, shown in the Edit menu as Undo Close Tab."))
         }
         sidebarUndo.setActionName(String(localized: "Close Tab", comment: "Undo action name, shown in the Edit menu as Undo Close Tab."))
@@ -4481,8 +4638,7 @@ extension BrowserWindowController: SidebarDelegate {
         // The tabs you've drifted away from, else every tab but yours (TabManager.tabsToClear).
         let closing = tabManager.tabsToClear(in: tabManager.currentSpaceID).tabs
         guard !closing.isEmpty else { return }
-        closeManyWithUndo(closing, leavingSpaceEmpty: true)
-        showClosedToast(closing.count)
+        closeManyWithUndo(closing, leavingSpaceEmpty: true) { [weak self] in self?.showClosedToast(closing.count) }
     }
 
     /// "Closed 3 tabs", with an Undo that brings back these tabs, never whatever else was done since.
@@ -4529,7 +4685,8 @@ extension BrowserWindowController: SidebarDelegate {
     /// own page, as if you'd switched to it; dropped back home, the page you were on stays in front. Either way the
     /// selection matches what's showing, so ⌘W closes the page you see.
     func listDropFinished() {
-        guard shownTab !== tabManager.selectedTab else { return }
+        // A favorite chosen in both spaces is on screen already, and still comes along.
+        guard shownTab !== tabManager.selectedTab || shownTab?.isFavorite == true && shownTab?.spaceID != tabManager.currentSpaceID else { return }
         if let shown = shownTab, tabManager.tab(with: shown.id) != nil, shown.spaceID == tabManager.currentSpaceID {
             tabManager.select(shown)
         } else {
@@ -4894,6 +5051,14 @@ extension BrowserWindowController: SidebarDelegate {
         return found
     }
 
+    /// The loaded pages that move with an item. Carried from another window (`source`), a kept page counts once, even
+    /// loaded in both.
+    private func loadedPages(of page: TabManager.RowPage, from source: BrowserWindowController?) -> [Tab] {
+        guard let source, case .pinned(let id) = page else { return tabManager.loadedPages(of: page, alone: true) }
+        let ids = Library.shared.pinnedSplit(containing: id)?.ids ?? [id]
+        return ids.compactMap { id in openPages([id], from: source).first { $0.webView != nil } }
+    }
+
     /// The open pages behind a picked selection: its tabs, its pinned pages (a split's other half included) and every
     /// page inside a picked folder, looked for in both windows.
     private func pickedOpenPages(_ items: [SidebarItem], from source: BrowserWindowController) -> [Tab] {
@@ -5133,8 +5298,10 @@ extension BrowserWindowController: SidebarDelegate {
         if target.tabManager.selectedTab !== first { target.tabManager.select(first) }
         target.window?.makeKeyAndOrderFront(nil)
         target.sidebarUndo.registerUndo(withTarget: target) { target in
-            let back = places.filter { tab, _ in target.tabManager.tab(with: tab.id) === tab }
+            // One closed and brought back there since is another tab now.
+            let back = places.compactMap { tab, index in target.tabManager.tabNow(tab.id).map { ($0, index) } }
             guard !back.isEmpty else { return }
+            let left = left.map(target.tabManager.reopened)
             // Its window closed when they left: they come back in a window where it was, and so do tabs a later ⌘Z
             // sends back to it.
             let source: BrowserWindowController
@@ -5298,9 +5465,12 @@ extension BrowserWindowController: SidebarDelegate {
         return over
     }
 
-    func listDropOnFavorites(_ items: [SidebarItem], dragged: SidebarItem) -> Bool {
+    func listDropOnFavorites(_ items: [SidebarItem], dragged: SidebarItem) -> Bool { listDropOnFavorites(items, dragged: dragged, from: nil) }
+
+    /// `source`: the other window the rows are carried from.
+    func listDropOnFavorites(_ items: [SidebarItem], dragged: SidebarItem, from source: BrowserWindowController?) -> Bool {
         guard let target = takeGridTarget(single: items.count == 1), let page = SidebarListView.rowPage(dragged) else { return false }
-        drop(items.compactMap(SidebarListView.rowPage), dragged: page, on: target)
+        drop(items.compactMap(SidebarListView.rowPage), dragged: page, on: target, from: source)
         return true
     }
 
@@ -5323,16 +5493,21 @@ extension BrowserWindowController: SidebarDelegate {
     }
 
     /// Items let go on a grid: the dragged one alone on a tile's middle, or each a tile where the bar showed, after
-    /// the one before (a split's pages make one), in list order. One ⌘Z.
-    private func drop(_ pages: [TabManager.RowPage], dragged: TabManager.RowPage, on target: GridTarget) {
+    /// the one before (a split's pages make one), in list order. One ⌘Z. `source`: the other window they're from.
+    private func drop(_ pages: [TabManager.RowPage], dragged: TabManager.RowPage, on target: GridTarget, from source: BrowserWindowController? = nil) {
+        let loaded = pages.flatMap { loadedPages(of: $0, from: source) }
+        // The sheet hears keys only in the key window.
+        if source != nil, loaded.contains(where: { $0.webView != nil && $0.profile !== tabManager.profile }) { window?.makeKeyAndOrderFront(nil) }
         if let split = target.split {
-            dropOnMiddle(dragged, onto: .pinned(split.id), onRight: split.onRight)
+            askCrossing(loaded, to: tabManager.space(of: .pinned(split.id))) { [self] in
+                dropOnMiddle(dragged, onto: .pinned(split.id), onRight: split.onRight)
+            }
             return
         }
         let tiles = target.tiles
         let count = { [self] in tiles ? shownPinnedTiles.count : Library.shared.favoriteTiles(in: tabManager.profile.id).count }
         let space = tabManager.currentSpaceID
-        askCrossing(pages.flatMap { tabManager.loadedPages(of: $0, alone: true) }, to: space) { [self] in
+        askCrossing(loaded, to: space) { [self] in
             pageChange(tiles ? SavePath.saveName : String(localized: "Add to Favorites", comment: "Undo action name, shown in the Edit menu as Undo Add to Favorites.")) { [self] in
                 var at = target.slot
                 for page in pages {
@@ -5755,6 +5930,16 @@ extension BrowserWindowController {
         edgeContainer.appearance = window?.contentView?.effectiveAppearance
     }
 
+    /// A space's key moved along the bar at the bottom, in the window's sidebar and the edge's: one ⌘Z.
+    private func wireSpaceMoves(_ bar: SidebarView) {
+        bar.onMoveSpace = { [weak self] id, index in
+            guard let self, !self.tabManager.isPrivate else { return }
+            self.libraryChange(String(localized: "Move Space", comment: "What Edit › Undo undoes after a space is dragged to a new place.")) {
+                Library.shared.moveSpace(id, to: index)
+            }
+        }
+    }
+
     private func edgeSidebarViews() -> (SidebarView, SidebarContainer) {
         if let edgeSidebar, let edgeContainer { return (edgeSidebar, edgeContainer) }
         let mirror = SidebarView(frame: .zero)
@@ -5764,9 +5949,11 @@ extension BrowserWindowController {
         mirror.list.allowsDragging = false
         mirror.hoversWhileInactive = true
         mirror.onEditSpace = { [weak self] id in self?.openSpaceEditor(id, anchor: self?.sidebar.dot(for: id)) }
+        wireSpaceMoves(mirror)
         mirror.onSwipeSpace = { [weak self, weak mirror] offset in
             self?.swipeSpace(by: offset, from: mirror) ?? false
         }
+        mirror.listedSpaces = { [weak tabManager] in tabManager?.listedSpaces ?? Library.shared.yourSpaces }
         mirror.showsTheirSpace = { [weak self] in self.map { Headless.switcherShowsTheirSpace(in: $0.tabManager) } ?? false }
         mirror.onShowTheirSpace = { [weak self] in Headless.showWindow(over: self) }
         mirror.onSwipeLook = { [weak self] space, share, side in self?.swipeLook(toward: space, share: share, side: side) }
@@ -5819,6 +6006,7 @@ extension BrowserWindowController {
     func bringForwardForEdge() {
         EdgeSidebar.shared.hide(animated: false)
         guard let window else { return }
+        ComingForward.asks("a pick in the edge sidebar")
         if NSApp.isHidden { NSApp.unhide(nil) }
         if window.isMiniaturized { window.deminiaturize(nil) }
         window.makeKeyAndOrderFront(nil)
@@ -5896,6 +6084,8 @@ extension BrowserWindowController: CommandBarHost {
         ReaderOptions.closeCurrent()
         SpaceEditorPanel.current?.close()
         previews.hide()
+        // A window of its own, it would cover the bar.
+        linkPreview?.dismiss()
         linkStatus.show(nil, in: root.cardFrame)
         // The sidebar slid out over the page steps aside too: the bar would open over its edge, and typing is no
         // time for it. Not while something holds it out (the guide pointing into it), nor when the bar opens on the
@@ -6094,7 +6284,7 @@ extension BrowserWindowController {
         }
         if isOutsideEveryWindow(point) { return (openInNewWindow(page, alone: pulled, at: point), shownView(of: page)) }
         guard isOverList(point) else { return (false, nil) }
-        guard pulled else { return (true, dropOnList(page, to: nil, at: point)) }
+        guard pulled else { return (true, dropOnList(page, at: listLanding(of: page, to: nil, at: point))) }
         pullOut(page, toListAt: sidebar.list.dropTarget(at: point, allowsPinned: !tabManager.isPrivate))
         return (true, shownView(of: page))
     }

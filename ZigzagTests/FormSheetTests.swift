@@ -57,6 +57,19 @@ struct FormSheetTests {
 
     }
 
+    /// Tab goes on from a field that isn't alone in its row while it's typed in: from a page size's width to its height.
+    @Test func tabLeavesANestedFieldBeingTypedIn() throws {
+        let width = FilledField(placeholder: "Width"), height = FilledField(placeholder: "Height"), name = FilledField(placeholder: "Name")
+        let (window, sheet) = try shown([FormSheet.Row(label: "Size", view: NSStackView(views: [width, height])), FormSheet.Row(label: "Name", view: name)], height: 400)
+        defer { sheet.close(); window.close() }
+        let tab = try NSEvent.key(48, typed: "\t", in: window)
+        #expect(window.makeFirstResponder(width.field))
+        for next in [height, name] {
+            #expect(sheet.handle(tab, in: window) == nil)
+            #expect((window.firstResponder as? NSTextView)?.delegate === next.field)
+        }
+    }
+
     /// Tab follows the buttons as they're seen: left to right in a row, the main one first once they stack.
     @Test func tabFollowsTheButtonsOnScreen() {
         let cancel = PillButton(title: "Cancel", style: .plain)
@@ -116,6 +129,171 @@ struct FormSheetTests {
         #expect(confirm.toolTip == nil)
     }
 
+    /// A form opened in a window of its own, laid out.
+    private func shown(_ rows: [FormSheet.Row], height: CGFloat) throws -> (NSWindow, FormSheet) {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: height), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let sheet = FormSheet.show(in: try #require(window.contentView), title: "Title", rows: rows, confirmTitle: "OK") { _ in }
+        sheet.layoutSubtreeIfNeeded()
+        return (window, sheet)
+    }
+
+    /// Without Latin letters on the keyboard (Russian: ⌘V types ⌘М), the editing keys and ⌘Q still get to the field and
+    /// the menu.
+    @Test func editingKeysWorkOnALayoutWithoutLatinLetters() throws {
+        let (window, sheet) = try shown([FormSheet.Row(label: nil, view: FilledField(placeholder: "Address"))], height: 400)
+        defer { sheet.close(); window.close() }
+        // Greek has ; and Hebrew / in Q's place.
+        for (code, typed) in [(0, "ф"), (8, "с"), (9, "м"), (7, "ч"), (6, "я"), (12, "й"), (12, ";"), (12, "/")] as [(UInt16, String)] {
+            let event = try NSEvent.key(code, .command, typed: typed, in: window)
+            #expect(sheet.handle(event, in: window) === event, "⌘\(typed)")
+        }
+        // ⌘W and ⌘T still stop at the form.
+        for (code, typed) in [(13, "ц"), (17, "е")] as [(UInt16, String)] {
+            let event = try NSEvent.key(code, .command, typed: typed, in: window)
+            #expect(sheet.handle(event, in: window) == nil, "⌘\(typed)")
+        }
+        // A Latin layout goes by the letter typed: AZERTY has A in Q's place.
+        let selectAll = try NSEvent.key(12, .command, typed: "a", in: window)
+        #expect(Shortcuts.latinKey(of: selectAll) == "a")
+    }
+
+    /// ⌘ with the arrows or Delete works in a form's field as in any other, and goes no further.
+    @Test func commandArrowsMoveTheCursorInAField() throws {
+        let field = FilledField(placeholder: "Address")
+        field.stringValue = "example.com/a page"
+        let (window, sheet) = try shown([FormSheet.Row(label: nil, view: field)], height: 400)
+        defer { sheet.close(); window.close() }
+        let text = try #require(window.firstResponder as? NSTextView)
+        let end = field.stringValue.count
+        func press(_ code: UInt16, _ modifiers: NSEvent.ModifierFlags, _ typed: Int) throws -> NSRange {
+            let event = try NSEvent.key(code, modifiers.union([.function, .numericPad]), typed: String(UnicodeScalar(UInt16(typed))!), in: window)
+            #expect(sheet.handle(event, in: window) == nil)
+            return text.selectedRange()
+        }
+        text.setSelectedRange(NSRange(location: 4, length: 0))
+        #expect(try press(124, .command, NSRightArrowFunctionKey) == NSRange(location: end, length: 0))
+        #expect(try press(123, .command, NSLeftArrowFunctionKey) == NSRange(location: 0, length: 0))
+        #expect(try press(125, .command, NSDownArrowFunctionKey) == NSRange(location: end, length: 0))
+        #expect(try press(126, .command, NSUpArrowFunctionKey) == NSRange(location: 0, length: 0))
+        text.setSelectedRange(NSRange(location: 4, length: 0))
+        #expect(try press(123, [.command, .shift], NSLeftArrowFunctionKey) == NSRange(location: 0, length: 4))
+        text.setSelectedRange(NSRange(location: 4, length: 0))
+        let delete = try NSEvent.key(51, .command, typed: "\u{7F}", in: window)
+        #expect(sheet.handle(delete, in: window) == nil)
+        #expect(text.string == "ple.com/a page")
+    }
+
+    /// A form with a Choose… button beside its field, a switch and a Delete of its own, with Full Keyboard Access on.
+    private func withButtons(destructive: Bool = false, _ body: (NSWindow, FormSheet, _ answers: () -> [Bool]) throws -> Void) throws {
+        let access = InteractiveView.debugKeyboardAccess
+        InteractiveView.debugKeyboardAccess = true
+        defer { InteractiveView.debugKeyboardAccess = access }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 400), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let choose = PillButton(title: "Choose…"), delete = PillButton(title: "Delete", style: .quiet)
+        for button in [choose, delete] { button.onClick = { _ in } }
+        delete.isDestructive = true
+        var answers: [Bool] = []
+        let sheet = FormSheet.show(in: try #require(window.contentView), title: "Edit",
+                                   rows: [.init(label: "App", view: NSStackView(views: [FilledField(placeholder: "App"), choose])),
+                                          .init(label: "On", view: Toggle(isOn: false))],
+                                   confirmTitle: "Save", destructive: destructive) { answers.append($0) }
+        sheet.leadingButtons = [delete]
+        sheet.layoutSubtreeIfNeeded()
+        try body(window, sheet) { answers }
+        sheet.close()
+    }
+
+    private func button(_ title: String, in sheet: FormSheet) throws -> PillButton {
+        try #require(sheet.selfAndDescendants(of: PillButton.self).first { $0.title == title })
+    }
+
+    /// With Full Keyboard Access, Return on a button Tab reached presses that one, as in a confirmation.
+    @Test func returnPressesTheFocusedButton() throws {
+        try withButtons { window, sheet, answers in
+            let enter = try NSEvent.key(36, typed: "\r", in: window)
+            for title in ["Choose…", "Cancel"] {
+                #expect(window.makeFirstResponder(try button(title, in: sheet)))
+                #expect(sheet.handle(enter, in: window) === enter, "\(title)")
+            }
+            // Handed on, it presses Cancel.
+            window.firstResponder?.keyDown(with: enter)
+            #expect(answers() == [false])
+        }
+    }
+
+    /// With Full Keyboard Access, Tab reaches every button in the form, a Delete at the leading end too.
+    @Test func tabReachesEveryButton() throws {
+        try withButtons { window, sheet, _ in
+            let tab = try NSEvent.key(48, typed: "\t", in: window)
+            var reached: Set<String> = []
+            for _ in 0..<6 {
+                #expect(sheet.handle(tab, in: window) == nil)
+                if let button = window.firstResponder as? PillButton { reached.insert(button.title) }
+            }
+            #expect(reached == ["Choose…", "Delete", "Cancel", "Save"])
+        }
+    }
+
+    /// One that deletes takes Space or a click, never Return.
+    @Test func returnNeverPressesAFocusedDelete() throws {
+        try withButtons { window, sheet, answers in
+            let enter = try NSEvent.key(36, typed: "\r", in: window), space = try NSEvent.key(49, typed: " ", in: window)
+            #expect(window.makeFirstResponder(try button("Delete", in: sheet)))
+            #expect(sheet.handle(enter, in: window) == nil)
+            #expect(sheet.handle(space, in: window) === space)
+            #expect(answers().isEmpty)
+        }
+        try withButtons(destructive: true) { window, sheet, answers in
+            let enter = try NSEvent.key(36, typed: "\r", in: window)
+            #expect(window.makeFirstResponder(try button("Save", in: sheet)))
+            #expect(sheet.handle(enter, in: window) == nil)
+            #expect(answers().isEmpty)
+        }
+    }
+
+    /// On a switch, as in a field, Return still confirms the form.
+    @Test func returnOnASwitchConfirms() throws {
+        try withButtons { window, sheet, answers in
+            let enter = try NSEvent.key(36, typed: "\r", in: window)
+            #expect(window.makeFirstResponder(try #require(sheet.selfAndDescendants(of: Toggle.self).first)))
+            #expect(sheet.handle(enter, in: window) == nil)
+            #expect(answers() == [true])
+        }
+    }
+
+    /// Rows taller than the window scroll under a line over the buttons, and one under the heading once scrolled; a
+    /// form that fits has neither.
+    @Test func aTallFormShowsThereIsMoreToScroll() throws {
+        let rows = (0..<20).map { FormSheet.Row(label: nil, view: FilledField(placeholder: "\($0)")) }
+        let (small, short) = try shown(Array(rows.prefix(2)), height: 400)
+        defer { short.close(); small.close() }
+        #expect(!short.debugEdges.top && !short.debugEdges.bottom)
+
+        let (window, sheet) = try shown(Array(rows.dropFirst(2)), height: 400)
+        defer { sheet.close(); window.close() }
+        #expect(!sheet.debugEdges.top && sheet.debugEdges.bottom)
+        let scroll = try #require(sheet.selfAndDescendants(of: OverlayScrollView.self).first)
+        let end = try #require(scroll.documentView).frame.height - scroll.contentView.bounds.height
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: 20))
+        #expect(sheet.debugEdges.top && sheet.debugEdges.bottom)
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: end))
+        #expect(sheet.debugEdges.top && !sheet.debugEdges.bottom)
+    }
+
+    /// A menu ends where the fields do, however short its choices; a switch keeps its own size.
+    @Test func aMenuIsAsWideAsTheFields() throws {
+        let field = FilledField(placeholder: "Name"), menu = DropdownButton(), toggle = Toggle(isOn: false)
+        menu.options = [DropdownButton.Option(title: "File")]
+        let (window, sheet) = try shown([FormSheet.Row(label: "Name", view: field), FormSheet.Row(label: "Hand off", view: menu),
+                                         FormSheet.Row(label: "Match case", view: toggle)], height: 400)
+        defer { sheet.close(); window.close() }
+        #expect(menu.frame.minX == field.frame.minX && menu.frame.maxX == field.frame.maxX, "\(menu.frame) \(field.frame)")
+        #expect(toggle.frame.size == Tokens.Metric.toggleSize)
+    }
+
     /// A field on the window's frame takes the sidebar address's fill, and the accent ring while typing, as every field.
     @Test func aFieldOnTheFrameKeepsTheSharedRing() throws {
         let field = FilledField.search("Search tabs")
@@ -131,6 +309,14 @@ struct FormSheetTests {
         #expect(window.makeFirstResponder(field.field))
         #expect((field.layer?.borderColor?.alpha ?? 0) > 0)
         #expect(field.layer?.borderWidth == 1.5)
+    }
+}
+
+extension NSEvent {
+    /// A key pressed in `window`: `code` is its place on the keyboard, `typed` what the layout puts there.
+    static func key(_ code: UInt16, _ modifiers: ModifierFlags = [], typed: String = "", in window: NSWindow) throws -> NSEvent {
+        try #require(keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                              context: nil, characters: typed, charactersIgnoringModifiers: typed, isARepeat: false, keyCode: code))
     }
 }
 

@@ -364,6 +364,159 @@ struct MiniWindowTests {
         #expect(!strip.siteButton.isHidden)
     }
 
+    /// Every width a window of its own can have, a tall section's 72 included, keeps room to drag the strip by, and
+    /// every button that shows is whole. The rest are in More, none lost (#1045).
+    @Test func aNarrowStripKeepsRoomToDragAndWholeButtons() {
+        let names = ["Open in Work", "In „Persönliche Projekte“ öffnen", "Открыть в «Личное»", "在“工作”中打开"]
+        for name in names {
+            for section in [false, true] {
+                let strip = MiniStripView()
+                strip.trafficLightsWidth = 60
+                strip.openButton.show(name, keys: "⌘O")
+                strip.spaceChip.show(SpaceInfo(name: "Persönliche Projekte", color: .sky))
+                strip.title.show(Tab(url: URL(string: "https://www.example.com/a/long/path/to/a/page"), title: "Example", spaceID: UUID()))
+                strip.showsWholePage = section
+                let least = section ? 72 : Tokens.Metric.miniWindowMinSize.width
+                for width in stride(from: least, through: 900, by: 4) {
+                    strip.frame = NSRect(x: 0, y: 0, width: width, height: Tokens.Metric.miniStripHeight)
+                    strip.layout()
+                    let at = Comment(rawValue: "\(name), section \(section), at \(width): \(strip.debugFrames)")
+                    let lightsEnd = strip.leadingControlsX - Tokens.Space.x2
+                    let buttons: [NSView] = [strip.backButton, strip.forwardButton, strip.reloadButton, strip.wholePageButton,
+                                             strip.siteButton, strip.pinButton, strip.copyButton]
+                    let shown = (buttons + [strip.moreButton, strip.openButton, strip.spaceChip, strip.title])
+                        .filter { !$0.isHidden && $0.frame.width > 0 }.map(\.frame).sorted { $0.minX < $1.minX }
+                    var end = lightsEnd, widest: CGFloat = 0
+                    for frame in shown {
+                        #expect(frame.minX >= end + Tokens.Pane.stripGap - 0.5, at)
+                        widest = max(widest, frame.minX - end)
+                        end = frame.maxX
+                    }
+                    #expect(end <= width - Tokens.Pane.stripGap + 0.5, at)
+                    // At 72 the close button and More leave 20.
+                    #expect(widest >= (width < 80 ? Tokens.Space.x5 : MiniStripView.narrowestDrag), at)
+                    for button in buttons where !button.isHidden { #expect(button.frame.width == Tokens.Pane.stripButton, at) }
+                    if !strip.openButton.isHidden {
+                        #expect(strip.openButton.frame.width >= min(strip.openButton.fittingWidth, MiniStripView.narrowestOpen), at)
+                    }
+                    // What isn't on the strip is in More.
+                    let folded = buttons.filter { $0.isHidden && ($0 !== strip.wholePageButton || section) }.count
+                        + (strip.openButton.isHidden ? 1 : 0)
+                    let items = strip.foldedMenu().items.filter { !$0.isSeparatorItem }
+                    #expect(items.count == folded + (strip.showsOnlyClose ? 1 : 0), at)
+                    #expect(strip.moreButton.isHidden == (folded == 0), at)
+                }
+            }
+        }
+    }
+
+    /// As the strip narrows, Open in's shortcut goes before the site is cut, then a long space name shortens, and the
+    /// site moves off the middle. The space's menu never goes for it (#1057).
+    @Test func theSiteOutlastsTheShortcutAndALongSpaceName() {
+        func strip(space: String, open: String, page: String, width: CGFloat) -> MiniStripView {
+            let strip = MiniStripView()
+            strip.trafficLightsWidth = 60
+            strip.openButton.show(open, keys: "⌘O")
+            strip.spaceChip.show(SpaceInfo(name: space, color: .sky))
+            strip.title.show(Tab(url: URL(string: page), title: "Example", spaceID: UUID()))
+            strip.frame = NSRect(x: 0, y: 0, width: width, height: Tokens.Metric.miniStripHeight)
+            strip.layout()
+            return strip
+        }
+        // Room for everything: the site in the middle, the shortcut on Open in.
+        let wide = strip(space: "Work", open: "Open in Work", page: "https://example.com/", width: 900)
+        #expect(abs(wide.title.frame.midX - 450) <= 0.5 && wide.openButton.showsKeys)
+
+        // The shortcut alone makes the room: the site and the space's name are whole.
+        let narrow = strip(space: "Work", open: "Open in Work", page: "https://example.com/", width: 540)
+        #expect(!narrow.openButton.showsKeys)
+        #expect(narrow.title.frame.width == narrow.title.siteWidth, "\(narrow.debugFrames)")
+        #expect(narrow.spaceChip.frame.width == narrow.spaceChip.fittingWidth)
+        // The field opening over the site leaves the buttons where they were.
+        let site = narrow.siteButton.frame, open = narrow.openButton.frame
+        narrow.isEditing = true
+        narrow.layout()
+        #expect(narrow.siteButton.frame == site && narrow.openButton.frame == open)
+
+        // A long space name shortens too, never to nothing, and only as far as the site needs.
+        let long = strip(space: "Persönliche Projekte", open: "In „Persönliche Projekte“ öffnen",
+                         page: "https://docs.google.com/document/d/1/edit", width: 700)
+        #expect(long.title.frame.width == long.title.siteWidth, "\(long.debugFrames)")
+        #expect(!long.spaceChip.isHidden && long.spaceChip.frame.width >= Tokens.Space.x16)
+        #expect(long.spaceChip.frame.width < long.spaceChip.fittingWidth)
+        #expect(long.title.frame.minX - long.spaceChip.frame.maxX >= Tokens.Space.x2)
+        #expect(long.siteButton.frame.minX - long.title.frame.maxX >= Tokens.Space.x2)
+
+        // Too little room even so: the space's name is whole again, the site is cut and the shortcut stays away.
+        let small = strip(space: "Personal", open: "Open in Personal", page: "https://example.com/", width: 520)
+        #expect(small.spaceChip.frame.width == small.spaceChip.fittingWidth, "\(small.debugFrames)")
+        #expect(small.title.frame.width > 0 && !small.openButton.showsKeys, "\(small.debugFrames)")
+
+        // Once gone, the shortcut never comes back as the strip narrows.
+        for (space, open) in [("Work", "Open in Work"), ("Personal", "Open in Personal"),
+                              ("Persönliche Projekte", "In „Persönliche Projekte“ öffnen")] {
+            for section in [false, true] {
+                let narrowing = strip(space: space, open: open, page: "https://example.com/", width: 900)
+                narrowing.showsWholePage = section
+                var isGone = false
+                for width in stride(from: CGFloat(900), through: Tokens.Metric.miniWindowMinSize.width, by: -1) {
+                    narrowing.frame = NSRect(x: 0, y: 0, width: width, height: Tokens.Metric.miniStripHeight)
+                    narrowing.layout()
+                    let shows = !narrowing.openButton.isHidden && narrowing.openButton.showsKeys
+                    #expect(!isGone || !shows, "\(space), section \(section), at \(width)")
+                    isGone = !shows
+                }
+                #expect(isGone, "\(space), section \(section)")
+            }
+        }
+    }
+
+    /// A section window that opens at 72 has only its close button, clear of More, and all three once it shows the whole page.
+    @Test func aWindowThatOpensNarrowShowsOnlyItsCloseButton() throws {
+        let manager = TabManager(spaceID: Library.shared.spaces[0].id, isPrivate: true)
+        defer { manager.invalidate() }
+        let source = manager.newTab(url: nil, spaceID: Library.shared.spaces[0].id)
+        let controller = BrowserWindowController(tabManager: manager, frame: NSRect(x: 100, y: 100, width: 1000, height: 700))
+        defer { controller.window?.close() }
+        let mini = MiniWindowController.open(section: MiniSection(selector: "#s", size: CGSize(width: 72, height: 720)), from: nil,
+                                             in: controller, opener: source)
+        defer {
+            if let window = mini.window { KeepOnTop.set(false, for: window) }
+            mini.window?.close()
+        }
+        let window = try #require(mini.window)
+        window.layoutIfNeeded()
+        let strip = mini.root.strip
+        let close = try #require(window.standardWindowButton(.closeButton))
+        let others = [NSWindow.ButtonType.miniaturizeButton, .zoomButton].compactMap { window.standardWindowButton($0) }
+        #expect(window.frame.width < 90)
+        #expect(!close.isHidden && others.allSatisfy(\.isHidden))
+        #expect(!strip.moreButton.isHidden)
+        let lightEnd = close.convert(close.bounds, to: nil).maxX
+        #expect(strip.moreButton.convert(strip.moreButton.bounds, to: nil).minX - lightEnd >= Tokens.Space.x4)
+        // Its shape keeps a tall section narrow; the whole page is free to widen.
+        mini.showWholePage()
+        window.setFrame(NSRect(x: 100, y: 100, width: 400, height: 700), display: false)
+        window.layoutIfNeeded()
+        #expect(window.frame.width >= 360)
+        #expect(others.allSatisfy { !$0.isHidden })
+    }
+
+    /// An ordinary Mini keeps all its buttons at its narrowest; one docked in a page needs no room to drag it by.
+    @Test func ordinaryAndDockedStripsKeepTheirButtons() {
+        let strip = MiniStripView()
+        strip.trafficLightsWidth = 60
+        strip.openButton.show("In „Persönliche Projekte“ öffnen", keys: "⌘O")
+        strip.frame = NSRect(x: 0, y: 0, width: Tokens.Metric.miniWindowMinSize.width, height: Tokens.Metric.miniStripHeight)
+        strip.layout()
+        #expect(strip.moreButton.isHidden && !strip.openButton.isHidden && !strip.copyButton.isHidden)
+        #expect(!strip.showsOnlyClose)
+        let standalone = strip.openButton.frame.width
+        strip.isDocked = true
+        strip.layout()
+        #expect(strip.openButton.frame.width > standalone)
+    }
+
     /// A picker's click belongs to the page only when that point hits the page itself; app UI floating over the
     /// page, like a revealed sidebar or find bar, keeps its own clicks.
     @Test func pickerIgnoresAppUIOverThePage() throws {

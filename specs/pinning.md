@@ -11,6 +11,9 @@
   Test: ItemConsistencyTests.everyActionComesOutTheSame
 - Move to Space in a group of tabs' menu, and in a folder's when it's picked with other rows → that same item: one name, one symbol, the spaces but the one it's in.
   Test: ItemConsistencyTests.moveToSpaceIsOneItemInEveryMenu
+- Move to Space on the pinned page you're on → you stay in this space, on the tab that was beside it, else the page you were on before, as when it closes; ⌘Z brings it back in front.
+  Test: TabCloseSelectionTests.movingThePinnedPageYouAreOnToAnotherSpaceGoesOnAsClosingItDoes
+  Test: SharedTabsTests.aPinnedPageMovedToAnotherSpaceLeavesTheTabBesideIt
 - Touch and hold an item, a row or a tile, folded or not → the menu beside the finger is the menu of the page held; moving away puts it away and picks the item up, as a row's does.
   Test: ItemConsistencyTests.everyActionComesOutTheSame
 - Remove from Favorites, or a pinned page removed, with its pages open → ⌘Z puts it back with those pages open again, at the page each was on; ⇧⌘Z takes it out again.
@@ -19,6 +22,10 @@
   Test: ItemConsistencyTests.everyActionComesOutTheSame
 - A loaded page moved, dropped on a middle or pulled out of its split into a space on another profile, by a menu, a drag or a key → a sheet asks first, as Move to Space does, since the page reloads there; Cancel leaves everything as it was, and one answer covers the whole change.
   Test: ItemConsistencyTests.aPageFromAnotherProfileAsksBeforeItComesOver
+- A pinned page or favorite dragged to another window's list, by its row or its tile → it lands where it's let go and its open page goes along, still loaded. With that window on another profile, the sheet comes up there first, and Cancel leaves the page open in the window it came from.
+  Test: ItemConsistencyTests.aKeptPageCarriedToAnotherWindowAsksFirstOnAnotherProfile
+- A pinned row let go on another window's favorites or pinned tiles → it becomes a tile there, or joins the tile whose middle it's on. With that window on another profile and its page loaded, the sheet comes up there first, and Cancel leaves the page as it was.
+  Test: ItemConsistencyTests.aKeptPageCarriedToAnotherWindowAsksFirstOnAnotherProfile
 - A pinned page's or favorite's menu while its page is loaded → Reload Page and Duplicate Tab lead the page's items, as in a tab's.
   Test: SidebarRowMenuTests.aPinnedPageOnItsAddressOffersNoWayBack
 - A tab's menu → Move Tab to New Window and Open in Zigzag Mini under Open in Split View; a private window's has neither.
@@ -39,8 +46,14 @@
   Test: SavePathTests.theStarFollowsAPinMadeFromTheRow
 - Pin a page that's already pinned → it's filed where asked, never a second copy.
   Test: SavePathTests.savingAgainNeverMakesASecondCopy
-- Pin Link in a link's right-click menu → the link is pinned at the end of Pinned without being opened.
+- Pin Link in a link's right-click menu → the link is pinned at the end of Pinned without being opened, named after its text.
   Test: SavePathTests.aQuickSaveFromEachPathLandsAtTheEndOfPinned
+  Test: PinLinkTests.pinLinkIsNeverStoppedAsAPopUp
+  Test: PinLinkTests.aLinkIsNamedAfterItsText
+  Test: PinLinkTests.aLinkOfBlocksIsNamedAsItReads
+  Test: PinLinkTests.aTitleBesideItsPictureNamesTheLink
+- Pin Link on a link that's already pinned → its pin keeps its name; with ⇧, it takes the one in the sheet.
+  Test: SavePathTests.aLinkPinnedAgainKeepsItsPinsName
 - ⌘D or Pin Group on a tab in a group → the whole group is pinned as one folder named after it; one ⌘Z brings the group back.
   Test: PinnedGroupTests.commandDSavesTheWholeGroupAndUndoes
 - Pin Split View on a page of a split → both pages are pinned and stay a split.
@@ -176,6 +189,11 @@
   Test: PageItemTests.aKeptPageGoesBetweenPinnedAndFavoritesAndBackFromItsMenu
 - Move to Tabs on a favorite → it becomes a tab of the space you're in; Remove from Favorites → it's gone and its page closes.
   No test yet.
+- A favorite open here and removed in another window or on another Mac → its page stays, a tab of its space like any other; ⌘W closes it.
+  Test: TabCloseSelectionTests.aFavoriteRemovedElsewhereIsATabLikeAnyOther
+- A favorite or pinned page removed in another window and put back there with ⌘Z → the page it left here goes back in it, a pinned split whole; one you've moved, nested, grouped or put in a split since stays a tab, also once you take it out again.
+  Test: TabCloseSelectionTests.aPinPutBackTakesItsPageBackInTheOtherWindow
+  Test: TabCloseSelectionTests.aPinnedSplitPutBackIsWholeInTheOtherWindow
 
 ## Pinned tabs
 - ⌘W on a pinned tab → it unloads and stays pinned.
@@ -285,7 +303,7 @@
   Test: SidebarRowMenuTests.theLiveFolderSheetsIconIsTheFoldersAndChangesIt
 
 ## Pinned tabs as tiles
-- Settings › Appearance › Pinned tabs as tiles, off by default → pinned pages are rows under the space's name.
+- Settings › Sidebar › Pinned tabs as tiles, off by default → pinned pages are rows under the space's name.
   Test: AppearanceSwitchesTests.pinnedTabsAreRowsUntilTurnedOn
 - On → the pinned pages in no folder are tiles under the favorites, in the same grid, a fine line between the two; folders and their pages stay rows; ⌘1–⌘9 and ⌥⌘↓ count the tiles after the favorites. The choice is kept.
   Test: AppearanceSwitchesTests.onPagesOutsideFoldersAreTilesUnderTheFavorites

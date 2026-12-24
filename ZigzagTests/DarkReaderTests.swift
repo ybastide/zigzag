@@ -294,6 +294,213 @@ struct DarkReaderTests {
         }
     }
 
+    private func offScreenWindow() -> NSWindow {
+        let window = NSWindow(contentRect: NSRect(x: -6000, y: 200, width: 800, height: 600), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        return window
+    }
+
+    /// How a darkened page looked the first time it wasn't dark within `seconds`: let go of, taken for dark on its own, or
+    /// drawn light at `part`. Nil when it stayed dark.
+    private func lapse(_ webView: WKWebView, at part: String, for seconds: Double) async throws -> String? {
+        let end = Date().addingTimeInterval(seconds)
+        while Date() < end {
+            let found = try await state(webView)
+            let drawn = try await lightness(webView, "getComputedStyle(document.querySelector('\(part)')).backgroundColor")
+            if found["darkened"] as? Bool != true || found["native"] as? Bool != false || drawn > 0.3 { return "\(found), drawn \(drawn)" }
+            try? await Task.sleep(for: .milliseconds(30))
+        }
+        return nil
+    }
+
+    private static func fadingPage(_ part: String) -> String {
+        """
+        <html><head><style>
+        body, #app { margin: 0; min-height: 600px; }
+        \(part) { background: #fff; color: #111; transition: background-color .3s; }
+        #slide { width: 40px; height: 40px; transition: transform 20s linear, opacity 20s linear; }
+        #slide::before { content: ''; background: #fff; }
+        #slide.on { transform: translateX(100px); opacity: 0; }
+        #slide.on::before { background: #c00; transition: background-color 20s linear; }
+        </style></head><body><div id="app"><p>Light.</p><div id="slide"></div></div></body></html>
+        """
+    }
+
+    /// A light page whose background fades is darkened once and stays dark (#1057): switching Zigzag's style off to look
+    /// at it sets no fade off, so it isn't taken for dark on its own, let go of and darkened again, over and over.
+    @Test(arguments: ["body", "#app"]) func aLightPageThatFadesItsBackgroundStaysDark(_ part: String) async throws {
+        try await withDefaults { () async throws in
+            DarkPages.mode = .always
+            let window = offScreenWindow()
+            defer { window.orderOut(nil) }
+            let webView = await page(Self.fadingPage(part), in: window)
+            let darkened = await until { (try? await state(webView))?["darkened"] as? Bool == true }
+            #expect(darkened)
+            let light = try await lapse(webView, at: part, for: 1.5)
+            #expect(light == nil, "\(light ?? "")")
+        }
+    }
+
+    /// Looking at a darkened page leaves what's moving on it to move: a slide, an opacity fade or a color fade of its
+    /// ::before under way isn't ended.
+    @Test func aSlideGoesOnAsADarkenedPageIsLookedAt() async throws {
+        try await withDefaults { () async throws in
+            DarkPages.mode = .always
+            let window = offScreenWindow()
+            defer { window.orderOut(nil) }
+            let webView = await page(Self.fadingPage("body"), in: window)
+            let darkened = await until { (try? await state(webView))?["darkened"] as? Bool == true }
+            #expect(darkened)
+            _ = try await js(webView, "document.getElementById('slide').className = 'on'")
+            _ = try await webView.callAsyncJavaScript("window.__zigzagDark.check(); return true", arguments: [:], in: nil, contentWorld: DarkPages.world)
+            let moving = try await js(webView, "return document.getElementById('slide').getAnimations({ subtree: true }).map((a) => a.transitionProperty).sort().join()") as? String
+            #expect(moving == "background-color,opacity,transform")
+        }
+    }
+
+    /// Dark pages turned off, a page whose background fades is seen light at once, not as the dark it's leaving (#1057).
+    @Test func aFadingPageTurnedOffIsSeenLight() async throws {
+        try await withDefaults { () async throws in
+            DarkPages.mode = .always
+            let window = offScreenWindow()
+            defer { window.orderOut(nil) }
+            let webView = await page(Self.fadingPage("#app"), in: window)
+            let darkened = await until { (try? await state(webView))?["darkened"] as? Bool == true }
+            #expect(darkened)
+            // Its fade to dark is over.
+            try? await Task.sleep(for: .milliseconds(400))
+            let found = try await webView.callAsyncJavaScript("""
+            window.__zigzagDark.set({ on: false, topWanted: false });
+            const { darkened, native, color } = window.__zigzagDark.state();
+            return [darkened, native, color].join();
+            """, arguments: [:], in: nil, contentWorld: DarkPages.world) as? String
+            #expect(found == "false,false,#ffffff")
+        }
+    }
+
+    /// A site that fades from its dark theme to its light one is darkened without its white showing first (#1057), and
+    /// stays dark.
+    @Test func aSiteFadingToItsLightThemeIsNeverDrawnWhite() async throws {
+        try await withDefaults { () async throws in
+            DarkPages.mode = .always
+            let html = """
+            <html data-theme="dark"><head><style>
+            html { transition: background-color .4s; }
+            html[data-theme=dark] { background: #14161a; color: #e6e6e6; }
+            html[data-theme=light] { background: #ffffff; color: #1a1a1a; }
+            body { margin: 0; min-height: 600px; }
+            </style></head><body><p>Theme.</p></body></html>
+            """
+            let window = offScreenWindow()
+            defer { window.orderOut(nil) }
+            let webView = await page(html, in: window)
+            let dark = await until { (try? await state(webView))?["native"] as? Bool == true }
+            #expect(dark)
+            _ = try await js(webView, "document.documentElement.dataset.theme = 'light'")
+            let darkened = await until(3) { (try? await state(webView))?["darkened"] as? Bool == true }
+            #expect(darkened)
+            let light = try await lapse(webView, at: "html", for: 1)
+            #expect(light == nil, "\(light ?? "")")
+        }
+    }
+
+    /// A dark page whose script animates its background to white is darkened as it turns light, not once it has been drawn
+    /// white (#1057), whether the body or an element over it paints the background.
+    @Test(arguments: ["body", "#app"]) func aDarkPageAnimatedToLightIsNeverDrawnWhite(_ part: String) async throws {
+        try await withDefaults { () async throws in
+            DarkPages.mode = .always
+            let html = """
+            <html><head><style>
+            body { margin: 0; }
+            \(part) { min-height: 600px; background: var(--bg); color: #888; }
+            </style></head><body style="--bg: #111111"><div id="app"><p>Words.</p></div></body></html>
+            """
+            let window = offScreenWindow()
+            defer { window.orderOut(nil) }
+            let webView = await page(html, in: window)
+            let dark = await until { (try? await state(webView))?["native"] as? Bool == true }
+            #expect(dark)
+            // Over 400 ms, and no more than a step a frame, so a busy Mac doesn't skip ahead between two looks.
+            let brightest = try await js(webView, """
+            const ground = getComputedStyle(document.querySelector('\(part)'));
+            const start = performance.now();
+            let brightest = 0;
+            for (let done = 0; done < 1;) {
+              await new Promise(requestAnimationFrame);
+              done = Math.min(1, done + .04, (performance.now() - start) / 400);
+              const v = Math.round(17 + 238 * done);
+              document.body.style.setProperty('--bg', `rgb(${v}, ${v}, ${v})`);
+              brightest = Math.max(brightest, parseInt(ground.backgroundColor.slice(4)));
+            }
+            return brightest / 255;
+            """) as? Double
+            #expect(brightest ?? 1 < 0.75)
+            #expect(try await state(webView)["darkened"] as? Bool == true)
+        }
+    }
+
+    /// With dark pages off, a site switching its theme keeps its fades, and the bar is told the theme's color at once
+    /// (#1057).
+    @Test func aSitesOwnFadesRunWithDarkPagesOff() async throws {
+        try await withDefaults { () async throws in
+            DarkPages.mode = .off
+            let html = """
+            <html data-theme="dark"><head><style>
+            html { transition: background-color 20s linear; }
+            html[data-theme=dark] { background: #14161a; color: #e6e6e6; }
+            html[data-theme=light] { background: #ffffff; color: #1a1a1a; }
+            body { margin: 0; min-height: 600px; }
+            #note { opacity: 0; transition: opacity 20s linear; }
+            </style></head><body><p>Theme.</p><p id="note">Light now.</p></body></html>
+            """
+            let window = offScreenWindow()
+            defer { window.orderOut(nil) }
+            let webView = await page(html, in: window)
+            let dark = await until { (try? await state(webView))?["native"] as? Bool == true }
+            #expect(dark)
+            _ = try await js(webView, "document.documentElement.dataset.theme = 'light'; document.getElementById('note').style.opacity = 1")
+            let light = await until(3) {
+                let s = try? await state(webView)
+                return s?["native"] as? Bool == false && s?["color"] as? String == "#ffffff"
+            }
+            #expect(light)
+            #expect(try await lightness(webView, "getComputedStyle(document.documentElement).backgroundColor") < 0.5)
+            #expect(try await js(webView, "return parseFloat(getComputedStyle(document.getElementById('note')).opacity)") as? Double ?? 1 < 0.5)
+        }
+    }
+
+    /// With dark pages off, a site that fades its background through a custom property has the bar end on the color it
+    /// fades to, not one from halfway (#1057).
+    @Test func theBarEndsOnTheColorAFadedPropertyEndsOn() async throws {
+        try await withDefaults { () async throws in
+            DarkPages.mode = .off
+            let html = """
+            <html data-theme="dark"><head><style>
+            @property --bg { syntax: '<color>'; inherits: true; initial-value: #111111; }
+            html { --bg: #111111; transition: --bg 1s; }
+            html[data-theme=light] { --bg: #ffffff; }
+            body { margin: 0; min-height: 600px; background: var(--bg); color: #888; }
+            </style></head><body><p>Theme.</p></body></html>
+            """
+            let window = offScreenWindow()
+            defer { window.orderOut(nil) }
+            let webView = await page(html, in: window)
+            let dark = await until { (try? await state(webView))?["native"] as? Bool == true }
+            #expect(dark)
+            let told = hearWhatIsTold(webView)
+            // Between the looks two and five seconds after a page has loaded.
+            _ = try await webView.callAsyncJavaScript("""
+            const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+            await wait(2300);
+            const ended = new Promise((done) => addEventListener('transitionend', done, { once: true }));
+            document.documentElement.dataset.theme = 'light';
+            await Promise.race([ended, wait(2000)]);
+            await wait(300);
+            """, arguments: [:], in: nil, contentWorld: DarkPages.world)
+            #expect(told.colors.last == "#ffffff")
+        }
+    }
+
     /// A site that marks its dark theme on the root after load, as YouTube does with `dark`, is let go of (#712).
     @Test func aSiteMarkingItsDarkAfterLoadIsLetGoOf() async throws {
         try await withDefaults { () async throws in
@@ -334,6 +541,159 @@ struct DarkReaderTests {
             _ = try await js(webView, "document.getElementById('app').remove()")
             let light = await until(3) { (try? await state(webView))?["native"] as? Bool == false }
             #expect(light)
+        }
+    }
+
+    // MARK: How often a page is looked at
+
+    /// Hears the page script in place of `DarkPages`, for a test counting what it says.
+    private final class Told: NSObject, WKScriptMessageHandler {
+        var colors: [String] = []
+        func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+            if let color = (message.body as? [String: Any])?["color"] as? String { colors.append(color) }
+        }
+    }
+
+    private func hearWhatIsTold(_ webView: WKWebView) -> Told {
+        let told = Told()
+        let controller = webView.configuration.userContentController
+        controller.removeScriptMessageHandler(forName: DarkPages.messageName, contentWorld: DarkPages.world)
+        controller.add(told, contentWorld: DarkPages.world, name: DarkPages.messageName)
+        return told
+    }
+
+    /// Counts the page script's looks from here on: each reads the page's color-scheme once.
+    private func countLooks(_ webView: WKWebView) async throws {
+        _ = try await webView.callAsyncJavaScript("""
+        const find = document.querySelector.bind(document);
+        window.looks = 0;
+        document.querySelector = (selector) => { if (selector === 'meta[name="color-scheme"]') window.looks++; return find(selector); };
+        return true;
+        """, arguments: [:], in: nil, contentWorld: DarkPages.world)
+    }
+
+    private func looks(_ webView: WKWebView) async throws -> Int {
+        try await webView.callAsyncJavaScript("return window.looks", arguments: [:], in: nil, contentWorld: DarkPages.world) as? Int ?? -1
+    }
+
+    /// A page setting its background on every frame isn't looked at whole each time (#1057); the bar still hears its
+    /// color as it changes, and the color it ends on.
+    @Test(arguments: [DarkPages.Mode.off, .always]) func aPageAnimatingItsBackgroundIsLookedAtNowAndThen(_ mode: DarkPages.Mode) async throws {
+        try await withDefaults { () async throws in
+            DarkPages.mode = mode
+            let window = offScreenWindow()
+            defer { window.orderOut(nil) }
+            let webView = await page("<html><body style='background:#111;color:#eee;margin:0;min-height:600px'><p>Dark.</p></body></html>", in: window)
+            let dark = await until { (try? await state(webView))?["native"] as? Bool == true }
+            #expect(dark)
+            let told = hearWhatIsTold(webView)
+            try await countLooks(webView)
+            _ = try await js(webView, """
+            for (let i = 0; i < 120; i++) {
+              document.body.style.backgroundColor = `rgb(${20 + i % 40}, 20, 20)`;
+              await new Promise(requestAnimationFrame);
+            }
+            document.body.style.backgroundColor = '#123456';
+            """)
+            let looked = try await looks(webView)
+            #expect(looked > 0 && told.colors.count > 2 * looked, "\(told.colors.count) colors, \(looked) looks")
+            let ended = await until(3) { told.colors.last == "#123456" }
+            #expect(ended)
+        }
+    }
+
+    /// Scripts and preloads put in a darkened page's head don't each have it looked at again (#1057); a preload turned
+    /// into a style sheet does.
+    @Test func onlyWhatChangesTheLookInTheHeadIsLookedAt() async throws {
+        try await withDefaults { () async throws in
+            DarkPages.mode = .always
+            let window = offScreenWindow()
+            defer { window.orderOut(nil) }
+            let webView = await page("<html><head></head><body style='background:#fff;margin:0;min-height:600px'><p>Light.</p></body></html>", in: window)
+            let darkened = await until { (try? await state(webView))?["darkened"] as? Bool == true }
+            #expect(darkened)
+            try await countLooks(webView)
+            // Between the looks two and five seconds after a page has loaded.
+            let looks = try await webView.callAsyncJavaScript("""
+            const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+            await wait(2300);
+            const before = window.looks;
+            for (let i = 0; i < 8; i++) {
+              const script = document.createElement('script');
+              script.type = 'text/plain';
+              document.head.appendChild(script);
+              await wait(100);
+            }
+            const scripts = window.looks - before;
+            const link = document.createElement('link');
+            link.rel = 'preload';
+            link.as = 'style';
+            link.href = 'data:text/css,';
+            document.head.appendChild(link);
+            await wait(100);
+            link.rel = 'stylesheet';
+            await wait(700);
+            return [scripts, window.looks - before].join();
+            """, arguments: [:], in: nil, contentWorld: DarkPages.world) as? String
+            #expect(looks == "0,1")
+        }
+    }
+
+    /// A page that keeps putting scripts in its head is still looked at for what they draw (#1057).
+    @Test func scriptsThatKeepComingDontHoldALookBack() async throws {
+        try await withDefaults { () async throws in
+            DarkPages.mode = .always
+            let window = offScreenWindow()
+            defer { window.orderOut(nil) }
+            let webView = await page("<html><head></head><body style='background:#fff;margin:0;min-height:600px'><p>Light.</p></body></html>", in: window)
+            let darkened = await until { (try? await state(webView))?["darkened"] as? Bool == true }
+            #expect(darkened)
+            try await countLooks(webView)
+            // Between the looks two and five seconds after a page has loaded.
+            let looked = try await webView.callAsyncJavaScript("""
+            const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+            await wait(2300);
+            const before = window.looks;
+            for (let i = 0; i < 11 && window.looks === before; i++) {
+              const script = document.createElement('script');
+              script.type = 'text/plain';
+              document.head.appendChild(script);
+              await wait(200);
+            }
+            return window.looks > before;
+            """, arguments: [:], in: nil, contentWorld: DarkPages.world) as? Bool
+            #expect(looked == true)
+        }
+    }
+
+    /// A light view a script draws in a dark page is darkened within half a second, not left white for longer because all
+    /// that was seen of it was a script put in the head (#1057).
+    @Test func aLightViewAScriptDrawsIsDarkenedSoon() async throws {
+        try await withDefaults { () async throws in
+            DarkPages.mode = .always
+            let html = """
+            <html><head><style>
+            body { margin: 0; }
+            #app { min-height: 600px; background: #111; color: #eee; }
+            #app.day { background: #fff; color: #111; }
+            </style></head><body><div id="app"><p>Words.</p></div></body></html>
+            """
+            let window = offScreenWindow()
+            defer { window.orderOut(nil) }
+            let webView = await page(html, in: window)
+            let dark = await until { (try? await state(webView))?["native"] as? Bool == true }
+            #expect(dark)
+            // Between the looks two and five seconds after a page has loaded.
+            let darkened = try await webView.callAsyncJavaScript("""
+            const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+            await wait(2300);
+            const script = document.createElement('script');
+            script.textContent = "setTimeout(() => { document.getElementById('app').className = 'day'; }, 100)";
+            document.head.appendChild(script);
+            await wait(1000);
+            return window.__zigzagDark.state().darkened;
+            """, arguments: [:], in: nil, contentWorld: DarkPages.world) as? Bool
+            #expect(darkened == true)
         }
     }
 
@@ -434,11 +794,23 @@ struct DarkReaderTests {
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { done?.resume(); done = nil }
     }
 
-    private func page(_ html: String, at origin: String = "https://dark-reader-\(UUID().uuidString.prefix(8).lowercased()).test") async -> WKWebView {
+    /// `in window`: off screen, so the page gets its frames and its fades run (in no window they don't).
+    private func page(_ html: String, at origin: String = "https://dark-reader-\(UUID().uuidString.prefix(8).lowercased()).test",
+                      in window: NSWindow? = nil) async -> WKWebView {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         configuration.preferences.inactiveSchedulingPolicy = .none
         let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 800, height: 600), configuration: configuration)
+        if let window {
+            // Off screen it counts as hidden, and gets no frames, unless WebKit is told not to look.
+            let occlusion = NSSelectorFromString("_setWindowOcclusionDetectionEnabled:")
+            if webView.responds(to: occlusion) {
+                typealias SetBool = @convention(c) (AnyObject, Selector, Bool) -> Void
+                unsafeBitCast(webView.method(for: occlusion), to: SetBool.self)(webView, occlusion, false)
+            }
+            window.contentView = webView
+            window.orderFrontRegardless()
+        }
         DarkPages.attach(to: webView)
         let loading = Loading()
         webView.navigationDelegate = loading
@@ -543,6 +915,23 @@ struct DarkReaderTests {
             let webView = await page(html)
             let proxied = await until { (try? await js(webView, "return window.proxied") as? Bool) == true }
             #expect(proxied)
+        }
+    }
+
+    /// The event it's asked for with had a fixed name a page could listen for.
+    @Test func aPageHearsNoOldProxyEvent() async throws {
+        try await withDefaults { () async throws in
+            DarkPages.mode = .always
+            let html = """
+            <html><head><script>window.proxied = false; window.heard = [];
+            document.addEventListener('__darkreader__inlineScriptsAllowed', () => { window.proxied = true; });
+            for (const on of ['00', '01', '10', '11']) document.addEventListener('__zigzag_darkreader_proxy_' + on, () => heard.push(on));</script>
+            </head><body style="background:#fff;color:#111"><p>Light.</p></body></html>
+            """
+            let webView = await page(html)
+            let proxied = await until { (try? await js(webView, "return window.proxied") as? Bool) == true }
+            #expect(proxied)
+            #expect(try await js(webView, "return heard.join()") as? String == "")
         }
     }
 

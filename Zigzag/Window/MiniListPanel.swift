@@ -161,15 +161,16 @@ final class MiniListPanelView: FloatingPanelView {
             guard let self, event.window === self.window, MenuPanel.current == nil else { return event }
             if event.type == .keyDown { return self.key(event) ? nil : event }
             let point = self.convert(event.locationInWindow, from: nil)
-            let onAnchor = self.anchor.map { $0.bounds.contains($0.convert(event.locationInWindow, from: nil)) } ?? false
+            let onAnchor = FoldedControlRow.presses(self.anchor, at: event.locationInWindow)
             if !self.bounds.contains(point) && !onAnchor { self.close() }
             return event
         }
     }
 
-    /// Esc closes it; ↑ and ↓ pick a row; Return brings the picked one forward.
+    /// Esc closes it; ↑ and ↓ pick a row; Return brings the picked one forward. A question over it has them all.
     @discardableResult
     func key(_ event: NSEvent) -> Bool {
+        if ConfirmSheet.isUp(over: self) { return false }
         switch event.keyCode {
         case 53: close(); return true
         case 125: moveHighlight(by: 1); return true

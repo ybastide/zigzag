@@ -49,6 +49,9 @@ nonisolated struct UpdateReadiness: Equatable, Sendable {
         return Self.isNewer(feedNewest, than: staged.build)
     }
 
+    /// A beta that was downloaded before betas were turned off.
+    static func isUnwanted(_ update: Staged, getsBetas: Bool) -> Bool { !getsBetas && VersionName.isBeta(update.version) }
+
     /// Compares as Sparkle does, number by number (116 > 99, 1.10 > 1.9).
     static func isNewer(_ a: String, than b: String) -> Bool {
         let x = parts(a), y = parts(b)
@@ -64,8 +67,8 @@ nonisolated struct UpdateReadiness: Equatable, Sendable {
     }
 }
 
-/// The update card's state for a manual update: downloading, preparing, then ready. `available` is one found with
-/// automatic installs off.
+/// The update card's state for a manual update: downloading, preparing, then ready. `available` is one that
+/// waits for your click.
 nonisolated enum UpdateCardState: Equatable, Sendable {
     /// `total` is 0 until the size is known.
     case downloading(version: String, received: UInt64, total: UInt64)
@@ -103,7 +106,8 @@ nonisolated enum UpdateCardState: Equatable, Sendable {
     }
 }
 
-/// An update found while automatic installs are off (#492): offered on the card until you get it or skip it.
+/// An update found while automatic installs are off (#492), or one that needs an administrator's password: offered on
+/// the card until you get it or skip it.
 nonisolated struct UpdateOffer: Equatable, Sendable {
     enum Choice: Equatable, Sendable {
         /// Download it (and install, as before).
@@ -119,10 +123,11 @@ nonisolated struct UpdateOffer: Equatable, Sendable {
     /// Build you skipped, until Sparkle records the skip on its next background check.
     private(set) var skipping: String?
 
-    /// What to do with an update Sparkle found that isn't downloaded yet. `getting` is a click on Update; `background`
-    /// is a check you didn't ask for.
-    mutating func found(_ update: UpdateReadiness.Staged, automatic: Bool, getting: Bool, background: Bool) -> Choice {
-        if automatic || getting { return .install }
+    /// What to do with an update Sparkle found that isn't staged yet. `getting` is a click on Update; `background`
+    /// is a check you didn't ask for. `downloaded`: macOS wants an administrator's password to install it, so it's
+    /// installed only after a click.
+    mutating func found(_ update: UpdateReadiness.Staged, automatic: Bool, getting: Bool, background: Bool, downloaded: Bool = false) -> Choice {
+        if getting || (automatic && !(downloaded && background)) { return .install }
         if background, update.build == skipping {
             skipping = nil
             return .skip
@@ -147,10 +152,38 @@ nonisolated struct UpdateOffer: Equatable, Sendable {
     }
 }
 
+/// Sparkle skips an update Zigzag drops, and every older version with it. Keeps what was skipped before, to put back.
+nonisolated struct SkipRecord {
+    /// Sparkle's own setting: background checks pass over this build and older ones.
+    static let key = "SUSkippedVersion"
+
+    /// The build Zigzag dropped last.
+    private var dropped: String?
+    /// What was skipped before the first drop, if anything.
+    private var before: String?
+
+    /// Called before Sparkle is told to skip `build`.
+    mutating func dropping(_ build: String, defaults: UserDefaults = .standard) {
+        let skipped = defaults.string(forKey: Self.key)
+        // After an earlier drop, the record is Zigzag's own.
+        if skipped != dropped { before = skipped }
+        dropped = build
+    }
+
+    /// Does nothing if you've skipped another version, or checked for updates yourself, since the drop.
+    mutating func putBack(defaults: UserDefaults = .standard) {
+        if let dropped, defaults.string(forKey: Self.key) == dropped { defaults.set(before, forKey: Self.key) }
+        dropped = nil
+        before = nil
+    }
+}
+
 /// Display version: 0.9.2-beta.1 reads "0.9.2 beta 1". Reports and logs keep the raw version.
 nonisolated enum VersionName {
     /// Raw version, e.g. 0.9.2-beta.1.
     static var running: String { Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "" }
+
+    static func isBeta(_ version: String) -> Bool { version.contains("-beta") }
 
     static func display(_ version: String) -> String {
         guard let dash = version.firstIndex(of: "-") else { return version }

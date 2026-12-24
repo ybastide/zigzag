@@ -8,18 +8,17 @@ final class DownloadRowView: InteractiveView, NSDraggingSource {
     private let icon = NSImageView()
     private let name = Label("", font: Tokens.Font.body(), color: Tokens.Color.textPrimary)
     private let status = Label("", font: Tokens.Font.small(), color: Tokens.Color.textSecondary)
-    private let bar = ColorView(color: Tokens.Color.fieldFill)
+    private let bar = ColorView(color: Tokens.Color.progressTrack)
     private let fill = ColorView(color: Tokens.Color.accent)
     let actionButton = IconButton(symbol: "magnifyingglass", size: .compact, toolTip: String(localized: "Show in Finder", comment: "Tooltip of a download's button in the downloads panel: shows the file in Finder."))
     /// Pause or resume, beside Cancel, while a download is under way or paused.
     let pauseButton = IconButton(symbol: "pause", size: .compact, toolTip: String(localized: "Pause", comment: "Tooltip of a download's button in the downloads panel: pauses the download."))
-    /// Says a click on this row opens the file when it finishes: a quiet mark, not a button; the click is the row's.
+    /// Says a click on this row opens the file when it finishes, then that it will: a quiet mark, not a button; the
+    /// click is the row's.
     private let promiseMark: NSImageView = {
         let mark = NSImageView(image: Tokens.Symbol.image("arrow.up.forward.app", size: Tokens.Symbol.compactGlyph))
         mark.imageScaling = .scaleNone
-        mark.contentTintColor = Tokens.Color.textTertiary
         mark.frame.size = NSSize(width: Tokens.Metric.compactIconButton, height: Tokens.Metric.compactIconButton)
-        mark.toolTip = String(localized: "Opens When It Finishes", comment: "Tooltip of a download's button in the downloads panel, while the row can be clicked to open the file when it finishes.")
         mark.setAccessibilityElement(false)
         return mark
     }()
@@ -33,6 +32,7 @@ final class DownloadRowView: InteractiveView, NSDraggingSource {
     /// The line under its name, as the row shows it.
     var debugStatus: String { status.stringValue }
     var debugPromiseShown: Bool { !promiseMark.isHidden }
+    var debugPromiseMark: (tint: NSColor?, toolTip: String?) { (promiseMark.contentTintColor, promiseMark.toolTip) }
     var debugActionHidden: Bool { actionButton.isHidden }
     var debugBarHidden: Bool { bar.isHidden }
     /// The status label as placed, the lines it may take, the height its whole text needs at its width, and how far
@@ -283,10 +283,8 @@ final class DownloadRowView: InteractiveView, NSDraggingSource {
         fill.color = item.state == .paused ? Tokens.Color.textTertiary : Tokens.Color.accent
         showIcon(for: item)
         isEnabled = true
-        let missing = fileMissing
-        // Something that needs you reads in the caution color; what's simply gone is quieter.
+        // Something that needs you reads in the caution color.
         status.textColor = item.state == .failed ? Tokens.Color.caution : isFresh ? Brand.Theme.for(self).accent : Tokens.Color.textSecondary
-        alphaValue = (item.state == .cancelled || missing) ? 0.6 : 1
         if item.state == .handedOff && item.destination == nil {
             // A record, not something to open: no button, and nothing it could do.
             setAccessibilityRole(.staticText)
@@ -304,8 +302,8 @@ final class DownloadRowView: InteractiveView, NSDraggingSource {
         needsLayout = true
     }
 
-    /// The progress line under a download that's under way.
-    private static let barHeight: CGFloat = 3
+    /// The progress line under a download that's under way, as thick as the update card's.
+    private static let barHeight = UpdateBar.height
 
     /// File icon column from the row edge; the folder row centers its glyph in it so names and title align.
     static let iconColumn: (x: CGFloat, width: CGFloat) = (CardRow.inset - 2, Tokens.Space.x8)
@@ -389,14 +387,18 @@ final class DownloadRowView: InteractiveView, NSDraggingSource {
         let lines = statusLineCount(width)
         wrapStatus(lines)
         let nameH = name.lineHeight, statusH = status.lineHeight * CGFloat(lines)
-        let top = (bounds.height - nameH - statusH - 2) / 2
+        var top = (bounds.height - nameH - statusH - 2) / 2
+        if !bar.isHidden {
+            // As on the update card: as much room over the name's capitals as under the bar.
+            top = round(top - (Tokens.Space.x1 + Self.barHeight + name.capsSpan.top) / 2)
+        }
         name.frame = NSRect(x: x, y: top, width: width, height: nameH)
         status.frame = NSRect(x: x, y: name.frame.maxY + 2, width: width, height: statusH)
         // Tooltip with the full name when truncated.
         toolTip = name.inkWidth > width - Label.inset * 2 ? name.stringValue : nil
         if !bar.isHidden {
             // Under the text, lined up with it, as long as the name may run.
-            bar.frame = NSRect(x: x + Label.inset, y: bounds.height - Tokens.Space.x2 + 1, width: max(0, width - Label.inset * 2), height: Self.barHeight)
+            bar.frame = NSRect(x: x + Label.inset, y: status.frame.maxY + Tokens.Space.x1, width: max(0, width - Label.inset * 2), height: Self.barHeight)
             fill.frame = NSRect(x: 0, y: 0, width: bar.bounds.width * CGFloat(item?.fractionCompleted ?? 0), height: Self.barHeight)
         }
     }
@@ -412,9 +414,14 @@ final class DownloadRowView: InteractiveView, NSDraggingSource {
         }
         let quiet = (item?.state == .finished || item?.state == .handedOff) && !fileMissing
         actionButton.isHidden = quiet && !isHovered && !hasKeyboardFocus && !actionButton.hasKeyboardFocus
-        // Once clicked, the glyph stays, so the click shows it was taken.
+        // Once clicked, the glyph stays and takes the bar's accent, so the click shows it was taken.
         let promised = item?.opensWhenFinished == true
         promiseMark.isHidden = !canPromise || (!promised && !isHovered && !hasKeyboardFocus)
+        promiseMark.contentTintColor = promised ? Tokens.Color.accent : Tokens.Color.textTertiary
+        let tip = promised
+            ? String(localized: "Opens When It Finishes", comment: "Tooltip of the glyph on a download under way in the downloads panel, once its row was clicked: the file opens when it finishes.")
+            : String(localized: "Open When It Finishes", comment: "Tooltip of the glyph on a download under way in the downloads panel, before a click on its row: a click opens the file when it finishes.")
+        if promiseMark.toolTip != tip { promiseMark.toolTip = tip }
     }
 
     override func stateDidChange(animated: Bool) {
@@ -688,16 +695,20 @@ final class DownloadsPanelView: FloatingPanelView {
             // Only its own window: keys and clicks in Settings or another window are theirs. A menu open over it
             // takes Esc and the click that closes it.
             guard let self, event.window === self.window, MenuPanel.current == nil else { return event }
-            if event.type == .keyDown {
-                if event.keyCode == 53 { self.close(); return nil }
-                return event
-            }
+            if event.type == .keyDown { return self.key(event) ? nil : event }
             let point = self.convert(event.locationInWindow, from: nil)
             if self.bounds.contains(point) { self.touched = true }
-            let onAnchor = self.anchor.map { $0.bounds.contains($0.convert(event.locationInWindow, from: nil)) } ?? false
+            let onAnchor = FoldedControlRow.presses(self.anchor, at: event.locationInWindow)
             if !self.bounds.contains(point) && !onAnchor { self.close() }
             return event
         }
+    }
+
+    /// Esc closes it, unless a question over it has the keys.
+    func key(_ event: NSEvent) -> Bool {
+        guard event.keyCode == 53, !ConfirmSheet.isUp(over: self) else { return false }
+        close()
+        return true
     }
 
     private weak var watched: DownloadItem?

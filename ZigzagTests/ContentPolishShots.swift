@@ -123,6 +123,12 @@ struct ContentPolishShots {
                 #expect(!card.debugShowsSiteName, "\(card.title.stringValue) says its title twice")
             }
             #endif
+            for card in cards {
+                // The icon and title share the picture's middle, as far apart as in a sidebar row.
+                let start = card.title.frame.minX + Label.inset, end = start + card.title.inkWidth
+                #expect(abs(start - card.icon.frame.maxX - Tokens.Space.x2) < 0.01)
+                #expect(abs((card.icon.frame.minX + end) / 2 - card.imageClip.frame.midX) < 0.5, "\(card.icon.frame) \(end) \(card.imageClip.frame)")
+            }
             // The search's capsule: round ends, so its focus ring runs unbroken.
             for field in Self.all(content).compactMap({ $0 as? FilledField }) where field.isPill && field.window != nil {
                 #expect(field.layer?.cornerCurve == .circular)
@@ -233,6 +239,11 @@ struct ContentPolishShots {
                         #expect(close.accessibilityRole() == .button)
                         close.isHovered = state == "close-hover" || state == "close-pressed"
                         close.isPressed = state == "close-pressed"
+                        #if DEBUG
+                        // The keyboard's ring goes round the whole card, name included, on its corners.
+                        #expect(card.debugRingShown == (state == "focused"))
+                        #expect(card.debugRing.frame == card.bounds && card.debugRing.radius == card.layer?.cornerRadius, "\(card.debugRing) \(card.bounds)")
+                        #endif
                         if row == 0, col == 0 {
                             let target = close.convert(close.bounds, to: card)
                             let picture = card.imageClip.frame
@@ -336,7 +347,7 @@ struct ContentPolishShots {
     @Test func downloadRows() throws {
         for dark in [false, true] {
             let height = Tokens.Space.x12 + Tokens.Space.x2
-            let (window, host) = Self.host(NSSize(width: 332, height: (height + 8) * 3 + 8), dark: dark)
+            let (window, host) = Self.host(NSSize(width: 332, height: (height + 8) * 4 + 8), dark: dark)
             defer { window.close() }
             var rows: [DownloadRowView] = []
             for (i, (hovered, promised)) in [(true, false), (false, true), (false, false)].enumerated() {
@@ -361,6 +372,11 @@ struct ContentPolishShots {
                 row.layoutSubtreeIfNeeded()
                 rows.append(row)
             }
+            let canceled = DownloadItem(filename: "Budget.numbers", sourceURL: URL(string: "https://example.com/budget.numbers"), isPrivate: false)
+            DownloadManager.shared.debugSetState(.cancelled, of: canceled)
+            let canceledRow = DownloadRowView(frame: NSRect(x: 8, y: 8 + 3 * (height + 8), width: 316, height: height))
+            host.addSubview(canceledRow)
+            canceledRow.configure(canceled)
             #if DEBUG
             // The glyph saying a click opens the file is a mark, not a third button: nothing to press, no fill.
             for row in rows.prefix(2) {
@@ -431,9 +447,14 @@ struct ContentPolishShots {
             const box = document.querySelector('li.task input').getBoundingClientRect();
             const open = getComputedStyle(document.querySelector('li.task input:not(:checked)'));
             const openBox = document.querySelector('li.task input:not(:checked)').getBoundingClientRect();
+            const done = document.querySelector('li.task input:checked'), probe = document.createElement('i');
+            probe.style.color = 'var(--accent)'; probe.style.backgroundColor = 'var(--on-accent)'; document.body.append(probe);
+            const accent = getComputedStyle(probe), check = getComputedStyle(done, '::after');
+            const task = { fill: getComputedStyle(done).backgroundColor === accent.color, mark: check.backgroundColor === accent.backgroundColor, side: check.width };
+            probe.remove();
             const td = getComputedStyle(document.querySelector('article td'));
             const th = getComputedStyle(document.querySelector('article th'));
-            return { starts, box: [box.width, box.height], tdSide: td.borderLeftWidth, thBottom: th.borderBottomWidth, thShadow: th.boxShadow,
+            return { starts, task, box: [box.width, box.height], tdSide: td.borderLeftWidth, thBottom: th.borderBottomWidth, thShadow: th.boxShadow,
                      tdPadding: td.padding, tdFont: td.fontSize + '/' + td.lineHeight,
                      open: [open.borderTopWidth, open.borderTopColor, open.backgroundColor, open.display, open.visibility].join(' '), openBox: [openBox.left, openBox.top, openBox.width] };
             """
@@ -444,6 +465,9 @@ struct ContentPolishShots {
             // The checkbox is the app's: 14pt square.
             let box = r["box"] as? [Double] ?? []
             #expect(box == [Double(Checkbox.side), Double(Checkbox.side)], "\(box)")
+            // Ticked, it wears the space's accent, its check in the accent's own ink.
+            let task = r["task"] as? [String: Any] ?? [:]
+            #expect(task["fill"] as? Bool == true && task["mark"] as? Bool == true && task["side"] as? String == "\(Int(Checkbox.side))px", "\(task)")
             // Tables as the CSV grid: no cell borders, a rule under the header, the grid's padding and type.
             #expect(r["tdSide"] as? String == "0px", "\(String(describing: r["tdSide"]))")
             #expect((r["thShadow"] as? String)?.contains("inset") == true, "\(String(describing: r["thShadow"]))")

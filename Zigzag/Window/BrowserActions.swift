@@ -46,6 +46,11 @@ extension BrowserWindowController: NSMenuItemValidation {
         if (window as? BrowserWindow)?.selectAllInSidebar() != true { AlertSound.beep() }
     }
     @objc func closeTab(_ sender: Any?) {
+        // A quiet popup leaves this window key, even if its link belongs to an unfocused split pane.
+        if let preview = linkPreview {
+            preview.closeSourceTab(sender)
+            return
+        }
         if inPageMini.closeShown(asking: true) { return }
         if commandBar.isVisible { commandBar.dismiss(); return }
         // On the desk, the card you're on.
@@ -272,7 +277,7 @@ extension BrowserWindowController: NSMenuItemValidation {
         return menu
     }
 
-    /// View › Move Sidebar to Right (or Left): the same as Settings › Appearance › Sidebar position, for every window.
+    /// View › Move Sidebar to Right (or Left): the same as Settings › Sidebar › Sidebar position, for every window.
     @objc func toggleSidebarSide(_ sender: Any?) {
         BrowserRootView.sidebarEdge = BrowserRootView.sidebarEdge.opposite
     }
@@ -975,10 +980,9 @@ extension BrowserWindowController: NSMenuItemValidation {
     }
 
     /// Several tabs closing at once say how many, with the Undo that brings them back, as Clear does.
-    func closeManyWithUndoToast(_ tabs: [Tab]) {
+    func closeManyWithUndoToast(_ tabs: [Tab], asking: Bool = true) {
         guard !tabs.isEmpty else { return }
-        closeManyWithUndo(tabs)
-        showClosedToast(tabs.count)
+        closeManyWithUndo(tabs, asking: asking) { [weak self] in self?.showClosedToast(tabs.count) }
     }
 
     // MARK: Spaces

@@ -26,6 +26,7 @@ struct ErrorPageTests {
             (error(103, "WebKitErrorDomain"), .port), (error(101, "WebKitErrorDomain"), .badAddress),
             (error(104, "WebKitErrorDomain"), .blocked), (error(105, "WebKitErrorDomain"), .filtered),
             (error(1, ErrorPage.crashDomain), .stopped), (error(7, "SomeOtherDomain"), .other),
+            (error(1, ErrorPage.formDomain), .formNotSent),
         ]
         for (error, kind) in cases { #expect(ErrorPage.kind(of: error, url: site) == kind, "\(error.domain) \(error.code)") }
         let gone = try #require(URL(string: "webkit-extension://abc/welcome.html"))
@@ -84,7 +85,7 @@ struct ErrorPageTests {
          .port: error(103, "WebKitErrorDomain"), .blocked: error(104, "WebKitErrorDomain"), .filtered: error(105, "WebKitErrorDomain"),
          .missingFile: error(NSURLErrorFileDoesNotExist), .unreadableFile: error(NSURLErrorNoPermissionsToReadFile),
          .unavailable: error(NSURLErrorResourceUnavailable), .stopped: error(1, ErrorPage.crashDomain),
-         .proxySignIn: error(NSURLErrorUserAuthenticationRequired)]
+         .proxySignIn: error(NSURLErrorUserAuthenticationRequired), .formNotSent: error(1, ErrorPage.formDomain)]
     }
 
     @Test func aServerOnThisMacIsntCalledDown() throws {
@@ -136,6 +137,18 @@ struct ErrorPageTests {
         #expect(phrases.contains("プライバシーが") && phrases.last == "保護されません", "\(phrases)")
         #expect(ErrorPage.phrased("a <b> & c", language: "ja").replacingOccurrences(of: "<wbr>", with: "") == "a &lt;b&gt; &amp; c")
         #expect(ErrorPage.phrased("此连接不是私密连接", language: "zh-Hans") == "此连接不是私密连接")
+    }
+
+    /// The path to a setting is never broken at its ›, nor inside its quotes in Chinese and Japanese.
+    @Test func thePathToASettingHoldsTogether() {
+        let mark = "\u{a0}›\u{a0}"
+        #expect(ErrorPage.phrased("another server in Settings › Network, then", language: "en") == "another server in Settings\(mark)Network, then")
+        let phrases = ErrorPage.phrased("接続を確認するか、設定 › ネットワークで別のサーバを選んでから", language: "ja").components(separatedBy: "<wbr>")
+        #expect(phrases.contains { $0.hasPrefix("設定\(mark)ネット") }, "\(phrases)")
+        let quoted = ErrorPage.phrased("機能拡張のものです。「設定 › 機能拡張」でもう一度オンにするか", language: "ja").components(separatedBy: "<wbr>")
+        #expect(quoted.contains { $0.hasPrefix("「設定\(mark)機能拡張」") }, "\(quoted)")
+        #expect(ErrorPage.phrased("或在“设置 › 网络”中选择", language: "zh-Hans") == #"或在<span class="path">“设置"# + mark + "网络”</span>中选择")
+        #expect(ErrorPage.phrased("或在「設定 › 網路」中選擇", language: "zh-Hant") == #"或在<span class="path">「設定"# + mark + "網路」</span>中選擇")
     }
 
     @Test func nothingGetsOutOfItsText() {

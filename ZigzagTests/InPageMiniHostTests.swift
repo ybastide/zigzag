@@ -168,6 +168,27 @@ struct InPageMiniHostTests {
         }
     }
 
+    /// A docked Mini's window goes with its page, and a question in it too: only an expanded one asks about quitting,
+    /// and not once it's closing (#1057).
+    @Test func quittingNeverAsksInADockedMini() throws {
+        try inWindow { browser, tab in
+            let mini = MiniWindowController.open(fromPage: nil, configuration: nil, opener: tab,
+                                                in: browser, by: .page, dockedIn: browser)
+            let window = try #require(mini.window)
+            defer { window.close() }
+            #expect(mini.isDockedInPage)
+            #expect(!AppDelegate.otherWindows.contains(window))
+            mini.promoteFromPage()
+            #expect(!mini.isDockedInPage)
+            #expect(AppDelegate.otherWindows.contains(window))
+            // Visible, so closing it starts a fade.
+            window.alphaValue = 1
+            _ = mini.windowShouldClose(window)
+            #expect(mini.isLeavingDock)
+            #expect(!AppDelegate.otherWindows.contains(window))
+        }
+    }
+
     @Test func theDockedMiniFollowsThePageCard() throws {
         try inWindow { browser, tab in
             let mini = MiniWindowController.open(fromPage: nil, configuration: nil, opener: tab,
@@ -435,6 +456,241 @@ struct InPageMiniHostTests {
             mini.debugFind("close")
             try await Task.sleep(for: .milliseconds(500))
             #expect(!mini.root.chromeRevealed)
+        }
+    }
+
+    // MARK: Moving the window by a hiding toolbar (#1058)
+
+    /// Hears every press that gets past the toolbar to the page's place.
+    private final class PageUnderToolbar: NSView {
+        var heard: [NSEvent.EventType] = []
+        override func mouseDown(with event: NSEvent) { heard.append(event.type) }
+        override func mouseDragged(with event: NSEvent) { heard.append(event.type) }
+        override func mouseUp(with event: NSEvent) { heard.append(event.type) }
+        override func rightMouseDown(with event: NSEvent) { heard.append(event.type) }
+        override func rightMouseUp(with event: NSEvent) { heard.append(event.type) }
+        override func otherMouseDown(with event: NSEvent) { heard.append(event.type) }
+        override func otherMouseUp(with event: NSEvent) { heard.append(event.type) }
+    }
+
+    /// A standalone Mini with a page whose toolbar hides, brought down by a pointer at the top, and the presses its
+    /// window would be dragged by.
+    private func withToolbarOverThePage(_ body: (MiniWindowController, BrowserWindow, () -> [NSEvent]) async throws -> Void) async throws {
+        let name = "InPageMiniHostTests.toolbar-drag.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removeScratchSuite(name) }
+        let saved = MiniChromeAutohide.defaults
+        MiniChromeAutohide.defaults = defaults
+        defer { MiniChromeAutohide.defaults = saved }
+        MiniChromeAutohide.setOn(true, in: defaults)
+        try await inWindowAsync { browser, tab in
+            let mini = MiniWindowController.open(fromPage: URL(string: "https://example.test/drag"), configuration: nil, opener: tab,
+                                                 in: browser, size: NSSize(width: 900, height: 600))
+            defer { mini.window?.close() }
+            let window = try #require(mini.window as? BrowserWindow)
+            var drags: [NSEvent] = []
+            window.debugDrag = { drags.append($0) }
+            window.layoutIfNeeded()
+            mini.debugPointerMoved(NSPoint(x: 4, y: 1))
+            #expect(mini.root.chromeOverlay && mini.root.chromeRevealed)
+            try await body(mini, window, { drags })
+        }
+    }
+
+    private func mouse(_ type: NSEvent.EventType, at point: NSPoint, in window: NSWindow, clicks: Int = 1) throws -> NSEvent {
+        try #require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                        windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: clicks, pressure: 1))
+    }
+
+    /// The middle of a view in the toolbar, in the window's terms.
+    private func middle(of view: NSView) -> NSPoint {
+        view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
+    }
+
+    /// A place on the toolbar with nothing of its own.
+    private func emptySpot(on strip: MiniStripView) throws -> NSPoint {
+        let y = strip.bounds.midY
+        let x = try #require(stride(from: strip.bounds.maxX - 1, to: 0, by: -4).first { x in
+            strip.subviews.allSatisfy { $0.isHidden || !$0.frame.insetBy(dx: -4, dy: 0).contains(NSPoint(x: x, y: y)) }
+        })
+        return strip.convert(NSPoint(x: x, y: y), to: nil)
+    }
+
+    /// Its empty part is the title bar: a press moves the window, a double-click does what the Mac's title bar does,
+    /// and no press gets to the page under it. AppKit gives it these presses only while the Mini is the key window,
+    /// which a test's never is, so they are handed to the view under the pointer here.
+    @Test func theEmptyPartOfAHidingToolbarMovesTheMini() async throws {
+        try await withToolbarOverThePage { mini, window, drags in
+            let strip = mini.root.strip
+            let page = PageUnderToolbar(frame: mini.root.card.frame)
+            mini.root.addSubview(page, positioned: .above, relativeTo: mini.root.card)
+            let empty = try emptySpot(on: strip)
+            let hit = try #require(window.contentView?.hitTest(empty))
+            #expect(hit === strip)
+            let press = try mouse(.leftMouseDown, at: empty, in: window)
+            hit.mouseDown(with: press)
+            #expect(drags() == [press])
+            hit.mouseDragged(with: try mouse(.leftMouseDragged, at: empty, in: window))
+            hit.mouseUp(with: try mouse(.leftMouseUp, at: empty, in: window))
+            hit.rightMouseDown(with: try mouse(.rightMouseDown, at: empty, in: window))
+            hit.rightMouseUp(with: try mouse(.rightMouseUp, at: empty, in: window))
+            hit.otherMouseDown(with: try mouse(.otherMouseDown, at: empty, in: window))
+            hit.otherMouseUp(with: try mouse(.otherMouseUp, at: empty, in: window))
+            #expect(page.heard.isEmpty)
+
+            let before = TitleBarAction.lastAt
+            TitleBarAction.lastAt = 0
+            defer { TitleBarAction.lastAt = before }
+            hit.mouseDown(with: try mouse(.leftMouseDown, at: empty, in: window, clicks: 2))
+            #expect(TitleBarAction.lastAt > 0)
+            #expect(drags().count == 1)
+        }
+    }
+
+    /// The site and the buttons move the window too, as with the toolbar above the page, and a click on them still
+    /// clicks. Back and Forward stay put: they're held for the pages that way.
+    @Test func theSiteAndButtonsOfAHidingToolbarMoveTheMini() async throws {
+        try await withToolbarOverThePage { mini, window, drags in
+            let strip = mini.root.strip
+            let controls: [InteractiveView] = [strip.title, strip.reloadButton, strip.siteButton, strip.pinButton, strip.copyButton,
+                                               strip.openButton, strip.backButton]
+            for control in controls {
+                var clicks = 0
+                control.onClick = { _ in clicks += 1 }
+                control.isEnabled = true
+                let from = middle(of: control), before = drags().count
+                let press = try mouse(.leftMouseDown, at: from, in: window)
+                window.sendEvent(press)
+                window.sendEvent(try mouse(.leftMouseDragged, at: NSPoint(x: from.x + 3, y: from.y), in: window))
+                #expect(drags().count == before)
+                window.sendEvent(try mouse(.leftMouseDragged, at: NSPoint(x: from.x + 6, y: from.y), in: window))
+                window.sendEvent(try mouse(.leftMouseUp, at: NSPoint(x: from.x + 6, y: from.y), in: window))
+                if control === strip.backButton {
+                    #expect(drags().count == before)
+                    continue
+                }
+                #expect(drags().count == before + 1)
+                #expect(drags().last === press)
+                #expect(clicks == 0)
+                window.sendEvent(try mouse(.leftMouseDown, at: from, in: window))
+                window.sendEvent(try mouse(.leftMouseUp, at: from, in: window))
+                #expect(clicks == 1)
+                #expect(drags().count == before + 1)
+            }
+            // Off, a button is the empty toolbar.
+            strip.copyButton.isEnabled = false
+            #expect(window.contentView?.hitTest(middle(of: strip.copyButton)) === strip)
+            strip.backButton.isEnabled = false
+            #expect(window.contentView?.hitTest(middle(of: strip.backButton)) === strip.backButton)
+
+            // Above the page, the title bar does it.
+            MiniChromeAutohide.setOn(false, in: MiniChromeAutohide.defaults)
+            MiniWindowController.chromeAutohideChanged()
+            window.layoutIfNeeded()
+            #expect(strip.title.onDragStart == nil)
+            #expect(window.contentView?.hitTest(middle(of: strip.copyButton)) === strip.copyButton)
+        }
+    }
+
+    /// The pointer can leave a window it's dragging: the toolbar stays while the button is down, also under a pointer
+    /// back on it once it's let go, and goes as before when the pointer is elsewhere.
+    @Test func aHidingToolbarStaysWhileItIsHeld() async throws {
+        try await withToolbarOverThePage { mini, window, _ in
+            let root = mini.root
+            let onStrip = NSPoint(x: root.bounds.midX, y: 4), away = NSPoint(x: root.bounds.midX, y: root.bounds.midY)
+            var now = (point: away, leftDown: true)
+            root.heldPointer = { now }
+            @MainActor func press(at point: NSPoint) throws {
+                window.sendEvent(try mouse(.leftMouseDown, at: root.convert(point, to: nil), in: window))
+            }
+            let empty = root.convert(try emptySpot(on: root.strip), from: nil)
+            try press(at: empty)
+            mini.debugPointerMoved(away)
+            try await Task.sleep(for: .milliseconds(900))
+            #expect(root.chromeRevealed)
+            // Let go with the pointer on the toolbar again, and no move to say so.
+            now = (onStrip, false)
+            try await Task.sleep(for: .milliseconds(900))
+            #expect(root.chromeRevealed)
+            mini.debugPointerMoved(away)
+            #expect(await until { !root.chromeRevealed })
+
+            // Let go elsewhere.
+            mini.debugPointerMoved(onStrip)
+            now = (away, true)
+            try press(at: empty)
+            mini.debugPointerMoved(away)
+            try await Task.sleep(for: .milliseconds(500))
+            #expect(root.chromeRevealed)
+            now.leftDown = false
+            #expect(await until { !root.chromeRevealed })
+
+            // A button held down on the page keeps nothing.
+            mini.debugPointerMoved(onStrip)
+            now.leftDown = true
+            try press(at: away)
+            mini.debugPointerMoved(away)
+            #expect(await until { !root.chromeRevealed })
+        }
+    }
+
+    /// What opens from a hiding toolbar keeps it: with the space menu or Site Controls open and the pointer on it, below
+    /// the toolbar, the toolbar stays, and goes once that's closed. A menu on the page never brings it down (#1057).
+    @Test func aHidingToolbarStaysForWhatOpensFromIt() async throws {
+        try await withToolbarOverThePage { mini, window, _ in
+            let root = mini.root, strip = root.strip
+            let onStrip = NSPoint(x: root.bounds.midX, y: 4), away = NSPoint(x: root.bounds.midX, y: root.bounds.midY)
+            root.heldPointer = { (away, false) }
+            defer { MenuPanel.current?.close(animated: false); SitePanel.closeCurrent() }
+
+            strip.spaceChip.onClick?(try mouse(.leftMouseDown, at: middle(of: strip.spaceChip), in: window))
+            #expect(MenuPanel.current?.anchor === strip.spaceChip)
+            mini.debugPointerMoved(away)
+            try await Task.sleep(for: .milliseconds(900))
+            #expect(root.chromeRevealed)
+            MenuPanel.current?.close(animated: false)
+            #expect(await until { !root.chromeRevealed })
+
+            mini.debugPointerMoved(onStrip)
+            mini.showSiteControls()
+            #expect(SitePanel.isOpen(in: window))
+            mini.debugPointerMoved(away)
+            try await Task.sleep(for: .milliseconds(900))
+            #expect(root.chromeRevealed)
+            SitePanel.closeCurrent()
+            #expect(await until { !root.chromeRevealed })
+
+            mini.debugPointerMoved(onStrip)
+            MenuPanel.show([.item(.init(title: "Page") {})], from: root.card)
+            mini.debugPointerMoved(away)
+            #expect(await until { !root.chromeRevealed })
+            #expect(MenuPanel.current != nil)
+            mini.debugPointerMoved(away)
+            #expect(!root.chromeRevealed)
+        }
+    }
+
+    /// Over a page it's docked in, the Mini stays where it is, and the page under its toolbar still hears nothing.
+    @Test func theEmptyPartOfADockedToolbarMovesNothing() throws {
+        try inWindow { browser, tab in
+            let mini = MiniWindowController.open(fromPage: URL(string: "https://example.test/docked"), configuration: nil, opener: tab,
+                                                 in: browser, by: .page, dockedIn: browser)
+            defer { mini.closeInPage(animated: false) }
+            let window = try #require(mini.window as? BrowserWindow)
+            var drags = 0
+            window.debugDrag = { _ in drags += 1 }
+            window.layoutIfNeeded()
+            mini.root.pointerMoved(to: NSPoint(x: 4, y: 1))
+            let page = PageUnderToolbar(frame: mini.root.card.frame)
+            mini.root.addSubview(page, positioned: .above, relativeTo: mini.root.card)
+            let empty = try emptySpot(on: mini.root.strip)
+            let hit = try #require(window.contentView?.hitTest(empty))
+            #expect(hit === mini.root.strip)
+            hit.mouseDown(with: try mouse(.leftMouseDown, at: empty, in: window))
+            hit.mouseUp(with: try mouse(.leftMouseUp, at: empty, in: window))
+            #expect(mini.root.strip.title.onDragStart == nil)
+            #expect(drags == 0)
+            #expect(page.heard.isEmpty)
         }
     }
 
@@ -778,6 +1034,44 @@ struct InPageMiniHostTests {
             #expect(!mini.isDockedInPage)
             #expect(mini.window?.isVisible != true)
             #expect(!tab.isClosed)
+            #expect(tab.host === browser)
+        }
+    }
+
+    /// Closed while it's still coming out, the preview goes back from where it is, never jumping to its full width
+    /// first (#1057).
+    @Test(.animationsOn) func anEdgePreviewClosedAsItOpensFoldsFromWhereItIs() async throws {
+        try await inWindowAsync(pageAt: "https://example.test/slide-back") { browser, tab in
+            let host = SlidingDockHost(browser: browser)
+            @MainActor func open() throws -> MiniWindowController {
+                try #require(MiniWindowController.openPreview(of: tab, from: browser, dockedIn: host))
+            }
+            @MainActor func fold(_ mini: MiniWindowController) throws -> CGFloat {
+                mini.closeInPage(focusBack: false, animated: true)
+                let slide = try #require(mini.root.layer?.mask?.animation(forKey: "pageSlideOut") as? CABasicAnimation)
+                return try #require(slide.fromValue as? CGFloat)
+            }
+            // Before any of it shows.
+            let unseen = try open()
+            #expect(try fold(unseen) == 0)
+            #expect(await until { !unseen.isDockedInPage })
+
+            // Partway. A busy Mac can miss the moment, so it's tried a few times.
+            var caught = false
+            for _ in 0..<10 where !caught {
+                let mini = try open()
+                let full = mini.root.bounds.width
+                var shown: CGFloat = 0
+                while let mask = mini.root.layer?.mask, shown < 1 {
+                    shown = mask.presentation()?.bounds.width ?? 0
+                    if shown < 1 { try await Task.sleep(for: .milliseconds(2)) }
+                }
+                caught = shown >= 1 && shown < full * 0.9
+                let from = try fold(mini)
+                if caught { #expect(from >= shown && from < full) }
+                #expect(await until { !mini.isDockedInPage })
+            }
+            #expect(caught)
             #expect(tab.host === browser)
         }
     }
@@ -1256,3 +1550,503 @@ struct InPageMiniHostTests {
     }
 }
 
+
+extension InPageMiniHostTests {
+    @Test func popupWebViewMatchesTwoThirdsOfTheSource() throws {
+        try inWindow { browser, tab in
+            let page = try #require(tab.webView)
+            let host = LinkPreviewHost(page: page, anchor: CGRect(x: page.bounds.midX, y: page.bounds.midY, width: 10, height: 10))
+            let mini = MiniWindowController.openLinkPopup(URL(string: "about:blank")!, from: tab, in: browser, host: host)
+            defer { mini.window?.close() }
+            let web = try #require(mini.tab.webView)
+            mini.window?.layoutIfNeeded()
+            #expect(page.bounds.width > 0 && page.bounds.height > 0)
+            #expect(abs(web.bounds.width - page.bounds.width * 2 / 3) <= 1)
+            #expect(abs(web.bounds.height - page.bounds.height * 2 / 3) <= 1)
+        }
+    }
+
+    @Test func interactivePopupFocusesWebContentBeforeTheFirstClick() throws {
+        let name = "LinkPreview.\(UUID())"
+        let saved = InPageMiniSettings.defaults
+        InPageMiniSettings.defaults = UserDefaults(suiteName: name)!
+        defer {
+            InPageMiniSettings.defaults.removeScratchSuite(name)
+            InPageMiniSettings.defaults = saved
+        }
+        LinkPreviewPresentation.popover.setActivation(.interactive)
+        try inWindow { browser, tab in
+            let page = try #require(tab.webView)
+            let host = LinkPreviewHost(page: page, anchor: .zero)
+            let mini = MiniWindowController.openLinkPopup(URL(string: "about:blank")!, from: tab, in: browser, host: host)
+            defer { mini.window?.close() }
+            let window = try #require(mini.window)
+            let web = try #require(mini.tab.webView)
+            #expect(window.firstResponder === web)
+            #expect(window.acceptsMouseMovedEvents)
+            if NSApp.isActive { #expect(window.isKeyWindow) }
+        }
+    }
+
+    @Test func popupDetachesWithoutLosingItsPageOrKeepingTheClickPolicy() throws {
+        try inWindow { browser, tab in
+            let page = try #require(tab.webView)
+            let host = LinkPreviewHost(page: page, anchor: NSRect(x: 30, y: 100, width: 60, height: 20))
+            let mini = MiniWindowController.openLinkPopup(URL(string: "about:blank")!, from: tab, in: browser, host: host)
+            defer { mini.window?.close() }
+            let web = try #require(mini.tab.webView)
+            #expect(mini.window?.parent === browser.window)
+            #expect(page.linkPopup === host)
+            #expect(browser.inPageMini.record == nil)
+            #expect(!mini.root.chromeOverlay)
+            mini.previewActivation = .singleClick
+            mini.promoteFromPage()
+            #expect(page.linkPopup == nil)
+            #expect(mini.window?.parent == nil)
+            #expect(mini.previewActivation == nil)
+            #expect(web === mini.tab.webView)
+        }
+    }
+
+    @Test func onlyClickToOpenMovesTheLivePage() async throws {
+        try await inWindowAsync { browser, tab in
+            let page = try #require(tab.webView)
+            let host = LinkPreviewHost(page: page, anchor: NSRect(x: 90, y: 80, width: 60, height: 20))
+            let mini = MiniWindowController.openLinkPopup(URL(string: "about:blank")!, from: tab, in: browser, host: host)
+            defer { if !mini.pageMovedOut { mini.window?.close() } }
+            let web = try #require(mini.tab.webView)
+            let window = try #require(mini.window)
+            window.layoutIfNeeded()
+            let point = web.convert(NSPoint(x: 80, y: 90), to: nil)
+            let number = window.windowNumber
+            let intercept = try #require((window as? BrowserWindow)?.eventInterceptor)
+            func mouse(_ type: NSEvent.EventType, _ count: Int) throws -> NSEvent {
+                try #require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: number,
+                    context: nil, eventNumber: 0, clickCount: count, pressure: 1))
+            }
+            mini.previewActivation = .interactive
+            for count in 1...2 {
+                #expect(try !intercept(mouse(.leftMouseDown, count)))
+                #expect(try !intercept(mouse(.leftMouseUp, count)))
+            }
+            #expect(!mini.isLeavingDock)
+            mini.previewActivation = .singleClick
+            #expect(try intercept(mouse(.leftMouseDown, 1)))
+            #expect(try intercept(mouse(.leftMouseUp, 1)))
+            #expect(mini.isLeavingDock)
+            #expect(await until { mini.pageMovedOut })
+            #expect(browser.tabManager.selectedTab?.webView === web)
+            #expect(page.linkPopup == nil)
+        }
+    }
+
+    @Test func popupCanExpandInPlaceAndReleaseItsEventMonitor() throws {
+        try inWindow { browser, tab in
+            let page = try #require(tab.webView)
+            let host = LinkPreviewHost(page: page, anchor: .zero)
+            let monitors = EventMonitors.counts["InPageMini", default: 0]
+            let mini = MiniWindowController.openLinkPopup(URL(string: "about:blank")!, from: tab, in: browser, host: host)
+            defer { mini.window?.close() }
+            let web = try #require(mini.tab.webView)
+            #expect(EventMonitors.counts["InPageMini", default: 0] == monitors + 1)
+            #expect(mini.window?.hasShadow == true)
+            mini.expandPopupInPage()
+            #expect(mini.tab.webView === web)
+            #expect(mini.previewActivation == .interactive)
+            #expect(browser.inPageMini.record?.controller === mini)
+            #expect(page.linkPopup == nil)
+            #expect(EventMonitors.counts["InPageMini", default: 0] == monitors)
+        }
+    }
+
+    @Test func popupOverMiniClosesWithoutClosingTheParent() throws {
+        try inWindow { browser, tab in
+            let parent = MiniWindowController.open(fromPage: URL(string: "about:blank"), configuration: nil,
+                                                   opener: tab, in: browser, dockedIn: browser)
+            defer { parent.window?.close() }
+            let page = try #require(parent.tab.webView)
+            let host = LinkPreviewHost(page: page, anchor: .zero)
+            let mini = MiniWindowController.openLinkPopup(URL(string: "about:blank")!, from: parent.tab,
+                                                         in: browser, host: host)
+            #expect(mini.window?.parent === parent.window)
+            mini.previewActivation = .singleClick
+            host.dismiss()
+            #expect(!parent.tab.isClosed)
+            #expect(page.linkPopup == nil)
+            #expect(mini.window?.parent == nil)
+        }
+    }
+}
+
+extension InPageMiniHostTests {
+    @Test(arguments: LinkPreviewPresentation.allCases)
+    func nestedLookUpUsesTheSameWebHistory(_ mode: LinkPreviewPresentation) async throws {
+        let server = try LocalPageServer { _, _ in .html("<title>preview</title>") }
+        defer { server.stop() }
+        let first = try await server.start()
+        let second = first.appendingPathComponent("next")
+        try await inWindowAsync { browser, tab in
+            let page = try #require(tab.webView)
+            let mini: MiniWindowController
+            if mode == .popover {
+                mini = MiniWindowController.openLinkPopup(first, from: tab, in: browser,
+                    host: LinkPreviewHost(page: page, anchor: .zero))
+            } else {
+                mini = MiniWindowController.open(fromPage: first, configuration: nil, opener: tab, in: browser,
+                                                 dockedIn: mode == .inPageMini ? browser : nil)
+                #expect(mini.previewActivation == nil)
+                mini.previewActivation = .interactive
+            }
+            defer { mini.window?.close() }
+            let web = try #require(mini.tab.webView)
+            #expect(await until { web.title == "preview" && !web.isLoading })
+            let original = web.url
+            let count = MiniWindowController.all.count
+            let action = try #require(web.linkPreview(for: second, anchor: .zero))
+            action.recognizerDidCompleteAnimation(NSObject())
+            #expect(await until { web.url == second && web.canGoBack && !web.isLoading })
+            #expect(MiniWindowController.all.count == count)
+            #expect(mini.tab.webView === web)
+            #expect(web.linkPopup == nil)
+            #expect(!mini.root.strip.backButton.isHidden)
+            #expect(!mini.closesOnBack)
+            mini.goBack(nil)
+            #expect(await until { web.url == original && web.canGoForward && !web.isLoading })
+            #expect(mini.closesOnBack == (mode == .popover || mode == .inPageMini))
+            #expect(!mini.root.strip.forwardButton.isHidden)
+            mini.tab.goForward()
+            #expect(await until { web.url == second && !web.isLoading })
+        }
+    }
+}
+
+extension InPageMiniHostTests {
+    @Test(arguments: [LinkPreviewPresentation.inPageMini, .popover], [false, true])
+    func backDismissalRespectsReduceMotion(_ mode: LinkPreviewPresentation, _ reduced: Bool) async throws {
+        try await inWindowAsync { browser, tab in
+            browser.window?.orderFront(nil)
+            let page = try #require(tab.webView)
+            let url = URL(string: "about:blank")!
+            let mini = mode == .popover
+                ? MiniWindowController.openLinkPopup(url, from: tab, in: browser, host: LinkPreviewHost(page: page, anchor: .zero))
+                : MiniWindowController.open(fromPage: url, configuration: nil, opener: tab, in: browser, dockedIn: browser)
+            defer { mini.window?.close() }
+            let window = try #require(mini.window)
+            let layer = try #require(mini.root.layer)
+            let previous = (Tokens.Motion.debugReduceMotion, Tokens.Motion.debugAnimationsOn)
+            defer { (Tokens.Motion.debugReduceMotion, Tokens.Motion.debugAnimationsOn) = previous }
+            Tokens.Motion.debugReduceMotion = reduced
+            Tokens.Motion.debugAnimationsOn = true
+            let frame = window.frame
+            let web = try #require(mini.tab.webView)
+            let viewport = web.bounds.size
+            let swipe = web.swipeNavigator
+            swipe.debugHold(direction: -1, progress: 0.5)
+            CATransaction.flush()
+            let half = reduced ? CGFloat(1) : 0.94
+            #expect(await until(1) { abs((layer.presentation()?.transform.m11 ?? 0) - half) < 0.001 })
+            swipe.debugHold(direction: -1, progress: 1)
+            CATransaction.flush()
+            let full = reduced ? CGFloat(1) : 0.88
+            #expect(await until(1) { abs((layer.presentation()?.transform.m11 ?? 0) - full) < 0.001 })
+            #expect(web.bounds.size == viewport)
+            swipe.debugHold(direction: -1, progress: 0.5)
+            #expect(abs(layer.transform.m11 - half) < 0.001)
+            swipe.debugHold(direction: -1, progress: nil)
+            #expect(CATransform3DIsIdentity(layer.transform))
+            #expect(mini.closesOnBack)
+            mini.goBack(nil)
+            #expect(await until { mini.isLeavingDock })
+            #expect(window.frame == frame)
+            let shrink = layer.animation(forKey: "leave") as? CABasicAnimation
+            #expect((shrink != nil) == !reduced)
+            #expect(await until { mini.tab.isClosed && !window.isVisible })
+            #expect(!tab.isClosed)
+        }
+    }
+
+    @Test(arguments: [LinkPreviewPresentation.inPageMini, .popover])
+    func backSwipeAtRoot(_ mode: LinkPreviewPresentation) async throws {
+        try await inWindowAsync { browser, tab in
+            let page = try #require(tab.webView)
+            let url = URL(string: "about:blank")!
+            let mini = mode == .popover
+                ? MiniWindowController.openLinkPopup(url, from: tab, in: browser, host: LinkPreviewHost(page: page, anchor: .zero))
+                : MiniWindowController.open(fromPage: url, configuration: nil, opener: tab, in: browser, dockedIn: browser)
+            defer { mini.window?.close() }
+            let web = try #require(mini.tab.webView)
+            #expect(await until { !web.isLoading })
+            let swipe = web.swipeNavigator
+            var taps = 0
+            swipe.tap = { taps += 1 }
+            let old = SwipeNavigator.swipeTrackingOverride
+            let enabled = SwipeNavigator.isOn
+            SwipeNavigator.swipeTrackingOverride = true
+            SwipeNavigator.isOn = true
+            defer {
+                SwipeNavigator.swipeTrackingOverride = old
+                SwipeNavigator.isOn = enabled
+            }
+            var now = ProcessInfo.processInfo.systemUptime
+            @MainActor func scroll(_ phase: Int64, _ dx: Int32 = 0, after: TimeInterval = 0.08) throws {
+                now += after
+                let cg = try #require(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2,
+                                              wheel1: 0, wheel2: dx, wheel3: 0))
+                cg.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
+                cg.setIntegerValueField(.scrollWheelEventScrollPhase, value: phase)
+                cg.setIntegerValueField(.scrollWheelEventPointDeltaAxis2, value: Int64(dx))
+                cg.timestamp = CGEventTimestamp(now * 1_000_000_000)
+                _ = swipe.handle(try #require(NSEvent(cgEvent: cg)), room: (false, false))
+            }
+            try scroll(1)
+            for _ in 0..<3 { try scroll(2, 20) }
+            #expect(taps == 0)
+            for _ in 0..<7 { try scroll(2, 20) }
+            #expect(taps == 1)
+            #expect(swipe.isArmed)
+            let layer = try #require(mini.root.layer)
+            if !Tokens.Motion.reduceMotion { #expect(layer.transform.m11 < 1) }
+            try scroll(2, -160)
+            #expect(!swipe.isArmed)
+            try scroll(4)
+            #expect(CATransform3DIsIdentity(layer.transform))
+            #expect(mini.closesOnBack)
+
+            @MainActor func flick() throws {
+                taps = 0
+                try scroll(1)
+                try scroll(2, 20, after: 0.01)
+                try scroll(2, 60, after: 0.01)
+                #expect(taps == 1)
+                #expect(swipe.isArmed)
+            }
+            try flick()
+            try scroll(2, -65, after: 0.01)
+            try scroll(4)
+            #expect(!swipe.isArmed)
+            #expect(mini.closesOnBack)
+
+            // Another preview appeared over this page before the fingers lifted.
+            try flick()
+            let popup = LinkPreviewHost(page: web, anchor: .zero)
+            web.linkPopup = popup
+            #expect(mini.tab.backAction == .none)
+            try scroll(4)
+            withExtendedLifetime(popup) { web.linkPopup = nil }
+            #expect(mini.closesOnBack)
+
+            try flick()
+            #expect(mini.root.layer?.animation(forKey: "leave") == nil)
+            try scroll(4, after: 0.01)
+            #expect(await until { mini.isLeavingDock || mini.tab.isClosed })
+            #expect(await until { mini.tab.isClosed && page.linkPopup == nil })
+            #expect(!tab.isClosed)
+        }
+    }
+}
+
+extension InPageMiniHostTests {
+    @Test(arguments: LinkPreviewActivation.allCases)
+    func closeTabWithPopupClosesItsSourcePane(_ activation: LinkPreviewActivation) async throws {
+        try await inWindowAsync { browser, tab in
+            let other = browser.tabManager.newTab(url: URL(string: "about:blank"), spaceID: tab.spaceID)
+            browser.tabManager.makeSplit(tab, with: other)
+            browser.window?.layoutIfNeeded()
+            let page = try #require(tab.webView)
+            let host = LinkPreviewHost(page: page, anchor: .zero)
+            let popup = MiniWindowController.openLinkPopup(URL(string: "about:blank")!, from: tab, in: browser, host: host)
+            defer { if !popup.tab.isClosed { popup.window?.close() } }
+            popup.previewActivation = activation
+            #expect(browser.tabManager.selectedTab === other)
+            if activation == .interactive { popup.closeTab(nil) } else { browser.closeTab(nil) }
+            #expect(await until(2) { tab.isClosed && popup.tab.isClosed })
+            #expect(!other.isClosed)
+            #expect(page.linkPopup == nil)
+        }
+    }
+
+    @Test(arguments: [false, true], LinkPreviewActivation.allCases)
+    func closeTabWithPopupOverMiniClosesOnlyThatMini(_ docked: Bool, _ activation: LinkPreviewActivation) async throws {
+        try await inWindowAsync { browser, tab in
+            let parent = MiniWindowController.open(fromPage: URL(string: "about:blank"), configuration: nil,
+                                                   opener: tab, in: browser, dockedIn: docked ? browser : nil)
+            if docked { browser.inPageMini.debugAdopt(parent, from: tab) }
+            defer { if !parent.tab.isClosed { parent.window?.close() } }
+            let page = try #require(parent.tab.webView)
+            let popup = MiniWindowController.openLinkPopup(URL(string: "about:blank")!, from: parent.tab, in: browser,
+                                                           host: LinkPreviewHost(page: page, anchor: .zero))
+            defer { if !popup.tab.isClosed { popup.window?.close() } }
+            popup.previewActivation = activation
+            if activation == .interactive { popup.closeTab(nil) } else { parent.closeTab(nil) }
+            #expect(await until(2) { parent.tab.isClosed && popup.tab.isClosed })
+            #expect(!tab.isClosed)
+            #expect(browser.inPageMini.record == nil)
+        }
+    }
+
+    @Test func popupFollowsSplitResizeWithoutWindowResize() async throws {
+        try await inWindowAsync { browser, tab in
+            let other = browser.tabManager.newTab(url: URL(string: "about:blank"), spaceID: tab.spaceID)
+            browser.tabManager.makeSplit(tab, with: other)
+            let window = try #require(browser.window)
+            window.layoutIfNeeded()
+            let page = try #require(other.webView)
+            let host = LinkPreviewHost(page: page, anchor: .zero)
+            let popup = MiniWindowController.openLinkPopup(URL(string: "about:blank")!, from: other, in: browser, host: host)
+            defer { popup.window?.close() }
+            let frame = window.frame
+            let before = try #require(popup.window).frame
+            browser.tabManager.setTileRatios(column: 0.35, row: 0.5, for: tab)
+            browser.root.setTiles(browser.tabManager.split(for: tab)?.shape, animated: false)
+            window.layoutIfNeeded()
+            #expect(await until(2) {
+                guard let current = popup.window?.frame else { return false }
+                return current.minX != before.minX && current.width != before.width && abs(current.width - page.bounds.width * 2 / 3) <= 1
+            })
+            #expect(window.frame == frame)
+        }
+    }
+}
+
+extension InPageMiniHostTests {
+    /// A link preview beside a link in `tab`'s page.
+    private func preview(from tab: Tab, in browser: BrowserWindowController) throws -> (MiniWindowController, LinkPreviewHost) {
+        let host = LinkPreviewHost(page: try #require(tab.webView), anchor: .zero)
+        return (MiniWindowController.openLinkPopup(URL(string: "about:blank")!, from: tab, in: browser, host: host), host)
+    }
+
+    @Test func theCommandBarPutsTheLinkPreviewAway() throws {
+        try inWindow { browser, tab in
+            let (mini, _) = try preview(from: tab, in: browser)
+            defer { if !mini.tab.isClosed { mini.window?.close() } }
+            #expect(browser.linkPreview != nil)
+            browser.commandBarWillShow()
+            #expect(mini.tab.isClosed)
+            #expect(browser.linkPreview == nil && tab.webView?.linkPopup == nil)
+        }
+    }
+
+    @Test func theLinkPreviewStepsAsideForTheSidebar() async throws {
+        try await inWindowAsync { browser, tab in
+            browser.window?.orderFront(nil)
+            let (mini, _) = try preview(from: tab, in: browser)
+            defer { mini.window?.close() }
+            #expect(!mini.isCoveredInDock)
+            browser.root.onInPageMiniSlide?(true, 0)
+            #expect(mini.isCoveredInDock && mini.window?.isVisible == false)
+            browser.root.onInPageMiniSlide?(false, 0)
+            #expect(await until(2) { !mini.isCoveredInDock })
+            #expect(mini.window?.isVisible == true && !mini.tab.isClosed)
+            #expect(mini.window?.parent === browser.window)
+        }
+    }
+
+    @Test func theLinkPreviewsStripKeepsTheAddressClear() throws {
+        try inWindow { browser, tab in
+            let (mini, _) = try preview(from: tab, in: browser)
+            defer { mini.window?.close() }
+            let strip = mini.root.strip
+            strip.layoutSubtreeIfNeeded()
+            #expect(strip.siteButton.isHidden && strip.copyButton.isHidden && strip.pinButton.isHidden)
+            #expect(!strip.popupClose.isHidden && !strip.openButton.isHidden)
+        }
+    }
+
+    /// Runs `body` with the link preview settings in a scratch suite.
+    private func withScratchPreviewSettings(_ body: () throws -> Void) rethrows {
+        let name = "LinkPreview.\(UUID())"
+        let saved = InPageMiniSettings.defaults
+        InPageMiniSettings.defaults = UserDefaults(suiteName: name)!
+        defer {
+            InPageMiniSettings.defaults.removeScratchSuite(name)
+            InPageMiniSettings.defaults = saved
+        }
+        try body()
+    }
+
+    @Test func offLeavesLinksToWebKit() throws {
+        // nil is what WKWebView's own hook answers, so nil from ours leaves everything to it.
+        let selector = NSSelectorFromString("_immediateActionAnimationControllerForHitTestResult:withType:userData:")
+        if WKWebView.instancesRespond(to: selector), let own = class_getMethodImplementation(WKWebView.self, selector) {
+            typealias Hook = @convention(c) (AnyObject, Selector, AnyObject?, Int, AnyObject?) -> AnyObject?
+            #expect(unsafeBitCast(own, to: Hook.self)(WKWebView(), selector, nil, 1, nil) == nil)
+        }
+        let link = try #require(URL(string: "https://example.org"))
+        try withScratchPreviewSettings {
+            try inWindow { browser, tab in
+                // A Mini's page asks the same hook, and needs no browser window in front.
+                let mini = MiniWindowController.open(fromPage: nil, configuration: nil, opener: tab, in: browser, by: .page)
+                defer { mini.window?.close() }
+                let page = try #require(mini.tab.webView)
+                guard WebKitPrivateAPI.linkPreviewCleanup(in: page) != nil else { return }
+                for mode in LinkPreviewPresentation.allCases {
+                    mode.select()
+                    #expect((page.linkPreview(for: link, anchor: .zero) == nil) == (mode == .off), "\(mode)")
+                }
+            }
+        }
+    }
+
+    @Test func offHidesClickingAPreview() throws {
+        func rows(in view: NSView) -> [FormRow] { view.subviews.flatMap { ($0 as? FormRow).map { [$0] } ?? rows(in: $0) } }
+        try withScratchPreviewSettings {
+            for mode in LinkPreviewPresentation.allCases {
+                mode.select()
+                let settings = SettingsView(pane: .mini)
+                settings.frame = NSRect(x: 0, y: 0, width: 1040, height: 900)
+                settings.layoutSubtreeIfNeeded()
+                let row = try #require(rows(in: settings).first { $0.searchText.hasPrefix("Clicking a preview") })
+                #expect(row.isHidden == (mode == .off), "\(mode)")
+            }
+        }
+    }
+
+    @Test func theLinkPreviewHasAnEdge() throws {
+        try inWindow { browser, tab in
+            let (mini, _) = try preview(from: tab, in: browser)
+            defer { mini.window?.close() }
+            #expect(mini.root.layer?.borderWidth == Tokens.Metric.hairline)
+            #expect(mini.root.layer?.borderColor == mini.root.strip.cgColor(Tokens.Color.panelEdge))
+        }
+    }
+
+    @Test func aPreviewWhosePageLeftClosesWithoutAsking() async throws {
+        let server = try LocalPageServer { _, _ in .html("<title>edits</title><body onbeforeunload=\"return 'x'\">") }
+        defer { server.stop() }
+        let url = try await server.start()
+        try await inWindowAsync { browser, tab in
+            let page = try #require(tab.webView)
+            let host = LinkPreviewHost(page: page, anchor: .zero)
+            let mini = MiniWindowController.openLinkPopup(url, from: tab, in: browser, host: host)
+            defer { if !mini.tab.isClosed { mini.window?.close() } }
+            mini.previewActivation = .interactive
+            #expect(await until { mini.tab.webView?.title == "edits" })
+            host.dismiss(pageGone: true)
+            #expect(mini.tab.isClosed)
+        }
+    }
+
+    @Test func aLinkPreviewIsNotTheGuidesMini() throws {
+        try inWindow { browser, tab in
+            let (mini, _) = try preview(from: tab, in: browser)
+            defer { mini.window?.close() }
+            #expect(mini.fromPage && mini.openedAsPreview)
+            #expect(!browser.hasMiniFromPage)
+        }
+    }
+
+    @Test func aPrivatePagesPreviewIsPrivate() throws {
+        let manager = TabManager(spaceID: Library.shared.spaces[0].id, isPrivate: true)
+        defer { manager.invalidate() }
+        let tab = manager.newTab(url: URL(string: "about:blank"), spaceID: Library.shared.spaces[0].id)
+        manager.select(tab)
+        let browser = BrowserWindowController(tabManager: manager, frame: NSRect(x: 100, y: 100, width: 1000, height: 700))
+        defer { browser.window?.close() }
+        browser.window?.layoutIfNeeded()
+        let (mini, _) = try preview(from: tab, in: browser)
+        defer { if !mini.tab.isClosed { mini.window?.close() } }
+        #expect(mini.isPrivate)
+        #expect(mini.tab.webView?.configuration.websiteDataStore === manager.privateStore)
+    }
+}

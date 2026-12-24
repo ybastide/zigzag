@@ -135,4 +135,226 @@ struct TabSwitcherGridTests {
                      warm.map { String(format: "%.1f", $0) }.joined(separator: " "), strips[0]))
         #expect(median < 100, "warm open \(median) ms")
     }
+
+    private func until(_ seconds: Double = 10, _ condition: () -> Bool) async -> Bool {
+        for _ in 0..<Int(seconds / 0.02) {
+            if condition() { return true }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        return condition()
+    }
+
+    /// The overview open and at rest over three tabs in a space of their own, its window acting as the key one.
+    private func inOverview(reader: Bool = false, _ body: (BrowserWindowController, BrowserWindow, [Tab]) async throws -> Void) async throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("overview-\(UUID().uuidString).html")
+        try "<title>Page</title><p>page".write(to: file, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let space = Library.shared.addSpace(name: "Overview", color: .sky)
+        defer { Library.shared.removeSpace(space.id) }
+        let manager = TabManager(spaceID: space.id)
+        defer { manager.invalidate() }
+        let tabs = (0..<3).map { Tab(url: file, title: "Page \($0)", spaceID: space.id) }
+        manager.adopt(tabs, in: space.id)
+        manager.select(tabs[0])
+        let controller = BrowserWindowController(tabManager: manager, frame: NSRect(x: -6000, y: 200, width: 1100, height: 720))
+        defer { controller.window?.close() }
+        let window = try #require(controller.window as? BrowserWindow)
+        window.debugActsKey = true
+        #expect(await until { tabs[0].webView?.url != nil && tabs[0].webView?.isLoading == false })
+        if reader {
+            let article = Reader.Article(title: "T", byline: "", site: "S", content: "<p>x</p>", length: 1, lang: "en")
+            controller.showReader(article, in: tabs[0], from: try #require(tabs[0].url), store: .nonPersistent())
+        }
+        controller.desk.show()
+        try await Task.sleep(for: .milliseconds(700))
+        #expect(window.fieldHasKeys)
+        try await body(controller, window, tabs)
+    }
+
+    /// Closing the card of the tab you're on, in Reader or not, brings another tab forward under the overview: the next
+    /// key still goes to the overview.
+    @Test(arguments: [false, true]) func theOverviewKeepsTheKeyboardAsCardsClose(reader: Bool) async throws {
+        try await inOverview(reader: reader) { controller, window, tabs in
+            for left in [2, 1] {
+                let keys = try #require(window.firstResponder as? NSTextView, "\(String(describing: window.firstResponder))")
+                keys.doCommand(by: #selector(NSResponder.deleteBackward(_:)))
+                #expect(await until { tabs.filter { !$0.isClosed }.count == left })
+                try await Task.sleep(for: .milliseconds(200))
+            }
+            #expect(window.fieldHasKeys)
+            #expect(controller.desk.isVisible)
+            #expect(!controller.isShowingReader)
+        }
+    }
+
+    /// ⌘T over the overview: it makes way, and what you type goes to the command bar, not to the page coming back.
+    @Test func theCommandBarOpenedOverTheOverviewHasTheKeyboard() async throws {
+        try await inOverview { controller, window, _ in
+            controller.newTab(nil)
+            #expect(controller.commandBar.debugFieldHasKeys)
+            try await Task.sleep(for: .milliseconds(500))
+            #expect(!controller.desk.isVisible)
+            #expect(controller.commandBar.isVisible)
+            #expect(controller.commandBar.debugFieldHasKeys, "\(String(describing: window.firstResponder))")
+        }
+    }
+}
+
+/// Picking, closing and carrying cards in Show All Tabs.
+extension TabSwitcherGridTests {
+    /// The overview up in a window of its own, on the first of the tabs at `sites`; with `split`, the second and third
+    /// share a card.
+    private func inOverview(_ sites: [String], split: Bool = false, _ body: (BrowserWindowController, [Tab]) async throws -> Void) async throws {
+        let space = Library.shared.addSpace(name: "Cards", color: .sky)
+        defer { Library.shared.removeSpace(space.id) }
+        let manager = TabManager(spaceID: space.id)
+        defer { manager.invalidate() }
+        let tabs = sites.map { Tab(url: URL(string: "https://\($0).invalid/"), title: $0, spaceID: space.id) }
+        manager.adopt(tabs, in: space.id)
+        if split { manager.makeSplit(tabs[1], with: tabs[2]) }
+        manager.select(tabs[0])
+        let controller = BrowserWindowController(tabManager: manager, frame: NSRect(x: -6000, y: 200, width: 1100, height: 720))
+        defer { controller.window?.close() }
+        controller.window?.contentView?.layoutSubtreeIfNeeded()
+        controller.desk.show()
+        controller.window?.contentView?.layoutSubtreeIfNeeded()
+        try await body(controller, tabs)
+    }
+
+    private func cardView(_ tab: Tab, in controller: BrowserWindowController) throws -> TabThumbnailView {
+        func cards(in view: NSView) -> [TabThumbnailView] { (view as? TabThumbnailView).map { [$0] } ?? view.subviews.flatMap { cards(in: $0) } }
+        return try #require(cards(in: controller.root.overlay).first { $0.tab === tab })
+    }
+
+    private func mouse(_ type: NSEvent.EventType, at point: NSPoint, flags: NSEvent.ModifierFlags = [], in controller: BrowserWindowController) throws -> NSEvent {
+        try #require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
+                                        windowNumber: controller.window?.windowNumber ?? 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+    }
+
+    /// Clicks a card `across` its picture, from its left.
+    private func click(_ card: TabThumbnailView, across: CGFloat = 0.5, flags: NSEvent.ModifierFlags = [], in controller: BrowserWindowController) throws {
+        let picture = card.imageClip.bounds
+        let point = card.imageClip.convert(NSPoint(x: picture.width * across, y: picture.midY), to: nil)
+        card.onClick?(try mouse(.leftMouseUp, at: point, flags: flags, in: controller))
+    }
+
+    /// ⌘- or ⇧-clicking either half of a split's card picks the card, both its pages.
+    @Test func eitherHalfOfASplitsCardPicksTheCard() async throws {
+        try await inOverview(["first", "left", "right", "last"], split: true) { controller, tabs in
+            let first = try cardView(tabs[0], in: controller), split = try cardView(tabs[1], in: controller), last = try cardView(tabs[3], in: controller)
+            for across in [0.25, 0.75] {
+                try click(split, across: across, flags: .command, in: controller)
+                #expect(split.isSelected && !first.isSelected && !last.isSelected, "⌘-click \(across) across")
+                try click(split, across: 1 - across, flags: .command, in: controller)
+                #expect(!split.isSelected, "⌘-click on the other half lets go")
+            }
+            controller.desk.debugKey("left")
+            try click(split, across: 0.75, flags: .shift, in: controller)
+            #expect(first.isSelected && split.isSelected && !last.isSelected, "⇧-click picks the run")
+            controller.desk.closeFocused()
+            #expect(tabs.map(\.isClosed) == [true, true, true, false])
+        }
+    }
+
+    /// ⌫ closes the card the arrow keys are on, and they move on to the next one, or the one before at the end.
+    @Test func closingACardMovesTheArrowKeysOn() async throws {
+        try await inOverview(["one", "two", "three"]) { controller, tabs in
+            let second = try cardView(tabs[1], in: controller)
+            controller.desk.debugKey("delete")
+            #expect(tabs[0].isClosed && second.isFocused)
+            controller.desk.debugKey("right")
+            controller.desk.debugKey("delete")
+            #expect(tabs[2].isClosed && second.isFocused && !tabs[1].isClosed)
+        }
+    }
+
+    /// Close Duplicates says how many it closed, with Undo, as closing picked cards does; a single one goes quietly.
+    @Test func closingDuplicatesSaysHowManyWithUndo() async throws {
+        @MainActor func views<T: NSView>(_ type: T.Type, in view: NSView) -> [T] { ((view as? T).map { [$0] } ?? []) + view.subviews.flatMap { views(type, in: $0) } }
+        for copies in [1, 2] {
+            try await inOverview(["page", "other"] + Array(repeating: "page", count: copies)) { controller, tabs in
+                let overlay = controller.root.overlay
+                let header = try #require(views(DeskHeaderView.self, in: overlay).first { $0.duplicates > 0 })
+                #expect(header.duplicates == copies)
+                header.duplicatesButton.onClick?(try mouse(.leftMouseUp, at: .zero, in: controller))
+                #expect(tabs.map(\.isClosed) == [false, false] + Array(repeating: true, count: copies))
+                let toast = views(ToastView.self, in: overlay).last { !$0.dismissing }
+                #expect(toast?.symbol == (copies > 1 ? "xmark.circle" : nil))
+                #expect(toast.map { !$0.actionButton.isHidden } ?? (copies == 1), "with Undo")
+                controller.sidebarUndo.undo()
+                #expect(controller.tabManager.currentTabs.count == tabs.count)
+            }
+        }
+    }
+
+    /// Esc while a card is carried puts it back and leaves the overview up; let go, it moves.
+    @Test func escWhileCarryingACardPutsItBack() async throws {
+        try await inOverview(["one", "two", "three"]) { controller, tabs in
+            @MainActor func carry(_ tab: Tab, past other: Tab, esc: Bool) throws {
+                let card = try cardView(tab, in: controller), end = try cardView(other, in: controller)
+                let from = card.convert(NSPoint(x: card.bounds.midX, y: card.bounds.midY), to: nil)
+                let to = end.convert(NSPoint(x: end.bounds.maxX, y: end.bounds.midY), to: nil)
+                card.mouseDown(with: try mouse(.leftMouseDown, at: from, in: controller))
+                NSApp.postEvent(try mouse(.leftMouseDragged, at: to, in: controller), atStart: false)
+                if esc {
+                    NSApp.postEvent(try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                                  windowNumber: controller.window?.windowNumber ?? 0, context: nil, characters: "\u{1b}",
+                                                                  charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53)), atStart: false)
+                }
+                // The release ends the drag's loop, Esc or not.
+                let up = try mouse(.leftMouseUp, at: to, in: controller)
+                NSApp.postEvent(up, atStart: false)
+                card.mouseDragged(with: try mouse(.leftMouseDragged, at: to, in: controller))
+                card.mouseUp(with: up)
+            }
+            let manager = controller.tabManager
+            try carry(tabs[0], past: tabs[2], esc: false)
+            #expect(manager.currentTabs.map(\.title) == ["two", "three", "one"])
+            let card = try cardView(tabs[1], in: controller), place = card.frame
+            try carry(tabs[1], past: tabs[0], esc: true)
+            #expect(manager.currentTabs.map(\.title) == ["two", "three", "one"])
+            #expect(card.frame == place)
+            #expect(controller.desk.isVisible)
+        }
+    }
+
+    /// A right-click on a card that isn't picked is for that card alone, and its menu put away leaves nothing picked: a
+    /// plain click still opens a card. On a picked card it's for all of them.
+    @Test func aRightClickLeavesNoCardPicked() async throws {
+        try await inOverview(["one", "two", "three", "four"]) { controller, tabs in
+            let cards = try tabs.map { try cardView($0, in: controller) }
+            @MainActor func rightClick(_ card: TabThumbnailView) throws -> NSMenuItem {
+                let press = try mouse(.rightMouseDown, at: .zero, in: controller)
+                return try #require(card.onRightClick?(press)?.items.first)
+            }
+            @MainActor func choose(_ item: NSMenuItem) throws { NSApp.sendAction(try #require(item.action), to: item.target, from: item) }
+
+            try click(cards[0], flags: .command, in: controller)
+            let alone = try rightClick(cards[1])
+            #expect(cards.allSatisfy { !$0.isSelected } && cards[1].isFocused)
+            try choose(alone)
+            #expect(tabs.map(\.isClosed) == [false, true, false, false])
+
+            try click(cards[0], flags: .command, in: controller)
+            try click(cards[2], flags: .command, in: controller)
+            let picked = try rightClick(cards[2])
+            #expect(cards[0].isSelected && cards[2].isSelected)
+            try choose(picked)
+            #expect(tabs.map(\.isClosed) == [true, true, true, false])
+
+            _ = try rightClick(cards[3])
+            try click(cards[3], in: controller)
+            #expect(!controller.desk.isVisible, "a plain click opens the card")
+        }
+    }
+
+    /// A plain click on a split's card opens the page under it.
+    @Test func aPlainClickOnASplitsCardOpensTheHalfClicked() async throws {
+        try await inOverview(["first", "left", "right"], split: true) { controller, tabs in
+            try click(try cardView(tabs[1], in: controller), across: 0.75, in: controller)
+            #expect(!controller.desk.isVisible)
+            for _ in 0..<100 where controller.tabManager.selectedTab !== tabs[2] { try await Task.sleep(for: .milliseconds(20)) }
+            #expect(controller.tabManager.selectedTab === tabs[2])
+        }
+    }
 }

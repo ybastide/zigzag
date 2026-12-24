@@ -106,6 +106,13 @@ final class WebAppWindowController: NSWindowController, NSWindowDelegate {
         tokens.append(tab.changed.observe { [weak self] change in self?.tabChanged(change) })
         // Its toolbar turned on or off, here or in Settings.
         tokens.append(WebAppStore.shared.changed.observe { [weak self] in self?.applyToolbar() })
+        // A file's bar coming or going moves what hangs from the page's top with it.
+        root.card.onTopRoom = { [weak self] _, _ in
+            guard let self else { return }
+            PermissionPrompt.reposition(in: self)
+            NoticeCard.reposition(in: self)
+            Toast.reposition(in: self)
+        }
         root.dragStrip.menuEntries = { [weak self] in self?.toolbarMenu() ?? [] }
         strip.menuEntries = root.dragStrip.menuEntries
         root.card.show(tab.ensureWebView())
@@ -238,7 +245,7 @@ final class WebAppWindowController: NSWindowController, NSWindowDelegate {
     func confirmClear(_ kind: WebsiteData.Kind, of tab: Tab) {
         BrowserWindowController.confirmClear(kind, of: tab, over: overlay) { [weak self] text in
             guard let self else { return }
-            Toast.show(text, symbol: "checkmark.circle", over: self.overlay, area: self.overlay.bounds)
+            Toast.show(text, symbol: "checkmark.circle", over: self.overlay, area: self.promptToastPlace.area)
         }
     }
 
@@ -255,7 +262,7 @@ final class WebAppWindowController: NSWindowController, NSWindowDelegate {
     @objc func copyPageURL(_ sender: Any?) {
         guard let url = tab.url else { return }
         CleanLink.write(url, title: tab.displayTitle)
-        Toast.show(String(localized: "Link copied", comment: "Toast after the page's address is copied."), symbol: "link", over: overlay, area: overlay.bounds)
+        Toast.show(String(localized: "Link copied", comment: "Toast after the page's address is copied."), symbol: "link", over: overlay, area: promptToastPlace.area)
     }
 
     /// The app menu's Quit: the app quits, as any Mac app does, and Zigzag with its other windows stays.
@@ -319,11 +326,25 @@ final class WebAppWindowController: NSWindowController, NSWindowDelegate {
         var waiting = false
         tab.askToLeave { leaves in
             guard waiting else { answered = leaves; return }
-            if leaves { sender.close() }
+            if leaves, !self.isClosing { sender.close() }
         }
         if let answered { return answered }
         waiting = true
         return false
+    }
+
+    /// Its small app was quit and the page is being asked whether it may go.
+    private var isLauncherQuitting = false
+
+    /// The small app was quit (its Dock icon, or Q in ⌘Tab): the window closes, asking first as the red light does. Stay
+    /// starts the small app again, so the window has its Dock icon back.
+    func launcherQuit() {
+        isLauncherQuitting = true
+        tab.askToLeave { [weak self] leaves in
+            guard let self, !isClosing else { return }
+            isLauncherQuitting = false
+            if leaves { window?.close() } else { WebAppInstaller.relaunch(for: self) }
+        }
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -454,7 +475,10 @@ extension WebAppWindowController: TabHost {
         window?.performClose(nil)
     }
     func tabWantsToReturnToOpener(_ tab: Tab) {}
-    func tabWantsToBeShown(_ tab: Tab) { bringForward() }
+    func tabWantsToBeShown(_ tab: Tab) {
+        // Quit from its Dock icon with another app in front: the question comes over that app.
+        if isLauncherQuitting, let window { AppDelegate.bringForwardToAsk(window) } else { bringForward() }
+    }
     func tab(_ tab: Tab, hoveringLink url: URL?) { linkStatus.show(url, in: overlay.bounds, corner: PageCardView.attachedRadius(in: window)) }
 }
 

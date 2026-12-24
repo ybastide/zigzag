@@ -83,7 +83,7 @@ final class GuidedTour: NSView {
     /// Starts, or picks up at the step you're on. Nothing happens once every step is done or it was ended.
     static func start(in controller: BrowserWindowController) {
         guard Tutorial.current != nil, !Tutorial.isHidden else { return }
-        // The tour points at the sidebar's rows and address: folded to icons (#737), it's shown whole first.
+        // The tour points into the sidebar: folded to icons (#737), it's shown whole first.
         if controller.root.isFolded { controller.root.setSidebarForm(.full, animated: false) }
         current?.stop()
         current?.removeFromSuperview()
@@ -109,8 +109,6 @@ final class GuidedTour: NSView {
         applyColors()
         check.image = Tokens.Symbol.image("checkmark.circle.fill", size: Tokens.TypeSize.display)
         // Dark, whatever the page: a white card on a white page disappears.
-        card.surfaceTint = NSColor(white: 0.1, alpha: 1)
-        card.tintStrength = 0.94
         card.appearance = NSAppearance(named: .darkAqua)
         card.radius = Tokens.Tour.cardRadius
         // Skip as the quit card's Cancel: a soft fill, no ring, its ends concentric with the card's corners.
@@ -165,6 +163,10 @@ final class GuidedTour: NSView {
         finish.stateDidChange(animated: false)
         // Keep Going as the quit card's Quit: the deep accent, white words.
         keepGoing.tint = Brand.Theme.for(self).deepAccent
+        // Near-black in a light window; in a dark one the usual panel surface, lighter than the page.
+        let isDark = effectiveAppearance.isDark
+        card.surfaceTint = isDark ? nil : NSColor(white: 0.1, alpha: 1)
+        card.tintStrength = isDark ? nil : 0.94
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -250,7 +252,7 @@ final class GuidedTour: NSView {
         let d = display
         guard !d.isFinal else { return }
         askedOver = progress(d)
-        askedWidth = pillSize(d).width
+        askedWidth = stacked ? card.frame.width : pillSize(d).width
         askedHeight = stacked ? card.frame.height : 0
         asksToEnd = true
         refresh(animated: true)
@@ -425,7 +427,7 @@ final class GuidedTour: NSView {
             }
             if controller.commandBar.isOfferingSiteSearch {
                 return Display(keys: ["Tab"], title: String(localized: "Press Tab", comment: "A hint in the middle of a step in the getting-started guide, a card in the window, when the command bar offers to search YouTube. Tab is the key."),
-                               note: String(localized: "Now you’re searching on YouTube", comment: "Under a hint in the getting-started guide, a card in the window, when the command bar offers to search YouTube."), count: "", isDone: false, isFinal: false, target: "bar")
+                               note: String(localized: "To search YouTube from here", comment: "Under the hint Press Tab in the getting-started guide, a card in the window, when the command bar offers to search YouTube: what pressing Tab is for."), count: "", isDone: false, isFinal: false, target: "bar")
             }
             return Display(keys: [], title: String(localized: "Type “youtube”", comment: "A hint in the middle of a step in the getting-started guide, a card in the window. Keep youtube as it is: it's what to type."),
                            note: String(localized: "Just the word", comment: "Under the hint to type youtube, in the getting-started guide, a card in the window."), count: "", isDone: false, isFinal: false, target: "bar")
@@ -469,7 +471,7 @@ final class GuidedTour: NSView {
         guard let controller else { return nil }
         let row = controller.tabManager.selectedTab.flatMap { controller.sidebar.list.row(for: $0) }
         switch target {
-        case "newTab": return controller.sidebar.address
+        case "newTab": return controller.sidebar.list.newTabRow
         case "bar": return controller.commandBar.panelView
         case "pin", "done.newTab", "done.pin": return row ?? controller.sidebar.list
         // Zigzag Mini is a window of its own, over the page.
@@ -668,25 +670,27 @@ final class GuidedTour: NSView {
     private var stacked = false
 
     /// The card's size, no wider than `room` (the page, less its margins): where one row doesn't fit, the card stacks,
-    /// so every word still reads and the card stays over the page and off the sidebar. The count gives way only where
-    /// even a line of its own has no room.
+    /// as wide as the steps' words, so every word still reads and the card stays over the page and off the sidebar. The
+    /// count gives way only where even a line of its own has no room.
     private func pillSize(_ d: Display, room: CGFloat) -> NSSize {
         guard !d.isFinal else { return pillSize(d) }
         step.isHidden = !countShown
         stacked = false
         var size = pillSize(d)
+        // Longer words than the steps' (a done note, a page's name) widen it, and the question over them keeps that width.
+        let words = max(title.inkWidth, d.note.isEmpty ? 0 : note.inkWidth) + Tokens.Tour.stackLead * 2
+        let asked = d.asksToEnd && askedHeight > 0 ? askedWidth : 0
+        let width = max(Tokens.Tour.minCardWidth, min(max(stepsWidths.stacked, words, asked), floor(room)))
         if d.asksToEnd {
             // Over a stacked card, or with no room for one row: the words on top, the answers in a row under them.
             if askedHeight > 0 || size.width > room {
                 stacked = true
-                let width = max(Tokens.Tour.minCardWidth, min(size.width, floor(room)))
                 // Its own height, not the step's: no gap between the words and the answers. The card glides to it.
                 let extra = answersStack(width) ? Tokens.Tour.controlSide + Tokens.Tour.answerGap : 0
                 size = NSSize(width: width, height: stackedHeight(d, width: width) + extra)
             }
         } else if size.width > room {
             stacked = true
-            let width = max(Tokens.Tour.minCardWidth, floor(room))
             if ceil(step.inkWidth) > width - Tokens.Tour.inset * 2 { step.isHidden = true }
             size = NSSize(width: width, height: stackedHeight(d, width: width))
         }
@@ -749,14 +753,14 @@ final class GuidedTour: NSView {
         }
         if d.asksToEnd {
             // As wide as the card it asks over, and as every step's.
-            return NSSize(width: max(ceil(askWidth(text: max(title.inkWidth, note.inkWidth))), stepsWidth, askedWidth), height: Tokens.Tour.rowHeight)
+            return NSSize(width: max(ceil(askWidth(text: max(title.inkWidth, note.inkWidth))), stepsWidths.row, askedWidth), height: Tokens.Tour.rowHeight)
         }
         let text = max(title.inkWidth, d.note.isEmpty ? 0 : note.inkWidth)
         let width = cardWidth(lead: leadWidth(d), text: text, skips: !skip.isHidden, ends: !close.isHidden,
                               count: step.isHidden ? nil : step.inkWidth)
         let row = d.note.isEmpty ? Tokens.Tour.rowHeight : Tokens.Tour.rowWithNoteHeight
         // One width for every step, so the card never jumps; only a longer hint grows it.
-        return NSSize(width: max(ceil(width), stepsWidth), height: row)
+        return NSSize(width: max(ceil(width), stepsWidths.row), height: row)
     }
 
     /// A step card's width for its keys (or check), its words, and what's at its end.
@@ -775,25 +779,30 @@ final class GuidedTour: NSView {
         return T.inset + text + T.wordsGap + keepGoing.fittingWidth + T.answerGap + endTour.fittingWidth + T.inset
     }
 
-    /// The widest step's card in this language, at least `cardWidth` and the question × asks: every step's card is this wide.
-    private lazy var stepsWidth: CGFloat = {
+    /// The widest step's card in this language, on one row (at least `cardWidth`) and stacked, the question × asks
+    /// included: every step's card is this wide.
+    private lazy var stepsWidths: (row: CGFloat, stacked: CGFloat) = {
         let key = Label("", font: Tokens.Font.heading(.medium), color: Tokens.Color.textPrimary)
         let words = Label("", font: title.font ?? Tokens.Font.title(), color: Tokens.Color.textPrimary)
         let under = Label("", font: note.font ?? Tokens.Font.body(), color: Tokens.Color.textPrimary)
         let count = Label("", font: step.font ?? Tokens.Font.small(), color: Tokens.Color.textPrimary)
         let steps = Tutorial.tasks.count
-        let widest = Tutorial.tasks.enumerated().map { index, task in
+        var row = Self.cardWidth, stacked: CGFloat = 0
+        for (index, task) in Tutorial.tasks.enumerated() {
             let keys = task.keys.map { k -> CGFloat in key.stringValue = k; return max(Tokens.Tour.keySide, key.inkWidth + Tokens.Space.x4) }.reduce(0, +)
                 + CGFloat(max(task.keys.count - 1, 0)) * Tokens.Tour.keyGap
             words.stringValue = task.title
             under.stringValue = task.note
             count.stringValue = String(localized: "Step \(index + 1) of \(steps)", comment: "Which step of the getting-started guide, a card in the window this is, like Step 2 of 7.")
-            return ceil(cardWidth(lead: keys, text: max(words.inkWidth, task.note.isEmpty ? 0 : under.inkWidth), skips: true, ends: true, count: count.inkWidth))
-        }.reduce(Self.cardWidth, max)
-        // The question × asks fits in it too.
+            let text = max(words.inkWidth, task.note.isEmpty ? 0 : under.inkWidth)
+            row = max(row, ceil(cardWidth(lead: keys, text: text, skips: true, ends: true, count: count.inkWidth)))
+            // Stacked, the words have a line of their own, over the row of keys, Skip and ×.
+            stacked = max(stacked, text + Tokens.Tour.stackLead * 2, ceil(cardWidth(lead: keys, text: 0, skips: true, ends: true, count: nil)))
+        }
         words.stringValue = Self.askTitle
         under.stringValue = Self.askNote
-        return max(widest, ceil(askWidth(text: max(words.inkWidth, under.inkWidth))))
+        let ask = max(words.inkWidth, under.inkWidth)
+        return (max(row, ceil(askWidth(text: ask))), max(stacked, ask + Tokens.Tour.stackLead * 2))
     }()
 
     private func layoutTour(_ d: Display, animated: Bool, movesCard: Bool = true) {
@@ -801,7 +810,7 @@ final class GuidedTour: NSView {
         // Out first, so the ring goes where the sidebar is, not where it hides.
         pointsIntoSidebar = !d.isFinal && controller.map { target?.isDescendant(of: $0.sidebar) == true } ?? false
         if pointsIntoSidebar { controller?.root.reveal(true) }
-        if let target, ["pin", "split"].contains(d.target) { scrollIntoSight(target) }
+        if let target, ["newTab", "pin", "split"].contains(d.target) { scrollIntoSight(target) }
         let visible = target.flatMap { $0.window != nil ? shownRect(of: $0) : nil }
         // In the sidebar the ring stays a few points clear of its edges, closing its gap if it must.
         let sidebarArea = controller.map { $0.sidebar.convert($0.sidebar.bounds, to: self).insetBy(dx: Tokens.Space.x1, dy: Tokens.Space.x1) }

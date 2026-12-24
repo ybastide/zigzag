@@ -27,6 +27,8 @@ struct BookmarkEditorTests {
         let panel = try #require(BookmarkPanel.current)
         #expect(panel.bookmarkID == made.id)
         #expect(panel.name.stringValue == tab.displayTitle)
+        panel.layoutSubtreeIfNeeded()
+        #expect(panel.name.frame.height == Tokens.Metric.controlHeight && panel.folder.frame.height == Tokens.Metric.controlHeight)
         // ⌘D was an event of its own: ⌘Z below undoes the edit, not the bookmark too.
         let undo = controller.sidebarUndo
         if undo.groupingLevel > 0 { undo.endUndoGrouping(); undo.beginUndoGrouping() }
@@ -88,6 +90,30 @@ struct BookmarkEditorTests {
         controller.bookmarkPage(nil)
         #expect(BookmarkStore.shared.bookmarks(of: Self.site, in: profile).count == 1)
         #expect(BookmarkPanel.current?.bookmarkID == BookmarkStore.shared.bookmarks(of: Self.site, in: profile).first?.id)
+    }
+
+    /// Two views of a web app bookmarked, as an import brings them: each opens the panel of its own bookmark.
+    @Test func aViewsOwnBookmarkIsTheOneShown() async throws {
+        await BookmarkStoreTests.loaded()
+        let (controller, _, done) = Self.window()
+        defer { done() }
+        let profile = controller.bookmarkProfile
+        let app = "http://127.0.0.1:9/bookmarks/app"
+        let work = URL(string: app + "#label/Work")!, home = URL(string: app + "#label/Home")!
+        let older = BookmarkItem(title: "Work", url: work, added: Date(timeIntervalSince1970: 1_700_000_000))
+        let newer = BookmarkItem(title: "Home", url: home, added: Date(timeIntervalSince1970: 1_700_000_100))
+        BookmarkStore.shared.update(profile) { tree in
+            tree.add(older, to: tree.other)
+            tree.add(newer, to: tree.other)
+        }
+        controller.bookmark(work, title: "Work")
+        #expect(BookmarkPanel.current?.bookmarkID == older.id)
+        controller.bookmark(home, title: "Home")
+        #expect(BookmarkPanel.current?.bookmarkID == newer.id)
+        // A view with no bookmark of its own: the page's newest.
+        controller.bookmark(URL(string: app + "#label/Bills")!, title: "Bills")
+        #expect(BookmarkPanel.current?.bookmarkID == newer.id)
+        #expect(BookmarkStore.shared.bookmarks(of: work, in: profile).count == 2)
     }
 
     @Test func theFolderMenuListsEveryFolder() {

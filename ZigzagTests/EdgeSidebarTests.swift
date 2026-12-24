@@ -364,6 +364,22 @@ struct EdgeSidebarTests {
         })
     }
 
+    /// A space's key moved in the panel, dragged or by VoiceOver, moves the space, and one ⌘Z in the window puts it back.
+    @Test func aSpacesKeyMovesTheSpaceFromThePanel() async throws {
+        let (controller, _, _, done) = panelWithTabs(["https://example.test/first"])
+        defer { done() }
+        _ = Library.shared.addSpace(name: "Second", color: .sky)
+        let before = Library.shared.spaces.map(\.id)
+        let bar = try #require(controller.edgeSidebar)
+        #expect(await until { bar.dot(for: before[0]) != nil && bar.dot(for: before[1]) != nil })
+        let actions = try #require(bar.dot(for: before[0])?.accessibilityCustomActions())
+        let right = try #require(actions.first { $0.name == "Move Right" })
+        #expect(right.handler?() == true)
+        #expect(Library.shared.spaces.map(\.id) == [before[1], before[0]] + before.dropFirst(2))
+        controller.sidebarUndo.undo()
+        #expect(Library.shared.spaces.map(\.id) == before)
+    }
+
     /// Puts a window well away from the test's display, whatever size the real screen is.
     private func moveOff(_ controller: BrowserWindowController) throws {
         let window = try #require(controller.window)
@@ -769,6 +785,146 @@ struct EdgeSidebarTests {
         #expect(manager.selectedTab === selectedBefore)
     }
 
+    /// What a press at the middle of `view` in the preview's window lands on.
+    private func pressed(at view: NSView, in mini: MiniWindowController) throws -> NSView? {
+        let content = try #require(mini.window?.contentView)
+        return content.hitTest(view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil))
+    }
+
+    /// The card is the page's place, under the preview's toolbar like the page: the toolbar comes down over it and its
+    /// buttons can be pressed; elsewhere, and once the toolbar is up, the card has the press (#1057).
+    @Test func theToolbarComesDownOverAnAsleepCard() async throws {
+        let (controller, _, tabs, done) = panelWithTabs(["https://example.test/first", "https://example.test/second"])
+        defer { done() }
+        tabs[1].ensureWebView()
+        tabs[1].suspend(because: "test", chosen: true)
+        #expect(await until { tabs[1].isAsleep && !tabs[1].isLoaded })
+        EdgeSidebar.shared.previewNow(tabs[1], in: controller)
+        let mini = try #require(EdgeSidebar.shared.pagePreview)
+        let strip = mini.root.strip
+        mini.window?.layoutIfNeeded()
+        let card = try #require(mini.root.asleepCard)
+        #expect(card.frame == mini.root.card.frame)
+        #expect(try pressed(at: strip.openButton, in: mini) !== strip.openButton)
+
+        mini.root.pointerMoved(to: NSPoint(x: 4, y: 1))
+        mini.window?.layoutIfNeeded()
+        #expect(mini.root.chromeRevealed)
+        let buttons: [InteractiveView] = [strip.openButton, strip.expandButton, strip.reloadButton, strip.siteButton, strip.copyButton]
+        for button in buttons {
+            #expect(!button.isHidden)
+            #expect(try pressed(at: button, in: mini) === button)
+        }
+        #expect(try pressed(at: mini.root, in: mini) === card)
+        // A press beside its buttons is the toolbar's, not a click on the card.
+        strip.mouseDown(with: try #require(NSEvent.mouseEvent(with: .leftMouseDown, location: NSPoint(x: 4, y: 4), modifierFlags: [], timestamp: 0,
+                                                              windowNumber: mini.window?.windowNumber ?? 0, context: nil, eventNumber: 0,
+                                                              clickCount: 1, pressure: 1)))
+        #expect(mini.asleepCardTitle != nil && !tabs[1].isLoaded)
+
+        mini.root.setChromeRevealed(false, animated: false)
+        #expect(mini.root.hitTest(NSPoint(x: mini.root.frame.midX, y: mini.root.frame.maxY - 4)) === card)
+    }
+
+    /// Clicks a button of the preview's toolbar.
+    private func click(_ button: InteractiveView, in mini: MiniWindowController) throws {
+        #expect(button.isEnabled)
+        button.onClick?(try #require(NSEvent.mouseEvent(with: .leftMouseUp, location: .zero, modifierFlags: [], timestamp: 0,
+                                                        windowNumber: mini.window?.windowNumber ?? 0, context: nil, eventNumber: 0,
+                                                        clickCount: 1, pressure: 0)))
+    }
+
+    /// Reload and an address on the toolbar over a card act on the page there: it comes out in the card's place, not
+    /// unseen behind it, for a sleeping tab and a pinned page with no tab (#1057).
+    @Test(arguments: ["reload", "address"])
+    func theToolbarOverACardBringsThePageOut(_ how: String) async throws {
+        let (controller, manager, tabs, done) = panelWithTabs(["https://example.test/first", "https://example.test/second"])
+        defer { done() }
+        let selectedBefore = manager.selectedTab
+        let typed = try #require(URL(string: "https://example.test/typed"))
+        func act(on mini: MiniWindowController) throws {
+            if how == "reload" {
+                try click(mini.root.strip.reloadButton, in: mini)
+            } else {
+                #expect(mini.commandBarOpen(.open(typed), modifiers: [], editing: true))
+            }
+            #expect(mini.asleepCardTitle == nil)
+            #expect(mini.tab.host === mini)
+            #expect(mini.tab.webView != nil && mini.tab.webView?.window === mini.window)
+            #expect(mini.root.card.webView === mini.tab.webView)
+            if how == "address" { #expect(mini.tab.url == typed) }
+            #expect(EdgeSidebar.shared.pagePreview === mini)
+            #expect(manager.selectedTab === selectedBefore)
+        }
+        tabs[1].ensureWebView()
+        tabs[1].suspend(because: "test", chosen: true)
+        #expect(await until { tabs[1].isAsleep && !tabs[1].isLoaded })
+        EdgeSidebar.shared.previewNow(tabs[1], in: controller)
+        let mini = try #require(EdgeSidebar.shared.pagePreview)
+        #expect(mini.asleepCardTitle != nil)
+        try act(on: mini)
+        #expect(!tabs[1].isAsleep)
+
+        let mark = try #require(Library.shared.addBookmark(url: URL(string: "https://example.test/unloaded-toolbar")!,
+                                                          title: "Unloaded Toolbar", to: manager.currentSpaceID))
+        EdgeSidebar.shared.hover(nil, bookmark: mark, in: controller)
+        #expect(await until(3) { EdgeSidebar.shared.pagePreview?.previewBookmark?.id == mark.id })
+        let pin = try #require(EdgeSidebar.shared.pagePreview)
+        #expect(pin.asleepCardTitle == mark.title)
+        try act(on: pin)
+        #expect(manager.bookmarkTab(for: mark.id) == nil)
+    }
+
+    /// Back on the toolbar over a sleeping page's card goes back in it, out in the card's place.
+    @Test func backOverAnAsleepCardGoesBackThere() async throws {
+        let server = try LocalPageServer { _, path in .html("<title>\(path)</title>") }
+        let base = try await server.start()
+        defer { server.stop() }
+        let (controller, manager, tabs, done) = panelWithTabs(["https://example.test/a"])
+        defer { done() }
+        let tab = manager.newTab(url: base.appending(path: "one"))
+        #expect(await until { tab.title == "/one" && !tab.isLoading })
+        tab.load(base.appending(path: "two"), by: .you)
+        #expect(await until { tab.title == "/two" && !tab.isLoading && tab.canGoBack })
+        manager.select(tabs[0])
+        tab.suspend(because: "test", chosen: true)
+        #expect(await until { tab.isAsleep && !tab.isLoaded })
+        EdgeSidebar.shared.previewNow(tab, in: controller)
+        let mini = try #require(EdgeSidebar.shared.pagePreview)
+        #expect(mini.asleepCardTitle != nil)
+        try click(mini.root.strip.backButton, in: mini)
+        #expect(mini.asleepCardTitle == nil)
+        #expect(await until { tab.title == "/one" })
+        #expect(tab.webView?.window === mini.window)
+        #expect(manager.selectedTab === tabs[0])
+    }
+
+    /// A choice in Site Controls over a card that loads the page again brings it out; a page something else loads stays
+    /// behind its card.
+    @Test func siteControlsOverACardBringThePageOut() async throws {
+        let (controller, _, tabs, done) = panelWithTabs(["https://example.test/first", "https://example.test/second", "https://example.test/third"])
+        defer { SitePanel.closeCurrent(); done() }
+        for tab in tabs.dropFirst() {
+            tab.ensureWebView()
+            tab.suspend(because: "test", chosen: true)
+            #expect(await until { tab.isAsleep && !tab.isLoaded })
+        }
+        EdgeSidebar.shared.previewNow(tabs[1], in: controller)
+        let other = try #require(EdgeSidebar.shared.pagePreview)
+        tabs[1].reload()
+        #expect(tabs[1].isLoaded && tabs[1].webView?.window == nil)
+        #expect(other.asleepCardTitle != nil)
+
+        EdgeSidebar.shared.previewNow(tabs[2], in: controller)
+        let mini = try #require(EdgeSidebar.shared.pagePreview)
+        try click(mini.root.strip.siteButton, in: mini)
+        #expect(SitePanel.isOpen(in: mini.window))
+        #expect(mini.asleepCardTitle != nil && !tabs[2].isLoaded)
+        tabs[2].reload()
+        #expect(mini.asleepCardTitle == nil)
+        #expect(tabs[2].webView?.window === mini.window)
+    }
+
     /// A previewed page that asks to be shown by itself (a video's Return, a close prompt) never brings Zigzag forward
     /// while nobody has clicked into the preview (#1015).
     @Test func aPreviewedPageNeverBringsTheBrowserForwardByItself() async throws {
@@ -908,6 +1064,22 @@ struct EdgeSidebarTests {
         mini.window?.close()
     }
 
+    /// An open pinned page's tab stays with the sidebar, so its preview has no Expand; a tab's has it.
+    @Test func expandIsOfferedOnlyWhereThePageCanLeave() throws {
+        let (controller, manager, tabs, done) = panelWithTabs(["https://example.test/tab"])
+        defer { done() }
+        let mark = try #require(Library.shared.addBookmark(url: URL(string: "https://example.test/pin")!, title: "Pin", to: manager.currentSpaceID))
+        manager.openBookmark(mark)
+        let pin = try #require(manager.bookmarkTab(for: mark.id))
+        manager.select(tabs[0])
+        for (page, expands) in [(tabs[0], true), (pin, false)] {
+            EdgeSidebar.shared.previewNow(page, in: controller)
+            let mini = try #require(EdgeSidebar.shared.pagePreview)
+            #expect(mini.tab === page && mini.isBorrowingPage)
+            #expect(mini.root.strip.expandButton.isHidden == !expands)
+        }
+    }
+
     /// Expanding an unloaded pin's card leaves an ordinary Mini with its page running, outside the browser's list.
     @Test func expandingAnUnloadedPinPreviewLeavesARunningMini() async throws {
         let (controller, manager, _, done) = panelWithTabs(["https://example.test/open"])
@@ -927,6 +1099,29 @@ struct EdgeSidebarTests {
         #expect(manager.bookmarkTab(for: mark.id) == nil)
         #expect(Set(manager.allTabs.map(\.id)) == listed)
         mini.window?.close()
+    }
+
+    /// A pinned page's preview opens as its pin, so it has no space to choose, like a tab's; expanded into a Mini of
+    /// its own, it has (#1057).
+    @Test func anUnloadedPinPreviewHasNoSpaceMenuUntilExpanded() async throws {
+        let (controller, manager, _, done) = panelWithTabs(["https://example.test/open"])
+        defer { MenuPanel.current?.close(animated: false); done() }
+        let mark = try #require(Library.shared.addBookmark(url: URL(string: "https://example.test/unloaded-space")!,
+                                                          title: "Unloaded Space", to: manager.currentSpaceID))
+        EdgeSidebar.shared.hover(nil, bookmark: mark, in: controller)
+        #expect(await until(3) { EdgeSidebar.shared.pagePreview?.previewBookmark?.id == mark.id })
+        let mini = try #require(EdgeSidebar.shared.pagePreview)
+        let chip = mini.root.strip.spaceChip
+        #expect(chip.isHidden)
+        try click(chip, in: mini)
+        #expect(MenuPanel.current == nil)
+
+        mini.promoteFromPage()
+        defer { mini.window?.close() }
+        #expect(await until { !mini.isDockedInPage })
+        #expect(!chip.isHidden)
+        try click(chip, in: mini)
+        #expect(MenuPanel.current?.anchor === chip)
     }
 
     /// A tab's row in the panel, on screen.
@@ -1101,6 +1296,34 @@ struct EdgeSidebarTests {
             #expect(controller.root.card.webView === webView)
             #expect(MiniWindowController.all.allSatisfy { $0.tab !== tabs[0] })
         }
+    }
+
+    /// Reload on the toolbar over that card ends Picture in Picture first too. Back there is the page's own: never the
+    /// browser window's, which closes a tab a link opened.
+    @Test func theToolbarOverAPictureInPictureCardWaitsForItToEnd() async throws {
+        let (controller, _, tabs, done) = panelWithTabs(["https://example.test/a", "https://example.test/pip"])
+        defer { done() }
+        tabs[1].opener = tabs[0]
+        #expect(tabs[1].canGoBackOrReturn)
+        let video = FloatingVideo(tabs[1])
+        defer { video.stop() }
+        let webView = try #require(tabs[1].webView)
+        EdgeSidebar.shared.previewNow(tabs[1], in: controller)
+        let mini = try #require(EdgeSidebar.shared.pagePreview)
+        #expect(tabs[1].host === controller)
+        #expect(!mini.root.strip.backButton.isEnabled)
+        mini.goBack(nil)
+        #expect(!tabs[1].isClosed)
+
+        // The test's page never loads, and its button is Stop until it has.
+        mini.reloadPage(nil)
+        #expect(video.ends == 1)
+        #expect(mini.asleepCardTitle != nil)
+        #expect(webView.window !== mini.window)
+        video.end()
+        #expect(mini.asleepCardTitle == nil)
+        #expect(webView.window === mini.window)
+        #expect(tabs[1].host === mini)
     }
 
     /// WebKit never says it has ended, and the video still floats: the card stays, and the page isn't moved under it.
@@ -1378,6 +1601,32 @@ struct EdgeSidebarTests {
     }
 
     // MARK: Switching spaces
+
+    /// One space: a sideways swipe on the screen-edge sidebar moves nothing (#1052).
+    @Test func withOneSpaceASwipeOnThePanelMovesNothing() async throws {
+        guard !Tokens.Motion.reduceMotion else { return }
+        let (controller, manager, _, done) = panelWithTabs(["about:blank", "about:blank"])
+        defer { done() }
+        let mirror = try #require(controller.edgeSidebar), space = manager.currentSpaceID
+        mirror.listedSpaces = { [Library.shared.space(space)].compactMap { $0 } }
+        #expect(await until(5) { manager.tabs(in: space).allSatisfy { !$0.isLoading } })
+        try await Task.sleep(for: .seconds(1))
+        try await OneSpaceSwipeTests.expectStill(mirror, "screen edge")
+    }
+
+    /// Space names off (#1051): the screen-edge sidebar's list starts at its top too.
+    @Test func withSpaceNamesOffThePanelsRowsCloseUp() async throws {
+        let (controller, _, _, done) = panelWithTabs(["about:blank", "about:blank"])
+        defer { done() }
+        let list = try #require(controller.edgeSidebar).list
+        list.layoutSubtreeIfNeeded()
+        #expect(list.headerView?.isHidden == false)
+        await SpaceNameTests.nameless {
+            #expect(list.headerView?.isHidden == true)
+            #expect(list.firstRow.flatMap(list.debugFrame(of:))?.minY == 0)
+        }
+        #expect(list.headerView?.isHidden == false)
+    }
 
     /// A space switch while a page is out: the page goes back to its tab at once and the sidebar stays out with the
     /// new space's list. A row of the space left, reported late or still under the pointer, brings nothing out; the
@@ -1718,6 +1967,68 @@ struct EdgeSidebarTests {
         editor.close()
     }
 
+    /// Picks `title` in `dropdown`'s menu with the keys.
+    private func pick(_ title: String, in dropdown: DropdownButton) throws {
+        dropdown.openMenu()
+        let menu = try #require(MenuPanel.current)
+        let row = try #require(menu.itemTitles.firstIndex(of: title))
+        for _ in menu.itemTitles { menu.debugKey(126) }
+        for _ in 0..<row { menu.debugKey(125) }
+        menu.debugKey(36)
+    }
+
+    /// A choice in a sheet's dropdown changes the sheet: it stays over the panel with what was typed, and the browser
+    /// window stays where it was.
+    @Test func aDropdownInThePanelsSheetKeepsTheSheet() throws {
+        let (controller, _, _, done) = panelWithTabs(["https://example.test/a"])
+        defer { done() }
+        let (panel, host) = try panelParts()
+        controller.newLiveFolder()
+        let sheet = try #require(Self.find(FormSheet.self, in: host))
+        func all<T: NSView>(_ kind: T.Type, in view: NSView) -> [T] { view.subviews.flatMap { (($0 as? T).map { [$0] } ?? []) + all(kind, in: $0) } }
+        let address = try #require(all(FilledField.self, in: sheet).first { !$0.isHidden })
+        // Not yet an address, so nothing is looked up.
+        address.stringValue = "example"
+        let count = try #require(all(DropdownButton.self, in: sheet).first { !$0.isHidden })
+        let last = try #require(LiveFolder.limits.last)
+        try #require(count.options[count.selectedIndex].title != LiveFolderSheet.limitTitle(last))
+
+        try pick(LiveFolderSheet.limitTitle(last), in: count)
+        #expect(count.options[count.selectedIndex].title == LiveFolderSheet.limitTitle(last))
+        #expect(EdgeSidebar.shared.isShowing)
+        #expect(sheet.window === panel && Self.find(FormSheet.self, in: host) === sheet)
+        #expect(address.stringValue == "example")
+        #expect(StayBehind.madeKey !== controller.window)
+        sheet.close()
+    }
+
+    /// New Profile in the space editor's Profile menu asks over the panel before the space's open pages reload, and
+    /// the editor is still there after Cancel.
+    @Test func theProfileMenuInThePanelAsksOverIt() async throws {
+        let (controller, manager, _, done) = panelWithTabs(["https://example.test/a"])
+        defer { done() }
+        let (panel, host) = try panelParts()
+        let space = manager.currentSpaceID
+        // The question is about the pages loaded in your windows.
+        let window = WindowManager.shared.newWindow(url: URL(string: "http://127.0.0.1:9/"), spaceID: space, showCommandBar: false, placement: .behind)
+        defer { window.window?.close(); WindowManager.shared.forgetClosedForTesting() }
+        try #require(await until(3) { window.tabManager.selectedTab?.webView != nil })
+        controller.openSpaceEditor(space)
+        let editor = try #require(SpaceEditorPanel.current)
+        defer { editor.close() }
+        try #require(editor.window === panel)
+        let profiles = Library.shared.profiles.map(\.id), profile = Library.shared.profileID(ofSpace: space)
+
+        try pick(ProfileChoice.newForSpace, in: try #require(Self.find(DropdownButton.self, in: editor)))
+        #expect(EdgeSidebar.shared.isShowing)
+        #expect(SpaceEditorPanel.current === editor && editor.window === panel)
+        #expect(StayBehind.madeKey !== controller.window)
+        let question = try #require(Self.find(ConfirmSheet.self, in: host))
+        question.debugCancel()
+        #expect(SpaceEditorPanel.current === editor && editor.window === panel)
+        #expect(Library.shared.profiles.map(\.id) == profiles && Library.shared.profileID(ofSpace: space) == profile)
+    }
+
     /// The panel's Downloads button opens the list in the panel, over the sidebar's lane; the panel stays out.
     @Test func downloadsOpenOverThePanel() throws {
         let (controller, _, _, done) = panelWithTabs(["https://example.test/a"])
@@ -1892,6 +2203,35 @@ struct EdgeSidebarTests {
         panel.sendEvent(try keys("\u{1b}", code: 53, [], in: panel))
         #expect(!EdgeSidebar.shared.isShowing)
         #expect(EdgeSidebar.debugRestoredApp === front)
+    }
+
+    /// The panel going with its page clicked into: the panel holds the keyboard until the other app is in front, so the
+    /// page's window closing never hands it to the browser window (#1015).
+    @Test func thePanelHoldsThePagesKeyboardAsItGoes() throws {
+        EdgeSidebar.debugAppBeforePanel = NSRunningApplication.current
+        EdgeSidebar.debugRecordsRestore = true
+        Tokens.Motion.debugReduceMotion = true
+        let (controller, _, tabs, done) = panelWithTabs(["https://example.test/a", "https://example.test/b"])
+        defer {
+            done()
+            Tokens.Motion.debugReduceMotion = false
+            EdgeSidebar.debugAppBeforePanel = nil
+            EdgeSidebar.debugRestoredApp = nil
+            EdgeSidebar.debugRecordsRestore = false
+            EdgeSidebar.debugPageHasKeyboard = nil
+        }
+        let (panel, _) = try panelParts()
+        EdgeSidebar.shared.previewNow(tabs[1], in: controller)
+        // As a click in the page does.
+        EdgeSidebar.shared.pagePreview?.window?.makeKey()
+        #expect(StayBehind.madeKey !== panel)
+        EdgeSidebar.debugPageHasKeyboard = true
+        EdgeSidebar.shared.hide(restoringFocus: true)
+        #expect(!EdgeSidebar.shared.isShowing && tabs[1].host === controller)
+        #expect(EdgeSidebar.debugRestoredApp != nil)
+        #expect(StayBehind.madeKey === panel)
+        // Still there with no slide to wait for, until the other app has come to the front.
+        #expect(panel.isVisible)
     }
 
     /// Esc closes a focused sidebar with no page out and leaves the keyboard with the app that was in front before.

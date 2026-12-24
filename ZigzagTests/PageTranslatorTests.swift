@@ -1146,3 +1146,235 @@ extension PageTranslatorTests {
         #expect(PageTranslator.fits(Locale.Language(identifier: "zh-Hans"), "上海是一座城市"))
     }
 }
+
+/// Translation in a window: what happens on its own, and what the toasts say.
+extension PageTranslatorTests {
+    private static let dutchPage = "<html lang=\"nl\"><body>\(dutchArticle)</body></html>"
+
+    /// A page long enough for its translation to take a while: 24 paragraphs to a request, a moment apart.
+    private static func longDutchPage(_ paragraphs: Int) -> String {
+        let text = (0..<paragraphs).map { "<p>Dit is alinea \($0) van een lange pagina over de oude binnenstad en haar markten.</p>" }
+        return "<html lang=\"nl\"><body>\(text.joined())</body></html>"
+    }
+
+    private func toast(in controller: BrowserWindowController) -> ToastView? {
+        controller.root.overlay.subviews.compactMap { $0 as? ToastView }.last { !$0.dismissing }
+    }
+
+    /// Another message, with its Undo.
+    private func showUndo(in controller: BrowserWindowController) {
+        Toast.show("Closed", action: ("Undo", {}), duration: 30, in: controller)
+    }
+
+    private func showsUndo(_ controller: BrowserWindowController) -> Bool { toast(in: controller)?.label.stringValue == "Closed" }
+    // Waits of their own: beside one inside #expect in the same test, the compiler can take the one's closure for the other's.
+    private func staysUntranslated(_ tab: Tab) async -> Bool { !(await waitFor(1) { tab.isTranslated }) }
+    private func staysQuiet(_ controller: BrowserWindowController) async -> Bool { !(await waitFor(0.5) { toast(in: controller) != nil }) }
+    private func undoStays(in controller: BrowserWindowController) async -> Bool { !(await waitFor(0.5) { !showsUndo(controller) }) }
+    private func toastStays(_ symbol: String, in controller: BrowserWindowController) async -> Bool {
+        !(await waitFor(0.5) { toast(in: controller)?.symbol != symbol })
+    }
+
+    /// "Translating…" is up: the one translation toast with no button.
+    private func saysTranslating(_ controller: BrowserWindowController) -> Bool {
+        toast(in: controller).map { $0.symbol == "translate" && $0.actionButton.isHidden } ?? false
+    }
+
+    /// A window with an empty tab in front, and a server with `pages` by path. Translation is faked and into English,
+    /// with only the languages in `always` set to Always Translate.
+    private func inWindow(always: [String] = [], offers: Bool = true, pages: [String: String],
+                          _ body: (BrowserWindowController, TabManager, Tab, URL) async throws -> Void) async throws {
+        let defaults = UserDefaults.standard
+        let keys = ["TranslateInto", "TranslateOffers", "TranslateAlways", "TranslateNever", "TranslateNeverSites"]
+        let saved = keys.map { (key: $0, value: defaults.object(forKey: $0)) }
+        let library = Library.shared.snapshot, faked = PageTranslator.fakesTranslation
+        defer {
+            for (key, value) in saved { if let value { defaults.set(value, forKey: key) } else { defaults.removeObject(forKey: key) } }
+            PageTranslator.fakesTranslation = faked
+            Library.shared.restore(library)
+        }
+        for key in keys { defaults.removeObject(forKey: key) }
+        defaults.set("en", forKey: "TranslateInto")
+        defaults.set(offers, forKey: "TranslateOffers")
+        defaults.set(always, forKey: "TranslateAlways")
+        PageTranslator.fakesTranslation = true
+        let server = try LocalPageServer { _, path in
+            pages[path].map { LocalPageServer.Reply.html($0) } ?? LocalPageServer.Reply(status: "404 Not Found")
+        }
+        defer { server.stop() }
+        let address = try await server.start()
+        let space = Library.shared.spaces[0].id
+        let manager = TabManager(spaceID: space)
+        defer { manager.invalidate() }
+        let front = Tab(url: nil, title: "Front", spaceID: space)
+        manager.adopt([front], in: space)
+        manager.select(front)
+        let controller = BrowserWindowController(tabManager: manager, frame: NSRect(x: -6000, y: 200, width: 900, height: 600))
+        defer { controller.window?.close() }
+        try await body(controller, manager, front, address)
+    }
+
+    /// A page that loaded in the background is offered when you go to its tab: once, until another page is in it.
+    @Test func aPageLoadedInTheBackgroundIsOfferedWhenYouGoToIt() async throws {
+        try await inWindow(pages: ["/nl": Self.dutchPage]) { controller, manager, front, address in
+            let tab = manager.newTab(url: address.appendingPathComponent("nl"), select: false)
+            #expect(await waitFor(10) { tab.foreignLanguage != nil })
+            #expect(toast(in: controller) == nil)
+            manager.select(tab)
+            #expect(await waitFor { Toast.owner(in: controller) === tab })
+            manager.select(front)
+            #expect(toast(in: controller) == nil)
+            manager.select(tab)
+            #expect(await staysQuiet(controller))
+            manager.select(front)
+            tab.reload()
+            #expect(await waitFor(10) { tab.translationOffer == .due })
+            manager.select(tab)
+            #expect(await waitFor { Toast.owner(in: controller) === tab })
+        }
+    }
+
+    /// Undo stays up when you go to a page still to be offered, or one loads in front of you: the offer comes once
+    /// Undo has gone.
+    @Test func anOfferWaitsUntilAnotherToastHasGone() async throws {
+        try await inWindow(pages: ["/nl": Self.dutchPage]) { controller, manager, _, address in
+            let page = address.appendingPathComponent("nl")
+            let behind = manager.newTab(url: page, select: false)
+            #expect(await waitFor(10) { behind.foreignLanguage != nil })
+            showUndo(in: controller)
+            manager.select(behind)
+            #expect(await undoStays(in: controller))
+            Toast.hide(in: controller)
+            #expect(await waitFor(10) { Toast.owner(in: controller) === behind })
+            showUndo(in: controller)
+            let opened = manager.newTab(url: page)
+            #expect(await waitFor(10) { opened.foreignLanguage != nil })
+            #expect(showsUndo(controller))
+            Toast.hide(in: controller)
+            #expect(await waitFor(10) { Toast.owner(in: controller) === opened })
+        }
+    }
+
+    /// Tabs closed onto a page still to be offered: "Closed 2 tabs" has its time, and the offer isn't lost under it.
+    @Test func closingTabsOntoAnotherPageOffersItAfterUndo() async throws {
+        try await inWindow(pages: ["/nl": Self.dutchPage]) { controller, manager, front, address in
+            let page = address.appendingPathComponent("nl")
+            let tab = manager.newTab(url: page, select: false), other = manager.newTab(url: page, select: false)
+            #expect(await waitFor(10) { tab.foreignLanguage != nil })
+            controller.closeManyWithUndoToast([front, other])
+            #expect(manager.selectedTab === tab)
+            #expect(await toastStays("xmark.circle", in: controller))
+            Toast.hide(in: controller)
+            #expect(await waitFor(10) { Toast.owner(in: controller) === tab })
+        }
+    }
+
+    /// The page of a split you weren't in is offered as you go to it.
+    @Test func theOtherPageOfASplitIsOfferedWhenYouGoToIt() async throws {
+        try await inWindow(pages: ["/nl": Self.dutchPage]) { controller, manager, front, address in
+            let tab = manager.newTab(url: address.appendingPathComponent("nl"), select: false)
+            manager.makeSplit(front, with: tab)
+            manager.select(front)
+            #expect(await waitFor(10) { tab.foreignLanguage != nil })
+            #expect(toast(in: controller) == nil)
+            manager.select(tab)
+            #expect(await waitFor { Toast.owner(in: controller) === tab })
+        }
+    }
+
+    /// With Always Translate it's translated as you go to it, at once also with Undo up, which stays. Show Original
+    /// stays when you leave and come back.
+    @Test func aPageLoadedInTheBackgroundIsTranslatedWhenYouGoToIt() async throws {
+        try await inWindow(always: ["nl"], pages: ["/nl": Self.dutchPage]) { controller, manager, front, address in
+            let tab = manager.newTab(url: address.appendingPathComponent("nl"), select: false)
+            #expect(await waitFor(10) { tab.foreignLanguage != nil })
+            #expect(!tab.isTranslated)
+            showUndo(in: controller)
+            manager.select(tab)
+            #expect(await waitFor(10) { tab.isTranslated })
+            #expect(showsUndo(controller))
+            controller.translatePage()
+            #expect(!tab.isTranslated)
+            manager.select(front)
+            manager.select(tab)
+            #expect(await staysUntranslated(tab))
+        }
+    }
+
+    /// A link followed just as its page is being read: what was read is of the page before, so the new one isn't
+    /// taken as translated, and it's translated on its own.
+    @Test func aPageArrivingWhileOneIsReadIsntTakenAsTranslated() async throws {
+        try await inWindow(always: ["nl"], pages: ["/nl": Self.dutchPage]) { controller, manager, _, address in
+            let tab = manager.newTab(url: address.appendingPathComponent("nl"), select: false)
+            #expect(await waitFor(10) { tab.foreignLanguage != nil })
+            let webView = try #require(tab.webView)
+            controller.translatePage(tab: tab)
+            tab.webView(webView, didCommit: nil)
+            #expect(await staysUntranslated(tab))
+            manager.select(tab)
+            tab.reload()
+            #expect(await waitFor(10) { tab.isTranslated })
+        }
+    }
+
+    /// "Translating…" is there only on its own tab. Undo stays up over it, there and on another tab, and it shows again
+    /// once Undo has gone. Undo also stays as the translation is done.
+    @Test func translatingLeavesAnotherToastUp() async throws {
+        try await inWindow(offers: false, pages: ["/nl": Self.longDutchPage(480)]) { controller, manager, front, address in
+            let tab = manager.newTab(url: address.appendingPathComponent("nl"))
+            #expect(await waitFor(10) { tab.foreignLanguage != nil })
+            controller.translatePage()
+            #expect(await waitFor(10) { saysTranslating(controller) })
+            manager.select(front)
+            #expect(toast(in: controller) == nil)
+            manager.select(tab)
+            #expect(saysTranslating(controller))
+            showUndo(in: controller)
+            #expect(await undoStays(in: controller))
+            manager.select(front)
+            #expect(showsUndo(controller))
+            manager.select(tab)
+            #expect(showsUndo(controller))
+            #expect(!tab.isTranslated, "translated before the toast was looked at")
+            Toast.hide(in: controller)
+            #expect(await waitFor(10) { saysTranslating(controller) })
+            showUndo(in: controller)
+            #expect(await waitFor(10) { tab.isTranslated })
+            #expect(showsUndo(controller))
+        }
+    }
+
+    /// Text a translated page added is caught up with without a word, also when you come back to its tab.
+    @Test func catchingUpSaysNothingWhenYouComeBack() async throws {
+        try await inWindow(offers: false, pages: ["/nl": Self.longDutchPage(240)]) { controller, manager, front, address in
+            let tab = manager.newTab(url: address.appendingPathComponent("nl"))
+            #expect(await waitFor(10) { tab.foreignLanguage != nil })
+            let webView = try #require(tab.webView)
+            controller.translatePage()
+            #expect(await waitFor(10) { saysTranslating(controller) })
+            _ = try await webView.evaluateJavaScript("""
+                for (let i = 0; i < 300; i++) {
+                  const p = document.createElement('p');
+                  p.className = 'later';
+                  p.textContent = `Later kwam alinea ${i} erbij, over de haven en de schepen die er aanleggen.`;
+                  document.body.append(p);
+                }
+                0
+                """)
+            #expect(await waitFor(10) { tab.isTranslated })
+            let caughtUp = "[...document.querySelectorAll('.later')].filter((p) => p.textContent.startsWith('[en]')).length"
+            var count = 0
+            for _ in 0..<250 where count == 0 {
+                count = try await webView.evaluateJavaScript(caughtUp) as? Int ?? 0
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            #expect(count > 0)
+            Toast.hide(in: controller)
+            manager.select(front)
+            manager.select(tab)
+            #expect(toast(in: controller) == nil)
+            count = try await webView.evaluateJavaScript(caughtUp) as? Int ?? 0
+            #expect(count < 300, "caught up before the tab was left")
+        }
+    }
+}

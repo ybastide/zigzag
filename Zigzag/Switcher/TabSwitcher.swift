@@ -534,10 +534,10 @@ final class TabThumbnailView: InteractiveView {
 
     override func layout() {
         super.layout()
-        layer?.cornerRadius = Tokens.Radius.thumbnail + inset
+        let radius = Tokens.Radius.thumbnail + inset
+        layer?.cornerRadius = radius
         // The lifted card's shadow is its own shape, given rather than worked out from what it shows every frame
         // it fades or moves.
-        let radius = Tokens.Radius.thumbnail + inset
         layer?.shadowPath = CGPath(roundedRect: bounds, cornerWidth: radius, cornerHeight: radius, transform: nil)
         let titleArea = showsTitle ? Self.titleHeight : 0
         imageClip.frame = NSRect(x: inset, y: inset, width: bounds.width - inset * 2, height: bounds.height - titleArea - inset * (showsTitle ? 1 : 2))
@@ -574,9 +574,8 @@ final class TabThumbnailView: InteractiveView {
             place(icon, title, in: NSRect(x: inset, y: imageClip.frame.maxY, width: bounds.width - inset * 2, height: titleArea), audio: audio != nil)
         }
         Tokens.Motion.withoutAnimation {
-            let around = Tokens.Space.x1
-            ring.frame = imageClip.frame.insetBy(dx: -around, dy: -around)
-            ring.cornerRadius = Tokens.Radius.thumbnail + around
+            ring.frame = bounds
+            ring.cornerRadius = radius
         }
         refreshColors()
     }
@@ -589,6 +588,7 @@ final class TabThumbnailView: InteractiveView {
         }
     }
     var debugRingShown: Bool { !ring.isHidden }
+    var debugRing: (frame: NSRect, radius: CGFloat) { (ring.frame, ring.cornerRadius) }
     var debugShowsPlaceholder: Bool { !placeholder.isHidden }
     var debugShowsSiteName: Bool { !siteName.isHidden }
     #endif
@@ -597,15 +597,15 @@ final class TabThumbnailView: InteractiveView {
     private func place(_ icon: FaviconView, _ title: Label, in area: NSRect, audio: Bool = false) {
         let iconSize = Tokens.Metric.favicon
         let speaker = audio ? Tokens.Space.x1 + Tokens.Metric.compactIconButton : 0
-        let textWidth = max(0, min(title.textWidth, area.width - iconSize - Tokens.Space.x2 - Tokens.Space.x2 - speaker))
-        let total = iconSize + Tokens.Space.x2 + textWidth + speaker
+        let ink = max(0, min(title.inkWidth, area.width - iconSize - Tokens.Space.x2 - Tokens.Space.x2 - speaker))
+        let total = iconSize + Tokens.Space.x2 + ink + speaker
         let x = area.minX + max(Tokens.Space.x1, (area.width - total) / 2)
         icon.frame = NSRect(x: x, y: area.minY + (area.height - iconSize) / 2, width: iconSize, height: iconSize)
-        let h = title.lineHeight
-        title.frame = NSRect(x: icon.frame.maxX + Tokens.Space.x2, y: area.minY + (area.height - h) / 2, width: textWidth, height: h)
+        let h = title.lineHeight, textX = icon.frame.maxX + Tokens.Space.x2
+        title.frame = NSRect(x: textX - Label.inset, y: area.minY + (area.height - h) / 2, width: ink + Label.inset * 2, height: h)
         if audio {
             let size = Tokens.Metric.compactIconButton
-            audioButton.frame = NSRect(x: title.frame.maxX + Tokens.Space.x1, y: area.minY + (area.height - size) / 2, width: size, height: size)
+            audioButton.frame = NSRect(x: textX + ink + Tokens.Space.x1, y: area.minY + (area.height - size) / 2, width: size, height: size)
         }
     }
 
@@ -766,7 +766,10 @@ final class TabSwitcher {
         tabs = Array(manager.recentTabs.filter { tab in
             if let here, !here.contains(tab.id) { return false }
             defer { seen.insert(tab.id) }
-            return !manager.partners(of: tab).contains { seen.contains($0.id) }
+            return !manager.partners(of: tab).contains { page in
+                // A favorite you're using alone here keeps to its own card.
+                seen.contains(page.id) && manager.partners(of: page).contains { $0 === tab }
+            }
         }.prefix(9))
         guard tabs.count > 1 else { return }
         controller.tabManager.selectedTab?.captureSnapshot()

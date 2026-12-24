@@ -8,6 +8,8 @@ import WebKit
 enum ErrorPage {
     /// A page whose process stopped twice in a row.
     static let crashDomain = "ZigzagPageStopped"
+    /// A page a form led to, whose form you chose not to send again.
+    static let formDomain = "ZigzagFormNotSent"
 
     /// The kinds of problem, each with its own drawing, words and actions.
     enum Kind: CaseIterable {
@@ -17,6 +19,8 @@ enum ErrorPage {
         case proxy
         /// The proxy pages go through wants a name and password it wasn't given.
         case proxySignIn
+        /// A page a form led to, and the form wasn't sent again.
+        case formNotSent
     }
 
     /// What the page's buttons do; the first is the primary, and Return presses it.
@@ -108,7 +112,7 @@ enum ErrorPage {
         let canGoBack = webView.url == nil ? false : webView.url == url ? webView.canGoBack : true
         let nonce = UUID().uuidString
         let page = html(error: error, url: url, canGoBack: canGoBack, proceedLink: proceed, noWayPast: proceed == nil ? noWayPast : nil, proxy: proxy,
-                        style: style(for: webView), nonce: nonce)
+                        adBlocking: adBlocking(on: url, in: webView), style: style(for: webView), nonce: nonce)
         if kind == .offline { OfflineRetry.wait(webView, for: url) } else { OfflineRetry.forget(webView) }
         // WebKit won't show anything at an address of an extension it doesn't have, so that page has none.
         if ExtensionOrigin.isExtensionURL(url) {
@@ -192,6 +196,7 @@ enum ErrorPage {
         // An extension's own page, from an extension that's been removed or turned off.
         if ExtensionOrigin.isExtensionURL(url) { return .extensionGone }
         if error.domain == crashDomain { return .stopped }
+        if error.domain == formDomain { return .formNotSent }
         // WebKit's own errors.
         if error.domain == "WebKitErrorDomain" {
             switch error.code {
@@ -241,10 +246,18 @@ enum ErrorPage {
         }
     }
 
+    /// Whether Zigzag's ad blocking is on for `url` and Site Controls has its switch: not in a private window, and a
+    /// pop-up has no Site Controls.
+    static func adBlocking(on url: URL, in webView: WKWebView) -> Bool {
+        guard let tab = (webView as? BrowserWebView)?.owner, !tab.isPrivate else { return false }
+        return ContentBlocker.blocks(on: url)
+    }
+
     /// The title and message for an error, in plain words. Never the system's own text, which reads like a log, and
     /// never the site's name, which the page shows whole on a line of its own. `proxy`: the proxy pages go through,
-    /// which is then the likelier cause than the network or the site.
-    static func describe(_ error: NSError, url: URL, proxy: ProxyCheck.Route? = nil) -> (String, String) {
+    /// which is then the likelier cause than the network or the site. `adBlocking`: whether a blocked page
+    /// names Zigzag's own switch (`adBlocking(on:in:)`).
+    static func describe(_ error: NSError, url: URL, proxy: ProxyCheck.Route? = nil, adBlocking: Bool = false) -> (String, String) {
         let kind = Self.kind(of: error, url: url, proxy: proxy)
         switch kind {
         case .proxy:
@@ -306,7 +319,8 @@ enum ErrorPage {
                     String(localized: "The address uses a port kept for other things, like email, so browsers don’t open it.", comment: "Message on the page Zigzag shows when a page can't load."))
         case .blocked:
             return (String(localized: "A blocker stopped this page", comment: "Title of the page Zigzag shows when a content blocker kept a page from loading."),
-                    String(localized: "A content blocker doesn’t let this page load. If you trust the site, allow it in the blocker, then try again.", comment: "Message on the page Zigzag shows when a content blocker kept a page from loading."))
+                    adBlocking ? String(localized: "Zigzag’s ad blocking or an extension doesn’t let this page load. If you trust the site, turn off Ad blocking in Site Controls or allow the site in the extension, then try again.", comment: "Message on the page Zigzag shows when a content blocker kept a page from loading and Zigzag's own ad blocking is on for the site. Ad blocking is the row's name in Site Controls.")
+                    : String(localized: "A content blocker doesn’t let this page load. If you trust the site, allow it in the blocker, then try again.", comment: "Message on the page Zigzag shows when a content blocker kept a page from loading."))
         case .filtered:
             return (String(localized: "This site is blocked on this Mac", comment: "Title of the page Zigzag shows when Screen Time or a content filter blocks a site."),
                     String(localized: "Screen Time or a content filter on this Mac doesn’t allow it.", comment: "Message on the page Zigzag shows when Screen Time or a content filter blocks a site."))
@@ -325,6 +339,9 @@ enum ErrorPage {
         case .stopped:
             return (String(localized: "This page keeps stopping", comment: "Title of the page Zigzag shows when a page can't load."),
                     String(localized: "It may need more memory than your Mac can spare right now. Close some tabs, then reload.", comment: "Message on the page Zigzag shows when a page can't load."))
+        case .formNotSent:
+            return (String(localized: "The form wasn’t sent again", comment: "Title of the page Zigzag shows in place of a page that came from a form, when you chose not to send the form again."),
+                    String(localized: "This page needs it to load. Try Again opens the address without sending the form.", comment: "Message on the page Zigzag shows in place of a page that came from a form, when you chose not to send the form again. “It” is the form; Try Again is the button under it."))
         case .other:
             return (String(localized: "Can’t open this page", comment: "Title of the page Zigzag shows when a page can't load."),
                     String(localized: "Something went wrong while loading it. Try again in a moment.", comment: "Message on the page Zigzag shows when a page can't load."))
@@ -529,7 +546,7 @@ enum ErrorPage {
     /// The error as the system reports it, for whoever needs it: its own words, its domain and code, the address.
     static func technical(_ error: NSError, url: URL) -> String {
         var lines: [String] = []
-        if error.domain != crashDomain, !error.localizedDescription.isEmpty { lines.append(error.localizedDescription) }
+        if ![crashDomain, formDomain].contains(error.domain), !error.localizedDescription.isEmpty { lines.append(error.localizedDescription) }
         lines.append("\(error.domain) \(error.code)")
         lines.append(url.absoluteString)
         return lines.joined(separator: "\n")
@@ -539,9 +556,9 @@ enum ErrorPage {
 
     /// The whole page, everything on it escaped, its one script allowed by `nonce` and nothing loaded from anywhere.
     static func html(error: NSError, url: URL, canGoBack: Bool, proceedLink: URL?, noWayPast: NoWayPast? = nil, proxy: ProxyCheck.Route? = nil,
-                     style: String, nonce: String) -> String {
+                     adBlocking: Bool = false, style: String, nonce: String) -> String {
         let kind = Self.kind(of: error, url: url, proxy: proxy)
-        let (title, message) = describe(error, url: url, proxy: proxy)
+        let (title, message) = describe(error, url: url, proxy: proxy, adBlocking: adBlocking)
         let site = siteName(for: url)
         let actions = Self.actions(for: kind, canGoBack: canGoBack)
         let buttons = actions.enumerated().map { i, action in
@@ -575,7 +592,7 @@ enum ErrorPage {
         <div class="actions\(actions.isEmpty ? " plain" : "")">\(buttons)<button class="button quiet" id="toggle" aria-expanded="false" aria-controls="details">\(escape(details))</button></div>
         <section id="details" hidden>\(reason)
         <div class="technical" id="technical">\(escape(technical(error, url: url)))</div>
-        <div class="actions plain"><button class="button quiet" id="copy" data-done="\(escape(copied))">\(escape(copy))</button>\(anyway)</div>
+        <div class="actions plain"><span class="copy" data-word="\(escape(copy))" data-done="\(escape(copied))"><button class="button quiet" id="copy">\(escape(copy))</button></span>\(anyway)</div>
         </section>
         </main>
         <script nonce="\(escape(nonce))">\(script)</script>
@@ -697,19 +714,27 @@ enum ErrorPage {
     /* With no capsule before it, a quiet button's word starts on the column's edge. */
     .actions.plain { margin-left: -10px; }
     /* Korean breaks at its spaces, Japanese where its phrases are marked (`phrased`), neither inside a word. */
-    :lang(ko), :lang(ja) { word-break: keep-all; }
+    :lang(ko) :is(h1, .message, .why), :lang(ja) :is(h1, .message) { word-break: keep-all; }
+    /* Chinese breaks between any two characters, but not in the path to a setting (`phrased`). */
+    .path { white-space: nowrap; }
     #details { position: absolute; top: calc(100% - var(--gutter)); left: 0; width: 400px; max-width: calc(50vw + 50% - var(--gutter));
                margin-top: 18px; padding: 16px 0 var(--gutter); border-top: 1px solid var(--line); color: var(--muted); }
-    .why { margin: 0 0 12px; text-wrap: pretty; }
+    .why { margin: 0 0 12px; text-wrap: pretty; overflow-wrap: anywhere; }
     .technical { font: var(--label)/17px ui-monospace, Menlo, monospace; white-space: pre-wrap; overflow-wrap: anywhere; -webkit-user-select: text; cursor: text; }
     #details .actions { margin-top: 10px; }
+    /* Copy's place is as wide as the longer of its two words, so what's beside it stays put while it says Copied. */
+    .copy { display: grid; justify-items: start; }
+    .copy .button, .copy::before, .copy::after { grid-area: 1 / 1; }
+    .copy::before, .copy::after { visibility: hidden; padding: 0 10px; white-space: nowrap; }
+    .copy::before { content: attr(data-word); }
+    .copy::after { content: attr(data-done); }
     /* No room in the margin for the shield: over the headline. */
     @media (max-width: 500px) { .shield { position: static; display: block; margin: 0 0 var(--space-2) -2px; } }
     """
 
     /// Return presses the primary button, unless something else has the keyboard (Details, another button). Details
     /// opens and closes the section under the actions. A host too long for its line loses whole labels from its
-    /// start, as `HostText` does: a cut word reads like another.
+    /// start, as `HostText` does: a cut word reads like another. Copy says Copied as long as `PillButton.flash`.
     private static let script = """
     const go = { 'try-again': () => location.reload(), 'reload': () => location.reload(), 'go-back': () => history.back() };
     document.querySelectorAll('[data-action]').forEach(b => b.addEventListener('click', () => go[b.dataset.action]()));
@@ -738,14 +763,17 @@ enum ErrorPage {
       details.hidden = !details.hidden;
       toggle.setAttribute('aria-expanded', String(!details.hidden));
     });
-    const copy = document.getElementById('copy');
+    const copy = document.getElementById('copy'), copyWord = copy.textContent;
+    let copyTimer;
     copy.addEventListener('click', () => {
       const range = document.createRange(), selection = getSelection();
       range.selectNodeContents(document.getElementById('technical'));
       selection.removeAllRanges(); selection.addRange(range);
       document.execCommand('copy');
       selection.removeAllRanges();
-      copy.textContent = copy.dataset.done;
+      copy.textContent = copy.parentElement.dataset.done;
+      clearTimeout(copyTimer);
+      copyTimer = setTimeout(() => { copy.textContent = copyWord; }, 1600);
     });
     """
 
@@ -754,8 +782,16 @@ enum ErrorPage {
 
     /// `text`, escaped, with the places Japanese may break marked: before a word that starts a phrase, not before the
     /// particles and endings that belong to the word they follow. WebKit breaks it between any two letters otherwise.
+    /// In every language the path to a setting ("Settings › Network") holds together at its ›, and in Chinese and
+    /// Japanese all of it between its quotes, where a name could break too.
     static func phrased(_ text: String, language: String) -> String {
+        let text = text.replacingOccurrences(of: " › ", with: "\u{a0}›\u{a0}")
+        let quotedPath = "[“「][^“”「」]*›[^“”「」]*[”」]"
+        if language.hasPrefix("zh") {
+            return escape(text).replacingOccurrences(of: quotedPath, with: #"<span class="path">$0</span>"#, options: .regularExpression)
+        }
         guard language.hasPrefix("ja") else { return escape(text) }
+        let path = text.range(of: quotedPath, options: .regularExpression)
         let words = NLTokenizer(unit: .word)
         words.setLanguage(.japanese)
         words.string = text
@@ -767,8 +803,9 @@ enum ErrorPage {
             let opening = between.last.map { "「『（(〈《“".contains($0) } == true
             let starts = end > text.startIndex && !(text[range].first.map(isKana) ?? true)
             out += escape(String(opening ? between.dropLast() : between))
-            // After a mark any word may start a line.
-            if starts || (!between.isEmpty && end > text.startIndex) { out += "<wbr>" }
+            // After a mark any word may start a line, but not after a path's ›, nor inside its quotes.
+            let inPath = between.contains("›") || path.map { text.index(after: $0.lowerBound) < range.lowerBound && range.upperBound < $0.upperBound } == true
+            if !inPath, starts || (!between.isEmpty && end > text.startIndex) { out += "<wbr>" }
             if opening, let bracket = between.last { out += escape(String(bracket)) }
             out += escape(String(text[range]))
             end = range.upperBound

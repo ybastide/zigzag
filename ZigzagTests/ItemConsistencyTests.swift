@@ -452,6 +452,120 @@ import Testing
         }
     }
 
+    /// Where a kept page is let go in another window: the gap after a tab, a pinned row or a tile, or a tile's middle.
+    enum Landing: String, CaseIterable, Sendable {
+        case tabs, pinned, favorites, tiles, favoriteMiddle, tileMiddle
+
+        /// Where it's kept from then on.
+        var place: PageItemTests.Place {
+            switch self {
+            case .tabs: .tabs
+            case .pinned, .tiles, .tileMiddle: .pinned
+            case .favorites, .favoriteMiddle: .favorites
+            }
+        }
+        var isOnTile: Bool { self != .tabs && self != .pinned }
+        var isMiddle: Bool { self == .favoriteMiddle || self == .tileMiddle }
+    }
+
+    /// A loaded pinned page or favorite carried to another window lands where it's let go: by its row or its tile in
+    /// the list, its open page with it, or by its row among the tiles. On another profile that window asks first, once:
+    /// declined, nothing has changed in either window.
+    @Test(arguments: [Sitting.pinned, .folderPin, .favorite, .pinnedTile], Landing.allCases)
+    func aKeptPageCarriedToAnotherWindowAsksFirstOnAnotherProfile(sitting: Sitting, landing: Landing) throws {
+        // Another window's list takes a tile wherever it's let go.
+        guard !landing.isOnTile || sitting == .pinned || sitting == .folderPin else { return }
+        for (count, crosses) in [(1, false), (1, true), (2, false), (2, true)] {
+            // Among the tiles a split lands whole; only its second page is loaded.
+            guard count == 1 || (landing.isOnTile && !landing.isMiddle) else { continue }
+            try base.inWindow { controller, space in
+                let label = "\(count) as \(sitting.rawValue) to \(landing.rawValue), \(crosses ? "another" : "the same") profile"
+                let profile = crosses ? Library.shared.addProfile(name: "Carried across").id : Library.shared.profileID(ofSpace: space)
+                let other = Library.shared.addSpace(name: "Carried to", profile: profile).id
+                let there = TabManager(spaceID: other)
+                defer { there.invalidate() }
+                let target = BrowserWindowController(tabManager: there, frame: NSRect(x: 900, y: 0, width: 900, height: 700))
+                defer { target.window?.close() }
+                let item = try Item(sitting, count, base: base, controller: controller, space: space)
+                let page = item.pages[count - 1]
+                let tab = item.manager.pageTab(for: try #require(Library.shared.bookmark(page.id)))
+                let web = tab.ensureWebView()
+                let mark = try base.make(1, at: landing.place, named: "t", in: target, other)[0]
+                if landing.isOnTile, landing.place == .pinned { Library.shared.showAsTile(true, [mark.id]) }
+                var seen: [ConfirmSheet] = []
+                /// The sheet that came up over the other window since the last one, if any.
+                @MainActor func sheet() -> ConfirmSheet? {
+                    let new = target.root.overlay.subviews.compactMap { $0 as? ConfirmSheet }.filter { shown in !seen.contains { $0 === shown } }
+                    seen += new
+                    return new.last
+                }
+                /// The point of the other window (in its own coordinates) the item is let go at.
+                @MainActor func spot() throws -> NSPoint {
+                    if landing.isOnTile {
+                        let tile = try #require(target.sidebar.tile(for: mark.id), "\(label): the other window's tile")
+                        return tile.convert(NSPoint(x: landing.isMiddle ? tile.bounds.midX + 2 : tile.bounds.maxX - 1, y: tile.bounds.midY), to: nil)
+                    }
+                    let list = target.sidebar.list
+                    let row = try #require(landing == .tabs ? list.tabRow(mark.id) : list.bookmarkRow(mark.id), "\(label): the other window's row")
+                    return row.convert(NSPoint(x: row.bounds.midX, y: row.isFlipped ? row.bounds.maxY - 1 : 1), to: nil)
+                }
+                @MainActor func carryOver() throws {
+                    item.show()
+                    target.window?.orderFrontRegardless()
+                    target.sidebar.reloadSpaces(current: other)
+                    target.sidebar.list.reload(animated: false)
+                    target.sidebar.layoutSubtreeIfNeeded()
+                    target.sidebar.list.layoutSubtreeIfNeeded()
+                    target.sidebar.favorites.layoutSubtreeIfNeeded()
+                    target.sidebar.pinnedTiles.layoutSubtreeIfNeeded()
+                    let screen = try #require(target.window).convertPoint(toScreen: try spot())
+                    let point = try #require(controller.window).convertPoint(fromScreen: screen)
+                    let finger = try item.carry(from: try item.point(on: page))
+                    finger.move(to: point)
+                    finger.release(at: point)
+                }
+
+                if crosses {
+                    let library = Library.shared.snapshot, tabs = item.manager.arrangement, tabsThere = there.arrangement
+                    @MainActor func nothingChanged(_ when: String) {
+                        #expect(Library.shared.snapshot == library, "\(label), \(when): kept where it was")
+                        #expect(item.manager.isUnchanged(since: tabs) && there.isUnchanged(since: tabsThere), "\(label), \(when): both windows as they were")
+                        #expect(item.manager.liveTab(of: page) === tab && tab.webView === web, "\(label), \(when): its page is still open where it was")
+                    }
+                    try carryOver()
+                    let first = try #require(sheet(), "\(label): asks first")
+                    nothingChanged("before the answer")
+                    first.debugCancel()
+                    nothingChanged("declined")
+                    try carryOver()
+                    try #require(sheet(), "\(label): asks again").debugConfirm()
+                } else {
+                    try carryOver()
+                }
+                #expect(sheet() == nil, "\(label): no other question")
+                let landed = try #require(base.find(item.addresses[0], in: target, other), "\(label): it's there")
+                let kept = try #require(base.item(of: landed, in: target, other), "\(label): it's one item there")
+                let after: [URL] = [base.address("t", 0)] + item.addresses
+                #expect(kept.place == landing.place, "\(label): kept where it was let go")
+                #expect(kept.pages == (landing.isMiddle ? after : item.addresses), "\(label): every page, in order")
+                let order: [URL] = switch landing.place {
+                case .tabs: there.tabs(in: other).compactMap(\.url)
+                case .pinned, .folder: Library.shared.bookmarks(in: other).map(\.url)
+                case .favorites: Library.shared.favorites(in: profile).map(\.url)
+                }
+                #expect(Array(order.suffix(count + 1)) == after, "\(label): after the one it was let go by")
+                if landing.place == .pinned {
+                    let tiles = Library.shared.pinnedTiles(in: other).flatMap { [$0.0.id] + $0.partners.map(\.id) }
+                    #expect(tiles.contains(landed.id) == landing.isOnTile, "\(label): a tile among the tiles, a row among the rows")
+                }
+                if !landing.isOnTile {
+                    #expect(there.liveTab(of: landed) === tab && item.manager.liveTab(of: page) == nil, "\(label): its open page went along")
+                }
+                #expect((tab.webView === web) == !crosses, "\(label): reloaded only on another profile")
+            }
+        }
+    }
+
     /// A live folder's page has the item's menu, made from its abilities: what any pinned page in a folder can do,
     /// less what its feed decides (its name, its place, whether it's there), and read or unread.
     @Test func aFeedsPageHasTheItemsMenu() throws {

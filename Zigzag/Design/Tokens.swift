@@ -198,7 +198,7 @@ enum Tokens {
     /// 12pt, every title and label at 36pt. Pages (Settings, History) keep the calmer app scale (`Metric`,
     /// `TypeSize.row`).
     enum Sidebar {
-        /// Settings › Appearance › Sidebar size (#183, #361), as macOS's own Sidebar icon size: the rows' text, icons
+        /// Settings › Sidebar › Sidebar size (#183, #361), as macOS's own Sidebar icon size: the rows' text, icons
         /// and heights, the space's name, the favorites' tiles and the address, all together. Medium is the sizes
         /// written here; the toolbar's buttons, the traffic lights and the gaps between things stay as they are.
         enum Size: String, CaseIterable {
@@ -280,10 +280,10 @@ enum Tokens {
         /// Between two of the column's tiles, and between the pages a split stacks: every icon a row's pitch apart,
         /// as the open sidebar's rows are (#1028).
         static let foldedGap: CGFloat = Space.x1
-        /// The folded column's head: from the lights (and widened, the address beside them) to the first tile, and
-        /// between the widened head's two rows.
+        /// Clear's height at the end of the widened column's hairline: all of the gap between the rows it's in.
+        static var foldedClear: CGFloat { foldedBreak }
+        /// From the folded column's lights (and widened, the address beside them) to the first tile.
         static let foldedHeadGap: CGFloat = Space.x5
-        static let foldedHeadRowGap: CGFloat = Space.x1
         static let rowGap: CGFloat = 2
         /// A row's favicon, or the symbol in its place.
         static var favicon: CGFloat { scaledEven(16) }
@@ -718,7 +718,8 @@ enum Tokens {
             let key = "\(name) \(size)"
             // Looked up once: each caller gets its own copy, so one changing its image changes no one else's.
             if let made = made.object(forKey: key as NSString) { return made.copy() as? NSImage ?? made }
-            let config = NSImage.SymbolConfiguration(pointSize: size, weight: weight)
+            // One color: a device's symbol (iphone, ipad, laptopcomputer) fills its screen with gray by default.
+            let config = NSImage.SymbolConfiguration(pointSize: size, weight: weight).applying(.preferringMonochrome())
             guard let image = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(config) else { return NSImage() }
             made.setObject(image, forKey: key as NSString)
             return image.copy() as? NSImage ?? image
@@ -1205,7 +1206,15 @@ enum Tokens {
 
         /// True while handling any key press. Panels (find, downloads, a confirmation) opened or closed by a key appear
         /// and go at once; changes to the window's layout still move, so you see where things went.
-        static var isFromKey: Bool { NSApp.currentEvent?.type == .keyDown }
+        static var isFromKey: Bool { finishesKey || NSApp.currentEvent?.type == .keyDown }
+        private static var finishesKey = false
+
+        /// Runs what a key press put off for a moment as part of that press.
+        static func asFromKey(_ work: () -> Void) {
+            finishesKey = true
+            defer { finishesKey = false }
+            work()
+        }
 
         /// Runs AppKit animator() changes. Frames jump to their final values right away (so layout and
         /// hit-testing always see the truth); only what's drawn animates. From any key press it's instant.
@@ -1604,8 +1613,8 @@ enum Tokens {
             highLight: hex(0x000000, alpha: 0.12), highDark: hex(0xFFFFFF, alpha: 0.15))
         static let fieldFill = dynamic(light: hex(0x000000, alpha: 0.045), dark: hex(0xFFFFFF, alpha: 0.06),
             highLight: hex(0x000000, alpha: 0.08), highDark: hex(0xFFFFFF, alpha: 0.11))
-        /// The empty part of a progress ring on the frame (the sidebar's downloads button): plainly there on any space,
-        /// light or dark, and well under the progress drawn over it.
+        /// The empty part of a download's progress (the ring on the sidebar's downloads button, the bar in the downloads
+        /// panel): plainly there on any space, light or dark, and well under the progress drawn over it.
         static let progressTrack = dynamic(light: hex(0x000000, alpha: 0.16), dark: hex(0xFFFFFF, alpha: 0.2),
             highLight: hex(0x000000, alpha: 0.3), highDark: hex(0xFFFFFF, alpha: 0.34))
 
@@ -1617,6 +1626,9 @@ enum Tokens {
         static let controlFill = dynamic(light: hex(0xFFFFFF), dark: hex(0xFFFFFF, alpha: 0.09))
         static let controlHover = dynamic(light: hex(0xF6F6F7), dark: hex(0xFFFFFF, alpha: 0.13))
         static let controlPressed = dynamic(light: hex(0xECECEE), dark: hex(0xFFFFFF, alpha: 0.06))
+        /// The chosen part of a `SlidingSwitch`: white by day; at night a wash, so it's lighter than its track on any surface.
+        static let switchPill = dynamic(light: hex(0xFCFCFC), dark: hex(0xFFFFFF, alpha: 0.11),
+            highLight: hex(0xFCFCFC), highDark: hex(0xFFFFFF, alpha: 0.17))
         static let controlEdge = dynamic(light: hex(0x000000, alpha: 0.12), dark: hex(0xFFFFFF, alpha: 0.1),
             highLight: hex(0x000000, alpha: 0.45), highDark: hex(0xFFFFFF, alpha: 0.42))
         static let controlShadow = dynamic(light: hex(0x000000, alpha: 0.06), dark: hex(0x000000, alpha: 0.3))
@@ -1692,8 +1704,9 @@ enum Tokens {
         /// this opacity, inside a `Metric.dropEdge` accent edge at `dropEdgeAlpha`. One look for every drop target.
         static let dropAlpha: CGFloat = 0.14
         static let dropEdgeAlpha: CGFloat = 0.7
-        /// The header of the split pane you're not working in, faded to this, so the one you are reads first.
-        static let unfocusedPaneAlpha: CGFloat = 0.45
+        /// The header of the split pane you're not working in, faded to this, so the one you are reads first. Its buttons
+        /// work, so they stay firmer than ones that are off.
+        static let unfocusedPaneAlpha: CGFloat = 0.75
         /// Selected text in our own fields (the command bar, its inline completion), in the accent at this opacity.
         static let textSelectionAlpha: CGFloat = 0.26
         /// A firmer dim than `scrim`, under a zoomed pane: a page above the page should read as a layer.
@@ -2104,6 +2117,11 @@ enum Tokens {
         /// A secondary button's faint shadow: just enough to sit on the white it's on.
         static let controlRadius: CGFloat = 1.5
         static let controlDrop: CGFloat = 0.5
+        /// White glyphs and words over a video (the mini player): a soft dark edge all around the ink.
+        static let mediaRadius: CGFloat = 4
+        static let mediaOpacity: Float = 0.6
+        /// Under a glyph alone on the picture, with no dim there to read against.
+        static let mediaAloneOpacity: Float = 1
 
         /// The drop as a layer offset: flipped views measure y downward, so the sign follows the view.
         static func panelOffset(flipped: Bool) -> CGSize { CGSize(width: 0, height: flipped ? panelDrop : -panelDrop) }

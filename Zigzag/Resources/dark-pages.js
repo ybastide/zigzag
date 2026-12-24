@@ -171,6 +171,7 @@
   };
   const apply = (on) => {
     if (on === darkened) return;
+    hold();
     darkened = on;
     passDone = false;
     started++;
@@ -255,6 +256,7 @@
   const releaseMark = () => {
     if (!markPut) return;
     markWatch.disconnect();
+    hold();
     const root = document.documentElement;
     if (root) { if (markPut.attr) root.removeAttribute(markPut.attr); else root.classList.remove(markPut.cls); }
     markPut = null;
@@ -292,6 +294,11 @@
     } catch (e) { return null; }
   };
   const lightness = (c) => (0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b) / 255;
+  // An element's background, or the one it's fading to: halfway it still reads as the theme it's leaving.
+  const ownBackground = (el, style) => {
+    const fade = el.getAnimations().find((a) => a.transitionProperty === 'background-color');
+    return rgba(fade ? fade.effect.getKeyframes().pop().backgroundColor : style.backgroundColor);
+  };
 
   // A full-size element's: as wide as the window, from above the first points looked at (`top`) to the page's end.
   const coversPage = (el, top) => {
@@ -330,7 +337,7 @@
     const solid = (el, style) => {
       const layer = layerOf(el);
       if (layer.over) return null;
-      const bg = rgba(style.backgroundColor);
+      const bg = ownBackground(el, style);
       return bg && bg.a * layer.opacity >= 0.9 ? bg : null;
     };
     const done = new Set();
@@ -365,8 +372,8 @@
       return bg && lightness(bg) < 0.5 && coversPage(e, Math.floor(stepY / 2));
     }) : null;
     if (ground && stacks.every((s) => s.includes(ground))) return true;
-    const root = rgba(rootStyle.backgroundColor);
-    const body = document.body ? rgba(getComputedStyle(document.body).backgroundColor) : { r: 0, g: 0, b: 0, a: 0 };
+    const root = ownBackground(document.documentElement, rootStyle);
+    const body = document.body ? ownBackground(document.body, getComputedStyle(document.body)) : { r: 0, g: 0, b: 0, a: 0 };
     if (!root || !body) return false;
     if (root.a === 0 && body.a === 0) {
       const text = rgba(rootStyle.color);
@@ -388,18 +395,33 @@
     }
     return out.filter((s) => !s.disabled);
   };
-  // Every transition ended where it's going, for a look just after the site switched its theme: one that fades its
-  // background over a moment would be read halfway, as the theme it's leaving (#134). Put in and taken out in the same
-  // go, so a fade that's under way just ends; nothing is drawn in between.
+  // On the page while Zigzag switches its own style (to look at the page, darken it or let go of it) and off again in the
+  // same go (`release`): a switch would set off the page's own fades, and a fading background reads as the color it's
+  // leaving. A slide or an opacity fade under way goes on; a fade of a color Dark Reader changes ends.
+  // 'settled': every fade ends, for a look just after the site switched its theme (#134). 'look': any other look, which
+  // leaves the page as it was, so ::before and ::after, half of what the rule costs, are left out.
   const freeze = document.createElement('style');
   freeze.setAttribute('data-zigzag-dark', 'freeze');
-  freeze.textContent = '*, *::before, *::after { transition: none !important; }';
-  // True when the page draws itself dark, false when light. `settled`: with its transitions ended (`freeze`).
-  const isDarkOnItsOwn = (settled) => {
-    if (!settled) return looksDark();
+  let held = '';
+  const hold = (how = 'switch') => {
     const root = document.documentElement;
+    if (!root || (freeze.isConnected && (how === 'look' || held !== 'look'))) return;
+    held = how;
+    // Reading a size brings the whole page's style up to date, so what the page changed before this still fades.
+    void root.offsetHeight;
+    freeze.textContent = (how === 'look' ? '* { ' : '*, *::before, *::after { ')
+      + (how === 'settled' ? 'transition: none !important; }' : 'transition-duration: 0s !important; transition-delay: 0s !important; }');
     root.appendChild(freeze);
-    try { getComputedStyle(root).backgroundColor; return looksDark(); } finally { freeze.remove(); }
+  };
+  const release = () => {
+    if (!freeze.isConnected) return;
+    void document.documentElement.offsetHeight;
+    freeze.remove();
+  };
+  // True when the page draws itself dark, false when light. `settled`: with its transitions ended (`hold`).
+  const isDarkOnItsOwn = (settled) => {
+    if (settled) hold('settled');
+    return looksDark();
   };
   // A site's own dark mark on the root or body: a `dark` attribute (YouTube), a theme attribute set to dark, or a dark
   // theme class (Tailwind's `dark`, Twitch's `tw-root--theme-dark`). A light mark on either means it isn't one (#712).
@@ -436,6 +458,7 @@
     // A dark mark the site set itself (not one Zigzag put there to start it on its own dark).
     if (!markPut && markedDark()) return true;
     const sheets = ownSheets();
+    if (sheets.length) hold('look');
     sheets.forEach((s) => { s.disabled = true; });
     try { return drawsDark(); } finally { sheets.forEach((s) => { s.disabled = false; }); }
   };
@@ -458,21 +481,23 @@
     return false;
   };
 
-  // `settled`: the site just switched its theme, so it's looked at as the theme ends up (`freeze`).
+  // `settled`: the site just switched its theme, so it's looked at as the theme ends up (`hold`).
   const check = (settled) => {
-    if (retired) return;
-    settled = settled === true;
+    try { if (!retired) decide(settled === true); } finally { release(); }
+  };
+  const decide = (settled) => {
     wanted = choice();
     // Not wanted, it's still looked at, for the bar above it: a page dark on its own gives it its dark (#134).
     // A dark app over an unpainted root and body is dark at both the top and middle; a light page with a dark top bar
-    // (star-history.com) is light.
-    if (!wanted) { dropPrepaint(); releaseMark(); apply(false); if (styled()) native = isDarkOnItsOwn(settled) || !!quietDark(true); send(); return; }
+    // (star-history.com) is light. Never `settled`: that would end the page's own fades.
+    if (!wanted) { dropPrepaint(); releaseMark(); apply(false); if (styled()) native = looksDark() || !!quietDark(true); send(); return; }
     if (forced()) { native = null; apply(true); return; }
     if (styled()) { native = isDarkOnItsOwn(settled); dropPrepaint(); }
     // Until the page can be looked at it stays on its dark ground (`prepaint`), never white: Dark Reader goes to work
     // only on a page that needs it, not first on every page with a dark look of its own too.
     else if (native === null) { putPrepaint(); send(); return; }
     apply(native !== true);
+    if (!darkened) spotsSeen = lightSpots();
     send();
   };
 
@@ -481,7 +506,7 @@
   const hex = (c) => '#' + [c.r, c.g, c.b].map((v) => Math.round(v).toString(16).padStart(2, '0')).join('');
   const backgroundOf = (el) => {
     for (; el && el.nodeType === 1; el = el.parentElement) {
-      const c = rgba(getComputedStyle(el).backgroundColor);
+      const c = ownBackground(el, getComputedStyle(el));
       if (c && c.a > 0.6) return c;
     }
     return null;
@@ -516,6 +541,12 @@
     }
     return found;
   };
+  // Whether the page's ground, and what's at the window's middle, are light; `spotsSeen`: as the last look left them.
+  const lightSpots = () => [document.body, document.elementFromPoint(innerWidth / 2, innerHeight / 2)].map((el) => {
+    const c = backgroundOf(el);
+    return !!c && lightness(c) >= 0.5;
+  });
+  let spotsSeen = [];
   // Only the top page tells Zigzag; a frame's look is the page's business.
   const send = () => {
     if (!isTop || retired) return;
@@ -546,15 +577,29 @@
       checkTimer = 0;
       const s = checkSettled;
       checkSettled = false;
+      if (s) { themeLooks.push(performance.now()); themeLooks.splice(0, themeLooks.length - 3); }
       check(s);
     }, delay);
   };
   // The site switched its theme (a class, data-theme, color-scheme or style on the root or body): looked at almost at
   // once, as the theme ends up, so Dark Reader takes over a page that went light, or steps aside for one that went
   // dark, before much of the other is drawn; and again a little later, for a site whose script finishes it in steps.
+  // A page animating its background changes on every frame: after three looks in a second they're 400 ms apart, and the
+  // bar is told the color in between. One that turns light where dark pages are wanted is looked at then, before it's
+  // drawn white.
+  const themeLooks = [];
+  let settleTimer = 0, colorTimer = 0;
+  const colorChanged = () => {
+    colorTimer = 0;
+    if (wanted && !darkened && lightSpots().some((light, i) => light && !spotsSeen[i])) checkSoon(0, true);
+    else send();
+  };
   const themeChanged = () => {
-    checkSoon(40, true);
-    setTimeout(() => checkSoon(0, true), 700);
+    const often = themeLooks.length === 3 && performance.now() - themeLooks[0] < 1000;
+    checkSoon(often ? 400 : 40, true);
+    if (often && !colorTimer) colorTimer = setTimeout(colorChanged, 40);
+    clearTimeout(settleTimer);
+    settleTimer = setTimeout(() => checkSoon(0, true), 700);
   };
   // Only a change that's about the look: a theme mark set, a class like "dark" or "theme-light" put on or taken off,
   // or the root's or body's own background, colors or color-scheme set inline. A site that sets a class or style on
@@ -589,11 +634,20 @@
   // Dark Reader's own nodes and Zigzag's aren't the page changing.
   const ours = (node) => node.nodeType !== 1 || node === prepaint || node === freeze || node === fallback
     || (node.classList && node.classList.contains('darkreader')) || (node.getAttribute('name') || '') === 'darkreader';
-  const theirs = (records) => records.some((r) => r.type === 'attributes' ? !ours(r.target)
-    : [...r.addedNodes, ...r.removedNodes].some((n) => !ours(n)));
+  const theirs = (records) => records.flatMap((r) => (r.type === 'attributes' ? [r.target] : [...r.addedNodes, ...r.removedNodes]))
+    .filter((n) => !ours(n));
   // What else can change the look: the body's own children (an app's root put in or swapped), and the head's style
   // sheets, their media and addresses, and its color-scheme and theme-color.
-  const content = new MutationObserver((records) => { if (theirs(records)) checkSoon(400); });
+  const content = new MutationObserver((records) => { if (theirs(records).length) checkSoon(400); });
+  const headLook = 'style, link[rel~="stylesheet" i], meta[name="color-scheme"], meta[name="theme-color"]';
+  // A script, preload or icon put in the head changes no look by itself, only by what it draws. On a loaded, darkened
+  // page, where a look costs most and no new view shows white, the look for it comes 2 s later.
+  const headContent = new MutationObserver((records) => {
+    const nodes = theirs(records);
+    if (!nodes.length) return;
+    const canWait = darkened && document.readyState === 'complete' && !nodes.some((n) => n.matches(headLook) || n.querySelector(headLook));
+    checkSoon(canWait ? 2000 : 400);
+  });
   let watchedBody = null;
   const watchBody = () => {
     if (document.body && document.body !== watchedBody) {
@@ -606,12 +660,12 @@
   const watchHead = () => {
     if (document.head && document.head !== watchedHead) {
       watchedHead = document.head;
-      content.observe(watchedHead, { childList: true, subtree: true, attributes: true, attributeFilter: ['href', 'media', 'disabled', 'content'] });
+      headContent.observe(watchedHead, { childList: true, subtree: true, attributes: true, attributeFilter: ['href', 'rel', 'media', 'disabled', 'content'] });
     }
   };
-  // A fade of the root's or body's background, once it's done.
+  // A fade of the root's or body's background, or of a custom property it may be drawn with, once it's done.
   addEventListener('transitionend', (e) => {
-    if ((e.target === document.documentElement || e.target === document.body) && /^(background|color|all)/.test(e.propertyName)) checkSoon(30);
+    if ((e.target === document.documentElement || e.target === document.body) && /^(background|color|all|--)/.test(e.propertyName)) checkSoon(30);
   }, true);
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkSoon(100); });
   // While the page comes in it's looked at just before each frame is drawn (`requestAnimationFrame` runs then), until
@@ -628,7 +682,7 @@
 
   // No white page first: a page starts on a dark ground until it's looked at, its site's own dark if it was last
   // seen dark (with its own dark mark), else the dark Dark Reader draws white as. A forced one is darkened at once.
-  if (wanted && forced()) apply(true);
+  if (wanted && forced()) { apply(true); release(); }
   else { if (wanted) { putPrepaint(); if (native === true) putMark(); } send(); }
   requestAnimationFrame(beforeFrame);
   if (document.documentElement) themes.observe(document.documentElement, themeOptions);
@@ -665,6 +719,6 @@
     state: () => ({ wanted, darkened, native, color: colorOf(), engine: 'darkreader', forced: forced(), plain: DarkReader.plain === true }),
     // The plain script, which steps aside for Dark Reader's (`retire`) once dark pages are wanted.
     plain: DarkReader.plain === true,
-    retire() { retired = true; clearTimeout(checkTimer); themes.disconnect(); content.disconnect(); delete window.__zigzagDark; },
+    retire() { retired = true; clearTimeout(checkTimer); themes.disconnect(); content.disconnect(); headContent.disconnect(); delete window.__zigzagDark; },
   };
 })();

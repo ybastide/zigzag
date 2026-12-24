@@ -1,5 +1,16 @@
 # Getting Started
 
+## The welcome
+- ⌘N, New Window in the Dock icon's menu or a click on the Dock icon, with the welcome up → the welcome comes forward and no other window is made; the browser window waiting behind it opens once the welcome is done.
+  Test: SessionSafetyTests.askingForAWindowDuringTheWelcomeMakesNone
+- ⌘N from a browser window open in front of the welcome → a new window, as usual.
+  Test: SessionSafetyTests.aNewWindowInFrontOfTheWelcomeIsShown
+
+## What the ring marks
+- Open a new tab → the ring is around New Tab in the sidebar, scrolled into sight if it's out of view; while that row isn't shown (off in Settings › Sidebar, with tabs in the space), nothing is ringed.
+  Test: TutorialTests.theFirstStepRingsNewTab
+  Test: TutorialTests.theFirstStepScrollsNewTabIntoSight
+
 ## Skip
 - Skip on a step → the next step's own card, at once, with no word that the skipped one was done; the ring moves to what the next step points at, or goes away if it points at nothing.
   Test: TutorialTests.skipGoesStraightToTheNextStep
@@ -17,7 +28,7 @@
   Test: TutorialTests.endTourAsksFirst
 
 ## What covers the card
-- The space editor open during Make a space → the card sits beside it in the page, at its usual height, and goes back to the middle once the editor closes.
+- The space editor open during Make a space → the card sits beside it in the page with a gap between them, at its usual height, and goes back to the middle once the editor closes.
   Test: TutorialTests.theCardIsBesideTheSpaceEditor
 - A Zigzag Mini open during the ⇧-click step → the card sits clear of it, beside, above or below it, in the window; the ring is never under it.
   Test: TutorialTests.theCardIsBesideZigzagMini

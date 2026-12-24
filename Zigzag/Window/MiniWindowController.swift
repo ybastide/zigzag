@@ -188,7 +188,7 @@ final class MiniSectionPageObserver: NSObject, WKScriptMessageHandler {
     }
 }
 
-final class MiniWindowController: NSWindowController, NSWindowDelegate {
+final class MiniWindowController: NSWindowController, NSWindowDelegate, AsksToLeave {
     /// The last to be asked about a key: one nothing took goes by quietly (`QuietKeys`).
     override func noResponder(for eventSelector: Selector) {
         if QuietKeys.answer(eventSelector, NSApp.currentEvent) { return }
@@ -269,6 +269,15 @@ final class MiniWindowController: NSWindowController, NSWindowDelegate {
     /// Whether the next placement should put a scrollable target's own scroll at its top-left (the first placement
     /// after opening or a new document); later follows preserve the user's inner scroll.
     private var sectionNeedsInitialPlacement = true
+    /// The render scale the page was last measured at. Text wraps differently at another one, so a new size measured
+    /// after a change of scale is that, not the page's own doing.
+    private var sectionMeasuredRender: CGFloat?
+    /// Kept while it still covers the element, so its text's new wrapping doesn't ask for yet another scale (#1046).
+    private var sectionHeldRender: CGFloat?
+    /// Measurements in a row that changed the render scale again.
+    private var sectionSettling = 0
+    /// The scale the page was drawn at as a drag of the window's edge began; nil outside one.
+    private var sectionDragScale: CGFloat?
     /// Set while the controller itself sets a programmatic section window frame, so `windowDidResize` doesn't read it
     /// as an external resize.
     private var sectionSettingFrame = false
@@ -297,7 +306,47 @@ final class MiniWindowController: NSWindowController, NSWindowDelegate {
     /// Whether this Mini keeps above other windows whenever it is a window of its own. In a page there is nothing to
     /// keep above; a variant that wants it sets this as it opens, and it applies on promotion too.
     var keepsOnTopAsWindow = false
-    /// The page this Mini is docked in, while it is: a browser card or the screen-edge sidebar's pane.
+    /// Hold the transient host while docked. Other hosts are owned by their browser window or sidebar.
+    private(set) var popupHost: LinkPreviewHost?
+    var isLinkPopup: Bool { popupHost != nil }
+    /// Nil for ordinary Minis. Even an interactive Look Up preview keeps subsequent queries in this tab.
+    var previewActivation: LinkPreviewActivation? { didSet { if previewActivation != nil { openedAsPreview = true } } }
+    /// Look Up opened it: the guide's ⇧-click step isn't done by one.
+    private(set) var openedAsPreview = false
+    private var previewPress: NSPoint?
+
+    /// Only click-to-open previews intercept primary clicks on page content.
+    func handlePreviewClick(_ event: NSEvent) -> Bool {
+        guard previewActivation == .singleClick else { return false }
+        let point = event.locationInWindow
+        switch event.type {
+        case .leftMouseDown:
+            previewPress = nil
+            guard !event.modifierFlags.contains(.control), isPageContent(at: point) else { return false }
+            previewPress = point
+            return true
+        case .leftMouseDragged:
+            return previewPress != nil
+        case .leftMouseUp:
+            guard let start = previewPress else { return false }
+            previewPress = nil
+            if hypot(point.x - start.x, point.y - start.y) < 5,
+               isPageContent(at: point) { openInZigzag() }
+            return true
+        default: return false
+        }
+    }
+
+    private func isPageContent(at point: NSPoint) -> Bool {
+        guard let view = tab.webView, let hit = root.hitTest(point), hit.isDescendant(of: view) else { return false }
+        var current: NSView? = hit
+        while let child = current, child !== view {
+            if child is NSScroller { return false }
+            current = child.superview
+        }
+        return true
+    }
+
     private weak var dockedHost: (any MiniDockHosting)?
     /// Where the docked Mini sits on screen, kept for anything that asks while the child window is ordered out.
     private(set) var dockedScreenFrame: NSRect?
@@ -627,6 +676,29 @@ final class MiniWindowController: NSWindowController, NSWindowDelegate {
         return controller
     }
 
+    /// A Look Up in a standalone Mini may have no browser window. Keep its space and private store
+    /// without creating a browser window until the user actually opens the page as a tab.
+    @discardableResult
+    static func openLinkPopup(_ url: URL, from opener: Tab, in browser: BrowserWindowController?,
+                              host: LinkPreviewHost) -> MiniWindowController {
+        let tab = Tab(url: url, spaceID: opener.spaceID)
+        tab.privateStore = opener.privateStore
+        tab.opener = opener
+        tab.firstLoad.sender = .page
+        let frame = NSRect(origin: .zero, size: host.dockCardFrame(in: host.dockPageFrame).size)
+        let mini = make(tab: tab, frame: frame, overFullScreen: host.dockIsFullScreen, presentation: .inPage)
+        mini.fromPage = true
+        mini.source = browser
+        mini.sourceTab = opener
+        mini.popupHost = host
+        mini.previewActivation = LinkPreviewPresentation.popover.activation()
+        Diagnostics.note("Lacet Mini opened", site: url.host(), "beside a link", isPrivate: tab.isPrivate)
+        // Interactive pages need the first drag for selection. A click-to-open preview leaves focus with its source.
+        present(mini, dockedIn: host, quiet: mini.previewActivation != .interactive)
+        host.watch(mini)
+        return mini
+    }
+
     /// Opens one for a link on a page (⇧-click, Open Link in Zigzag Mini), over the middle of that window's page, in the
     /// page's profile and space, private from a private window. With a configuration (from WebKit), the page keeps its
     /// opener and the returned controller's web view is the one WebKit asked for. `section`: opens it already framed
@@ -759,8 +831,9 @@ final class MiniWindowController: NSWindowController, NSWindowDelegate {
         }
     }
 
-    /// The card's page comes out in its place, borrowed from where it is now. False: another preview still has it.
-    private func bringOutCardPage() -> Bool {
+    /// The card's page comes out in its place, borrowed from where it is now, `first` done to it on the way. False:
+    /// another preview still has it.
+    private func bringOutCardPage(first: (() -> Void)? = nil) -> Bool {
         if let borrowed, tab.host !== self {
             if let old = tab.host as? MiniWindowController {
                 old.endBorrowingNow()
@@ -773,6 +846,7 @@ final class MiniWindowController: NSWindowController, NSWindowDelegate {
             tab.host = self
         }
         startedWithoutPage = false
+        first?()
         // `showPage` takes the card away and puts the page card where it was; `ensureWebView` wakes the tab.
         showPage()
         return true
@@ -960,12 +1034,14 @@ final class MiniWindowController: NSWindowController, NSWindowDelegate {
         pageSlideGeneration += 1
         let generation = pageSlideGeneration
         let size = root.bounds.size
-        let mask = pageSlideMask(fromRight: fromRight, size: size, width: size.width)
+        // Still coming out, it goes back from as far as it is; whole, it has no mask (#1057).
+        let shown = rootLayer.mask.map { $0.presentation()?.bounds.width ?? $0.bounds.width } ?? size.width
+        let mask = pageSlideMask(fromRight: fromRight, size: size, width: shown)
         rootLayer.mask = mask
         window.hasShadow = false
         let duration = Tokens.Motion.Role.drawer.duration(entering: false)
         let slide = CABasicAnimation(keyPath: "bounds.size.width")
-        slide.fromValue = size.width
+        slide.fromValue = shown
         slide.toValue = 0
         slide.duration = duration
         slide.timingFunction = Tokens.Motion.Role.drawer.timing
@@ -1003,7 +1079,7 @@ final class MiniWindowController: NSWindowController, NSWindowDelegate {
         guard let window, let parent = host.dockParentWindow else { return }
         presentation = .inPage
         dockedHost = host
-        setChromePresentation(Self.chromeMode(for: .inPage))
+        setChromePresentation(isLinkPopup ? .inWindow : Self.chromeMode(for: .inPage))
         strip.trafficLightsWidth = 0
         refreshStrip()
         if let dim = host.dockShowDim(owner: self, onClick: { [weak self] in self?.closeInPage(asking: true) }) {
@@ -1021,6 +1097,7 @@ final class MiniWindowController: NSWindowController, NSWindowDelegate {
         window.isMovableByWindowBackground = false
         window.isExcludedFromWindowsMenu = true
         window.tabbingMode = .disallowed
+        root.popupShadow = isLinkPopup
         root.pageOverlayRadius = host.dockCardRadius
         root.pageOverlayColor = host.dockCardColor
         root.isPageOverlay = true
@@ -1053,13 +1130,31 @@ final class MiniWindowController: NSWindowController, NSWindowDelegate {
         let covered = host.dockIsCovered || isSidebarTucking
         guard covered != isCoveredInDock || force else { return }
         isCoveredInDock = covered
-        if covered { window.orderOut(nil) } else { window.orderFront(nil) }
+        if covered {
+            window.orderOut(nil)
+        } else if window.parent !== parent {
+            // AppKit detaches a child window when it is ordered out.
+            parent.addChildWindow(window, ordered: .above)
+        } else {
+            window.orderFront(nil)
+        }
     }
 
     /// Takes the Mini out of the page only if `owner` still owns the slot.
     func unembed(owner: AnyObject) {
         dockedHost?.dockHideDim(owner: owner)
         inPageMiniDim = nil
+    }
+
+    /// Reuse the same tab and child window when switching from a link popover to an interactive page Mini.
+    func expandPopupInPage() {
+        guard let popupHost, let browser = source, let opener = sourceTab, !isLeaving,
+              browser.window === popupHost.page.window, browser.inPageMini.record == nil,
+              browser.tabManager.shownTabs.contains(where: { $0 === opener }) else { return }
+        releaseDock()
+        previewActivation = .interactive
+        attachDocked(in: browser)
+        browser.inPageMini.adopt(self, from: opener)
     }
 
     /// Expands the docked Mini into its own window, with the same root, tab and web view.
@@ -1100,12 +1195,12 @@ final class MiniWindowController: NSWindowController, NSWindowDelegate {
     /// `asking`: you closed it (Esc, ⌘W, a click on the dim), so a page with changes it may lose asks first, as
     /// closing its window does; Stay keeps it.
     @discardableResult
-    func closeInPage(focusBack: Bool = true, animated: Bool = true, asking: Bool = false) -> Bool {
+    func closeInPage(focusBack: Bool = true, animated: Bool = true, asking: Bool = false, fromBack: Bool = false) -> Bool {
         guard isDockedInPage, !isLeaving, let host = dockedHost, let window else { return false }
         if asking {
             askToClosePage { [weak self] leaves in
                 guard leaves else { return }
-                self?.closeInPage(focusBack: focusBack, animated: animated)
+                self?.closeInPage(focusBack: focusBack, animated: animated, fromBack: fromBack)
             }
             return true
         }
@@ -1122,7 +1217,7 @@ final class MiniWindowController: NSWindowController, NSWindowDelegate {
             return true
         }
         isLeaving = true
-        let finish = { [weak self, weak host, weak window] in
+        let finish: @MainActor () -> Void = { [weak self, weak host, weak window] in
             guard let self else { return }
             if focusBack { host?.dockFocusPage() }
             self.endDockPresentation()
@@ -1138,19 +1233,12 @@ final class MiniWindowController: NSWindowController, NSWindowDelegate {
             return true
         }
         onInPageMiniClosed?()
-        // Ordered out under the browser's chrome or before its first frame, there is nothing on screen to fade away.
-        guard animated, let dim = inPageMiniDim, window.isVisible, window.alphaValue > 0.001 else {
+        // A popup has no dim. Back still takes the whole surface away, including its toolbar.
+        if animated, fromBack || inPageMiniDim != nil {
+            inPageMiniDim?.passesClicks = true
+            fadeAway(scale: fromBack ? 0.82 : 1, then: finish)
+        } else {
             finish()
-            return true
-        }
-        dim.passesClicks = true
-        let once = OneShot { finish() }
-        Tokens.Motion.animate(Tokens.Motion.leaving, evenFromKeyboard: true, {
-            window.animator().alphaValue = 0
-            dim.animator().alphaValue = 0
-        }, completion: { once.run() })
-        DispatchQueue.main.asyncAfter(deadline: .now() + Tokens.Motion.leaving.duration * Tokens.Motion.debugSlowdown + 0.25) {
-            MainActor.assumeIsolated { once.run() }
         }
         return true
     }
@@ -1172,6 +1260,11 @@ final class MiniWindowController: NSWindowController, NSWindowDelegate {
 
     /// Lets go of the docked presentation without making the window a standalone one again: it is closing.
     private func releaseDock() {
+        resetBackPull(animated: false)
+        popupHost?.stop()
+        popupHost = nil
+        previewActivation = nil
+        previewPress = nil
         if let window {
             window.parent?.removeChildWindow(window)
             window.acceptsMouseMovedEvents = false
@@ -1320,7 +1413,8 @@ final class MiniWindowController: NSWindowController, NSWindowDelegate {
             installChromePointerMonitor()
         } else {
             removeChromePointerMonitor()
-            window?.acceptsMouseMovedEvents = false
+            // Even with a fixed toolbar, WebKit needs pointer moves for text and link cursors.
+            window?.acceptsMouseMovedEvents = isLinkPopup && previewActivation == .interactive
         }
         let tracksWhenNotKey = presentation == .overlay && self.presentation == .standalone
         root.onPointerOver = tracksWhenNotKey ? { [weak self] point in
@@ -1351,6 +1445,7 @@ final class MiniWindowController: NSWindowController, NSWindowDelegate {
     /// `reapplying`: the window's buttons were just made again, so hidden ones are hidden again.
     private func refreshTrafficLightsHidden(reapplying: Bool = false) {
         guard let window = window as? BrowserWindow else { return }
+        if reapplying { window.showsOnlyClose = strip.showsOnlyClose }
         let hidden = presentation == .standalone && chromePresentation == .overlay && !root.chromeRevealed
         guard (reapplying && hidden) || window.trafficLightsHidden != hidden else { return }
         window.trafficLightsHidden = hidden
@@ -1485,12 +1580,27 @@ final class MiniWindowController: NSWindowController, NSWindowDelegate {
         window.contentView = root
         window.eventInterceptor = { [weak self] event in
             guard let self else { return false }
+            if event.type == .leftMouseDown { self.root.pressed(at: self.root.convert(event.locationInWindow, from: nil)) }
             if self.linksNote?.takes(event) == true { return true }
-            return self.noteEscape(event)
+            return self.handlePreviewClick(event) || self.noteEscape(event)
         }
         window.setAccessibilityTitle(Self.name)
         // The traffic lights come and go with the strip.
         root.onChromeRevealedChange = { [weak self] in self?.refreshTrafficLightsHidden() }
+        // What was opened from the strip isn't left hanging without it (#1057). ⋯ opens the system's menu in a small window.
+        root.holdsChrome = { [weak self] in
+            guard let self else { return false }
+            return SitePanel.isOpen(in: self.window) || MenuPanel.current?.anchor?.isDescendant(of: self.strip) == true
+                || RunLoop.current.currentMode == .eventTracking
+        }
+        // A file's bar coming or going moves what hangs from the page's top with it.
+        root.card.onTopRoom = { [weak self] _, _ in
+            guard let self else { return }
+            PermissionPrompt.reposition(in: self)
+            NoticeCard.reposition(in: self)
+            Toast.reposition(in: self)
+            self.madeFindBar?.reposition()
+        }
         // A page that opens with overlay chrome is laid out once, in the room it will be shown in: the card is the
         // whole root from the start, not the window's card under a strip that the presentation then takes away.
         if chrome == .overlay {
@@ -1507,6 +1617,7 @@ final class MiniWindowController: NSWindowController, NSWindowDelegate {
             self.sectionURL = tab.url
             self.sectionHasLoaded = false
             self.sectionNeedsInitialPlacement = true
+            root.card.sectionIsPlaced = false
             self.sectionOpeningScale = opening.scale
             self.sectionScale = opening.scale
             self.sectionLayout = section.layoutViewport
@@ -1525,11 +1636,13 @@ final class MiniWindowController: NSWindowController, NSWindowDelegate {
             self?.window?.makeKeyAndOrderFront(nil)
         }
 
+        strip.popupExpand.onClick = { [weak self] _ in self?.expandPopupInPage() }
+        strip.popupClose.onClick = { [weak self] _ in self?.closeInPage(asking: true) }
         strip.openButton.onClick = { [weak self] _ in self?.openInZigzag() }
         strip.title.onClick = { [weak self] _ in self?.openLocation(nil) }
         strip.title.drop.onDrop = { [weak self] destination in
             guard let self else { return false }
-            self.tab.load(destination.url, httpFallback: destination.httpFallback)
+            self.withPageOut { [tab = self.tab] in tab.load(destination.url, httpFallback: destination.httpFallback) }
             return true
         }
         strip.copyButton.onClick = { [weak self] _ in self?.copyPageURL(nil) }
@@ -1551,7 +1664,7 @@ final class MiniWindowController: NSWindowController, NSWindowDelegate {
         BrowserWindowController.showsHistory(strip.forwardButton, back: false) { [weak self] in self?.tab.webView }
         strip.reloadButton.onClick = { [weak self] _ in
             guard let self, !self.isLeaving else { return }
-            self.tab.isLoading ? self.tab.stopLoading() : self.tab.reload()
+            self.tab.isLoading ? self.tab.stopLoading() : self.reloadPage(nil)
         }
         root.card.showLoading(of: tab)
 
@@ -1574,6 +1687,9 @@ final class MiniWindowController: NSWindowController, NSWindowDelegate {
         let metrics = window.chromeMetrics
         window.trafficLightOrigin = NSPoint(x: metrics.lightsX, y: round((Tokens.Metric.miniStripHeight - metrics.trafficLightHeight) / 2))
         strip.trafficLightsWidth = metrics.trafficLightsWidth
+        strip.onShowsOnlyCloseChange = { [weak self, weak window] in window?.showsOnlyClose = self?.strip.showsOnlyClose == true }
+        // A window that opens narrow was laid out before this could hear of it.
+        window.showsOnlyClose = strip.showsOnlyClose
         window.onTrafficLightsOnScreenChange = { [weak self] in self?.refreshTrafficLightsRoom(animated: true) }
         if section != nil {
             root.layoutSubtreeIfNeeded()
@@ -1638,8 +1754,8 @@ final class MiniWindowController: NSWindowController, NSWindowDelegate {
 
     /// The spaces, from the strip's space: the one chosen is where Open in takes the page, and the window wears it.
     private func showSpaceMenu() {
-        // A private page keeps to its private window's space; a borrowed page stays in its browser's list.
-        guard !isLeaving, !isPrivate, !isBorrowingPage else { return }
+        // A private page keeps to its private window's space, a borrowed page to its browser's list, a pin's to its pin.
+        guard !isLeaving, !isPrivate, !isBorrowingPage, previewBookmark == nil else { return }
         let current = space.id
         func entry(_ other: SpaceInfo) -> MenuPanel.Entry {
             let symbol = other.icon.flatMap { IconChoice.isSymbol($0) ? $0 : nil }
@@ -1703,11 +1819,39 @@ final class MiniWindowController: NSWindowController, NSWindowDelegate {
         layer.add(grow, forKey: "appear")
     }
 
+    /// Scale the entire surface without resizing WebKit or changing the gesture's distance threshold.
+    private var pullingBack = false
+
+    func updateBackPull(progress: CGFloat) {
+        guard isDockedInPage, !isLeaving, let layer = root.layer else { return }
+        guard !Tokens.Motion.reduceMotion else { resetBackPull(animated: false); return }
+        let scale = 1 - 0.12 * min(max(progress, 0), 1)
+        pullingBack = true
+        Tokens.Motion.withoutAnimation {
+            layer.removeAnimation(forKey: "back.restore")
+            layer.transform = Tokens.Motion.scale(scale, of: layer)
+        }
+    }
+
+    func resetBackPull(animated: Bool) {
+        guard let layer = root.layer else { return }
+        if !animated { layer.removeAnimation(forKey: "back.restore") }
+        guard pullingBack else { return }
+        pullingBack = false
+        let from = layer.presentation()?.transform ?? layer.transform
+        Tokens.Motion.withoutAnimation { layer.transform = CATransform3DIdentity }
+        guard animated, !Tokens.Motion.reduceMotion, !CATransform3DIsIdentity(from) else { return }
+        let restore = Tokens.Motion.springAnimation(keyPath: "transform", duration: Tokens.Motion.large)
+        restore.fromValue = NSValue(caTransform3D: from)
+        restore.toValue = NSValue(caTransform3D: CATransform3DIdentity)
+        layer.add(restore, forKey: "back.restore")
+    }
+
     /// The one way it leaves, closing or moving into Zigzag: a quick fade as it eases a touch smaller, quieter than
     /// it came.
-    private func fadeAway(then done: @escaping @MainActor () -> Void) {
+    private func fadeAway(scale: CGFloat = Tokens.Motion.exitScale, then done: @escaping @MainActor () -> Void) {
         guard let window else { done(); return }
-        isLeaving = true
+        if !isLeaving { isLeaving = true }
         // Open in pressed before the window finished fading in has no alpha to animate away. AppKit then never calls
         // the group's completion, so the page would wait for an animation that can't run. The same goes for a window
         // ordered out under the browser's chrome.
@@ -1716,10 +1860,11 @@ final class MiniWindowController: NSWindowController, NSWindowDelegate {
             done()
             return
         }
-        if !Tokens.Motion.reduceMotion, let layer = root.layer {
+        if scale < 1, !Tokens.Motion.reduceMotion, let layer = root.layer {
             let shrink = CABasicAnimation(keyPath: "transform")
-            shrink.fromValue = NSValue(caTransform3D: layer.presentation()?.transform ?? CATransform3DIdentity)
-            shrink.toValue = NSValue(caTransform3D: Tokens.Motion.scale(Tokens.Motion.exitScale, of: layer, flipped: false))
+            shrink.fromValue = NSValue(caTransform3D: layer.presentation()?.transform ?? layer.transform)
+            layer.removeAnimation(forKey: "back.restore")
+            shrink.toValue = NSValue(caTransform3D: Tokens.Motion.scale(scale, of: layer, flipped: false))
             shrink.duration = Tokens.Motion.exit * Tokens.Motion.debugSlowdown
             shrink.timingFunction = Tokens.Motion.easeOut
             shrink.fillMode = .forwards
@@ -1733,6 +1878,7 @@ final class MiniWindowController: NSWindowController, NSWindowDelegate {
             context.duration = Tokens.Motion.exit * Tokens.Motion.debugSlowdown
             context.timingFunction = Tokens.Motion.easeOut
             window.animator().alphaValue = 0
+            inPageMiniDim?.animator().alphaValue = 0
         }, completionHandler: Tokens.Motion.completion { once.run() })
         DispatchQueue.main.asyncAfter(deadline: .now() + Tokens.Motion.exit * Tokens.Motion.debugSlowdown + 0.25) {
             MainActor.assumeIsolated { once.run() }
@@ -1740,28 +1886,42 @@ final class MiniWindowController: NSWindowController, NSWindowDelegate {
     }
 
     /// Brings the page out here, in the preview's own room, and gives it the keyboard: a click on a row's card does
-    /// this, so the card's place becomes the page's without the browser window coming forward (#797).
+    /// this, so the card's place becomes the page's without the browser window coming forward (#797). `first`: done to
+    /// the page as it comes out.
     @discardableResult
-    func takeFocusForPage() -> Bool {
+    func takeFocusForPage(first: (() -> Void)? = nil) -> Bool {
         guard isDockedInPage, let window else { return false }
         window.makeKeyAndOrderFront(nil)
         if startedWithoutPage || tab.isAsleep {
             whenCardPageCanMove { [weak self] in
-                guard let self, self.bringOutCardPage() else { return }
+                guard let self, self.bringOutCardPage(first: first) else { return }
                 self.layoutInDock(force: true)
                 self.window?.makeFirstResponder(self.tab.webView)
             }
             return true
         }
+        first?()
         window.makeFirstResponder(tab.webView)
         return true
+    }
+
+    /// Does something to the page, here: behind its card it would load unseen, so it comes out with it (#1057).
+    private func withPageOut(_ act: @escaping () -> Void) {
+        guard asleepCard != nil, isDockedInPage, !isLeaving else { act(); return }
+        takeFocusForPage(first: act)
+    }
+
+    /// A choice in Site Controls can load the page again: it comes out here, not behind its card.
+    private func showPageIfLoaded() {
+        guard startedWithoutPage, tab.host === self, tab.webView != nil else { return }
+        startedWithoutPage = false
+        showPage()
     }
 
     // MARK: The page
 
     private func showPage() {
-        asleepCard?.removeFromSuperview()
-        asleepCard = nil
+        root.asleepCard = nil
         if let section {
             // A section's page starts with its fixed CSS layout viewport in place and a capped render frame from the
             // first byte of the first load. The frame and pageZoom keep the CSS layout fixed; magnification restores
@@ -1791,17 +1951,14 @@ final class MiniWindowController: NSWindowController, NSWindowDelegate {
     // MARK: A page that isn't running
 
     /// The card over the preview's room while the row's page isn't running.
-    private var asleepCard: EdgeAsleepPageView?
+    private var asleepCard: EdgeAsleepPageView? { root.asleepCard }
 
     /// Puts the card over the previewed page; the page is never loaded for it. `onClick`: a click on the card.
     func showAsleepCard(onClick: (() -> Void)? = nil) {
-        let card = asleepCard ?? EdgeAsleepPageView(frame: root.overlay.bounds)
-        card.autoresizingMask = [.width, .height]
-        card.frame = root.overlay.bounds
+        let card = asleepCard ?? EdgeAsleepPageView(frame: root.card.frame)
         card.onClick = onClick
         card.show(tab: tab)
-        if card.superview !== root.overlay { root.overlay.addSubview(card) }
-        asleepCard = card
+        root.asleepCard = card
     }
 
     /// Test seam: the card's title while it is out.
@@ -1832,6 +1989,7 @@ final class MiniWindowController: NSWindowController, NSWindowDelegate {
             } else if change == .document || change == .webView {
                 sectionNeedsInitialPlacement = true
                 sectionHasLoaded = false
+                root.card.sectionIsPlaced = false
                 watchSectionScrolling()
                 followSection()
             } else if change == .loading || change == .navigation {
@@ -1843,7 +2001,8 @@ final class MiniWindowController: NSWindowController, NSWindowDelegate {
             refreshStrip()
             window?.title = tab.displayTitle
             // A new web view (the page crashed and came back, or crossed into an extension's page) takes the old one's place.
-            // A card preview stays a card until a click on it wakes the page here.
+            // A card preview stays a card until a click on it, or something chosen on its strip, wakes the page here.
+            if change == .webView, SitePanel.isOpen(in: window) { showPageIfLoaded() }
             if change == .webView, tab.webView != nil, !movedOut, !startedWithoutPage { showPage() }
             // Its page may be running behind the card: a title or an icon that comes shows there.
             if startedWithoutPage { asleepCard?.show(tab: tab) }
@@ -1875,6 +2034,7 @@ final class MiniWindowController: NSWindowController, NSWindowDelegate {
         root.bar.show(bar: PageBar.color(for: tab), page: tab.pageColor, animated: animated)
         strip.appearance = root.bar.inkAppearance
         strip.refreshColors()
+        root.refreshPopupEdge()
     }
 
     /// "Open in Work": what the button and ⌘O's menu item say, with the space the page goes to.
@@ -1891,9 +2051,9 @@ final class MiniWindowController: NSWindowController, NSWindowDelegate {
         strip.title.show(tab)
         strip.spaceChip.show(space, name: isPrivate ? placeName : nil)
         // A borrowed tab keeps its place in the browser's list: moving it from the preview would move it there
-        // without that list knowing.
-        strip.hidesSpaceChip = isBorrowingPage
-        strip.spaceChip.isHidden = isBorrowingPage
+        // without that list knowing. A pin's preview opens as the pin, wherever its own tab went.
+        strip.hidesSpaceChip = isBorrowingPage || previewBookmark != nil || isLinkPopup
+        strip.spaceChip.isHidden = strip.hidesSpaceChip
         // A private page keeps to its window's space: nothing to choose.
         strip.spaceChip.isEnabled = !isPrivate
         strip.openButton.show(openTitle, keys: Shortcuts.keys(for: #selector(openDocument(_:))))
@@ -1901,19 +2061,26 @@ final class MiniWindowController: NSWindowController, NSWindowDelegate {
         strip.openButton.isEnabled = tab.url != nil
         strip.copyButton.isEnabled = tab.url != nil
         strip.siteButton.isEnabled = tab.url != nil
-        strip.showNavigation(canGoBack: tab.canGoBack, canGoForward: tab.canGoForward, isLoading: tab.isLoading)
+        // What Back does here: a running page behind its card still answers for the browser window it's in.
+        strip.showNavigation(canGoBack: tabBackAction(tab) != .none, canGoForward: tab.canGoForward, isLoading: tab.isLoading)
         KeepOnTop.refresh(strip.pinButton, for: window)
         strip.showsWholePage = section != nil
         // Docked, the pin has nothing to keep on top of: it steps aside rather than explaining itself.
         strip.hidesPin = isDockedInPage
-        strip.expandButton.isHidden = !isDockedInPage
+        strip.isDocked = isDockedInPage
+        // The tab of a pinned page or favorite stays with the sidebar, so its page has no Expand.
+        strip.expandButton.isHidden = !isDockedInPage || (isBorrowingPage && !canCommitBorrowedPage)
+        strip.popupClose.isHidden = !isLinkPopup
+        strip.popupExpand.isHidden = !isLinkPopup || source == nil || source?.window !== popupHost?.page.window
+        strip.isLinkPreview = isLinkPopup
+        strip.hidesHistory = isLinkPopup && !tab.canGoBack && !tab.canGoForward
         strip.needsLayout = true
     }
 
     // MARK: Typing an address
 
     /// ⌘T from the Mini: the new tab belongs to the browser, and a docked Mini steps aside first so the bar it opens
-    /// isn't hidden under the page it was over.
+    /// isn't hidden under the page it was over. A page with changes it may lose asks first, as on ⌘W; Stay keeps it.
     @objc func newTab(_ sender: Any?) {
         // The edge preview is part of the panel: its New Tab bar opens over the screen, the window left behind (#991).
         if EdgeSidebar.shared.pagePreview === self, EdgeSidebar.shared.isShowing {
@@ -1921,9 +2088,18 @@ final class MiniWindowController: NSWindowController, NSWindowDelegate {
             return
         }
         let target = browserTarget
-        if isDockedInPage { closeInPage(focusBack: false, animated: false) }
-        target.newTab(sender)
-        Self.bringForward(target)
+        guard isDockedInPage, !isLeaving else {
+            target.newTab(sender)
+            Self.bringForward(target)
+            return
+        }
+        askToClosePage { [weak self] leaves in
+            guard leaves else { return }
+            self?.closeInPage(focusBack: false, animated: false)
+            // Pressed again while the page decided, ⌘T doesn't put the bar away.
+            target.showNewTab()
+            Self.bringForward(target)
+        }
     }
 
     /// ⌘L: the command bar over the page's site, the address in it to change; again, it goes.
@@ -2132,6 +2308,7 @@ final class MiniWindowController: NSWindowController, NSWindowDelegate {
             // Only this window comes up, not every browser window held for a link.
             MiniLinkWake.activatingForOneWindow()
         }
+        ComingForward.asks("a page moving out of Lacet Mini")
         NSApp.activate()
         window.makeKeyAndOrderFront(nil)
     }
@@ -2226,24 +2403,44 @@ final class MiniWindowController: NSWindowController, NSWindowDelegate {
     /// `then`: runs in the browser window the page went to.
     private func moveOut(then: ((BrowserWindowController) -> Void)? = nil) {
         guard tab.url != nil, !movedOut, !isLeaving else { return }
-        // You're going to Zigzag, not back to the app the link came from.
-        returnTo = nil
         commandBar.dismiss(restoringFocus: false)
         linkStatus.hide()
+        if let routed = routedSpace, isOnAnotherProfile(routed) {
+            // The address opens again there and this page closes: it's asked first, as on ⌘W.
+            askToClosePage { [weak self] leaves in
+                guard leaves, let self, !self.movedOut, !self.isLeaving else { return }
+                self.fadeIntoZigzag(then: then)
+            }
+        } else {
+            fadeIntoZigzag(then: then)
+        }
+    }
+
+    private func fadeIntoZigzag(then: ((BrowserWindowController) -> Void)?) {
+        // You're going to Zigzag, not back to the app the link came from.
+        returnTo = nil
         fadeAway { [weak self] in
             guard let target = self?.moveIntoZigzag() else { return }
             then?(target)
         }
     }
 
+    /// The space a site route sends the page to (#286). Never for a private page.
+    private var routedSpace: UUID? {
+        isPrivate ? nil : tab.url.flatMap { SiteRoutes.target(for: $0, arrival: .fromMini, from: space.id, place: .mini, routes: Library.shared.siteRoutes) }
+            .flatMap { Library.shared.space($0) != nil ? $0 : nil }
+    }
+    private func isOnAnotherProfile(_ other: UUID) -> Bool {
+        Library.shared.profileID(ofSpace: other) != Library.shared.profileID(ofSpace: space.id)
+    }
+
     @discardableResult
     private func moveIntoZigzag() -> BrowserWindowController {
         let target = browserTarget
-        // Site routes (#286): move the page itself when the space shares the profile, else reopen it there with that
-        // space's sign-ins. Never for a private page.
-        let routed = isPrivate ? nil : tab.url.flatMap { SiteRoutes.target(for: $0, arrival: .fromMini, from: space.id, place: .mini, routes: Library.shared.siteRoutes) }
-            .flatMap { Library.shared.space($0) != nil ? $0 : nil }
-        if let routed, let url = tab.url, Library.shared.profileID(ofSpace: routed) != Library.shared.profileID(ofSpace: space.id) {
+        // Site routes: move the page itself when the space shares the profile, else reopen it there with that space's
+        // sign-ins.
+        let routed = routedSpace
+        if let routed, let url = tab.url, isOnAnotherProfile(routed) {
             // The page has the other profile's cookies: close this window and reopen it there.
             window?.close()
             target.tabManager.switchToSpace(routed)
@@ -2301,13 +2498,13 @@ final class MiniWindowController: NSWindowController, NSWindowDelegate {
     @objc func copyPageURL(_ sender: Any?) {
         guard let url = tab.url, !isLeaving else { return }
         CleanLink.write(url, title: tab.displayTitle)
-        Toast.show(String(localized: "Link copied", comment: "Toast after the page's address is copied."), symbol: "link", over: overlay, area: overlay.bounds)
+        Toast.show(String(localized: "Link copied", comment: "Toast after the page's address is copied."), symbol: "link", over: overlay, area: promptToastPlace.area)
     }
 
     /// The strip's Site Controls: the browser window's site panel for this page, Dark page and all (#225).
     func showSiteControls() {
         guard !isLeaving, !movedOut else { return }
-        SitePanel.toggle(in: self, from: strip.siteButton)
+        SitePanel.toggle(in: self, from: strip.isFolded(strip.siteButton) ? strip.moreButton : strip.siteButton)
     }
 
     @objc func showSiteControls(_ sender: Any?) { showSiteControls() }
@@ -2316,18 +2513,45 @@ final class MiniWindowController: NSWindowController, NSWindowDelegate {
     func confirmClear(_ kind: WebsiteData.Kind, of tab: Tab) {
         BrowserWindowController.confirmClear(kind, of: tab, over: overlay) { [weak self] text in
             guard let self else { return }
-            Toast.show(text, symbol: "checkmark.circle", over: self.overlay, area: self.overlay.bounds)
+            Toast.show(text, symbol: "checkmark.circle", over: self.overlay, area: self.promptToastPlace.area)
+            self.showPageIfLoaded()
         }
     }
 
     // MARK: Menu commands while it's in front
 
     /// ⌘W closes the page, and with it the window: it holds nothing else.
-    @objc func closeTab(_ sender: Any?) { window?.performClose(sender) }
-    @objc func goBack(_ sender: Any?) { tab.goBack() }
-    @objc func goForward(_ sender: Any?) { tab.goForward() }
-    @objc func reloadPage(_ sender: Any?) { tab.reload() }
-    @objc func reloadPageFromOrigin(_ sender: Any?) { tab.reloadFromOrigin() }
+    @objc func closeTab(_ sender: Any?) {
+        // The menu targets the key window, which can be either the popup or its parent.
+        if let preview = popupHost ?? tab.webView?.linkPopup {
+            preview.closeSourceTab(sender)
+        } else {
+            window?.performClose(sender)
+        }
+    }
+    /// Only a page's own Mini or link popup can back out to its source. EdgeSidebar also docks Minis.
+    private var canCloseOnBack: Bool {
+        isDockedInPage && (isLinkPopup || dockedHost is BrowserWindowController)
+            && !isLeaving && !isClosing && !movedOut && !tab.isClosed
+            && tab.webView?.linkPopup == nil
+    }
+
+    /// True when Back closes this Mini instead of moving through its page.
+    var closesOnBack: Bool { tab.backAction == .closeMini }
+
+    @objc func goBack(_ sender: Any?) {
+        switch tabBackAction(tab) {
+        case .history: withPageOut { [tab = tab] in tab.ensureWebView(); tab.goBack() }
+        case .closeMini: tabWantsToCloseOnBack(tab)
+        case .returnToOpener, .none: break
+        }
+    }
+    @objc func goForward(_ sender: Any?) {
+        guard asleepCard == nil || tab.canGoForward else { return }
+        withPageOut { [tab = tab] in tab.ensureWebView(); tab.goForward() }
+    }
+    @objc func reloadPage(_ sender: Any?) { withPageOut { [tab = tab] in tab.reload() } }
+    @objc func reloadPageFromOrigin(_ sender: Any?) { withPageOut { [tab = tab] in tab.reloadFromOrigin() } }
     @objc func stopLoading(_ sender: Any?) { tab.stopLoading() }
 
     @objc func printPage(_ sender: Any?) {
@@ -2398,6 +2622,12 @@ final class MiniWindowController: NSWindowController, NSWindowDelegate {
         sectionRoomSize = .zero
         sectionPendingResizeScale = nil
         sectionSettingFrame = false
+        sectionMeasuredRender = nil
+        sectionHeldRender = nil
+        sectionSettling = 0
+        sectionDragScale = nil
+        root.card.sectionStretch = 1
+        root.card.sectionIsPlaced = true
         sectionGeneration &+= 1
         followToken &+= 1
         followWork?.cancel()
@@ -2533,7 +2763,8 @@ final class MiniWindowController: NSWindowController, NSWindowDelegate {
     /// that draws its content after loading answers nothing at first, so it's asked again; a section that's gone
     /// leaves the whole page showing.
     private func followSection(tries: Int = 0) {
-        guard let section, let webView = tab.webView else { return }
+        // While the window is dragged the page stays as drawn; it's followed again as the drag ends.
+        guard let section, let webView = tab.webView, sectionDragScale == nil else { return }
         followWork?.cancel()
         followWork = nil
         let generation = sectionGeneration
@@ -2547,7 +2778,7 @@ final class MiniWindowController: NSWindowController, NSWindowDelegate {
         let scale = max(sectionCurrentScale, 0.0001)
         let layout = sectionLayout
         let element = sectionBox?.size ?? section.size
-        let renderScale = MiniSection.renderScale(for: element, layout: layout, presentationScale: scale)
+        let renderScale = sectionRender(for: element, layout: layout, scale: scale)
         root.card.setSectionLayout(layout, renderScale: renderScale)
         syncSectionRendering(scale: scale, layout: layout, element: element)
         root.layoutSubtreeIfNeeded()
@@ -2566,15 +2797,55 @@ final class MiniWindowController: NSWindowController, NSWindowDelegate {
                     self.retryFollowingSection(tries: tries, generation: generation, token: token)
                     return
                 }
+                let known = self.sectionBox?.size ?? section.size
+                let resized = abs(known.width - box.width) > 0.5 || abs(known.height - box.height) > 0.5
+                if resized { self.sectionHeldRender = self.sectionMeasuredRender.map { abs($0 - renderScale) < 0.0001 } == true ? nil : renderScale }
+                self.sectionMeasuredRender = renderScale
                 let applied = self.reframeSectionIfSizeChanged(to: box.size)
                 if self.sectionNeedsInitialPlacement {
                     self.sectionNeedsInitialPlacement = false
                 }
                 self.applySectionCrop(box: box, scale: applied)
                 self.sectionURL = self.tab.url
+                // Drawn at another scale now: the page moved with it, so it's placed again before it shows.
+                if abs(webView.pageZoom - renderScale) > 0.0001, self.sectionSettling < 4 {
+                    self.sectionSettling += 1
+                    self.followSection()
+                    return
+                }
+                self.sectionSettling = 0
                 self.sectionHasLoaded = true
+                self.root.card.sectionIsPlaced = true
             }
         }
+    }
+
+    /// The render scale for an element at a presentation scale: the one held for its text, while that covers it.
+    private func sectionRender(for element: CGSize, layout: CGSize, scale: CGFloat) -> CGFloat {
+        let render = MiniSection.renderScale(for: element, layout: layout, presentationScale: scale)
+        if let held = sectionHeldRender, held >= render - 0.0001 { return held }
+        return render
+    }
+
+    /// Shows the section at a scale you chose. In a drag of the window's edge the picture is enlarged; otherwise the
+    /// page is drawn at it and placed again at once, since a page scrolls as its zoom changes.
+    private func rescaleSection(to scale: CGFloat) {
+        if let drawn = sectionDragScale {
+            sectionScale = scale
+            sectionRoomSize = sectionViewport
+            root.card.sectionStretch = scale / drawn
+            root.layoutSubtreeIfNeeded()
+            return
+        }
+        if abs(scale - sectionCurrentScale) > 0.0001 { sectionHeldRender = nil }
+        applySectionCrop(scale: scale)
+        if sectionBox != nil { followSection() }
+    }
+
+    func windowWillStartLiveResize(_ notification: Notification) {
+        guard section != nil, sectionBox != nil else { return }
+        followToken &+= 1
+        sectionDragScale = max(sectionCurrentScale, 0.0001)
     }
 
     /// Gives the section web view its capped render frame: `pageZoom` lays the fixed CSS layout out at `layout`, and
@@ -2583,7 +2854,7 @@ final class MiniWindowController: NSWindowController, NSWindowDelegate {
     @discardableResult
     private func syncSectionRendering(scale: CGFloat, layout: CGSize, element: CGSize) -> CGSize {
         let s = max(scale, 0.0001)
-        let render = MiniSection.renderScale(for: element, layout: layout, presentationScale: s)
+        let render = sectionRender(for: element, layout: layout, scale: s)
         let frameSize = MiniSection.renderedFrameSize(layout: layout, renderScale: render)
         let magnification = s / render
         if let webView = tab.webView {
@@ -2660,7 +2931,7 @@ final class MiniWindowController: NSWindowController, NSWindowDelegate {
                                                         overlaysChrome: chromePresentation == .overlay)
             if window.minSize != minimum { window.minSize = minimum }
         }
-        let render = MiniSection.renderScale(for: currentBox.size, layout: layout, presentationScale: applied)
+        let render = sectionRender(for: currentBox.size, layout: layout, scale: applied)
         syncSectionRendering(scale: applied, layout: layout, element: currentBox.size)
         let crop = MiniSectionCrop(element: currentBox, scale: applied, renderScale: render)
         if root.card.sectionCrop != crop {
@@ -2678,7 +2949,7 @@ final class MiniWindowController: NSWindowController, NSWindowDelegate {
         // A page that never finishes loading is asked for at most 30 seconds.
         if (!waiting && tries >= 12) || tries >= 60 {
             endSection(resettingPage: true)
-            Toast.show(Self.sectionNotFound, symbol: "scope", duration: Toast.confirmationDuration, over: overlay, area: overlay.bounds)
+            Toast.show(Self.sectionNotFound, symbol: "scope", duration: Toast.confirmationDuration, over: overlay, area: promptToastPlace.area)
             return
         }
         let next = tries + 1
@@ -2723,8 +2994,7 @@ final class MiniWindowController: NSWindowController, NSWindowDelegate {
                                 display: true)
                 sectionSettingFrame = false
             }
-            applySectionCrop(scale: opening.scale)
-            if sectionBox == nil { followSection() }
+            if sectionBox == nil { followSection() } else { rescaleSection(to: opening.scale) }
             return
         }
         if tab.zoomPDF(0) { return }
@@ -2754,7 +3024,7 @@ final class MiniWindowController: NSWindowController, NSWindowDelegate {
                                width: size.width, height: size.height),
                         display: true)
         sectionSettingFrame = false
-        applySectionCrop(scale: scale)
+        rescaleSection(to: scale)
     }
 
     /// The same zoom a tab keeps for the site, so the page looks the same once it moves into Zigzag.
@@ -2785,6 +3055,10 @@ final class MiniWindowController: NSWindowController, NSWindowDelegate {
             done(leaves)
         }
     }
+
+    func askToLeave(_ done: @escaping (Bool) -> Void) { askToClosePage(done) }
+    /// Asked again the next time.
+    func staysAfterAll() { pageMayLeave = false }
 
     /// Closing fades it away first, however it's closed (⌘W, the red light, an extension); the page goes with it. A
     /// page of its own with changes it may lose asks first, as its tab would; Stay keeps the window.
@@ -2864,7 +3138,7 @@ final class MiniWindowController: NSWindowController, NSWindowDelegate {
         if #available(macOS 15.4, *), !wasBorrowed, !bookmarkPreview { ExtensionCenter.miniClosed(self) }
         // Getting started's ⇧-click step is done once a Mini from a page closes or moves into a tab. The edge
         // preview borrows a tab that was never a ⇧-click Mini, so closing it is not that step.
-        if fromPage, !wasBorrowed, !bookmarkPreview { Tutorial.complete("peek") }
+        if fromPage, !openedAsPreview, !wasBorrowed, !bookmarkPreview { Tutorial.complete("peek") }
         keepOnTopToken.map(NotificationCenter.default.removeObserver)
         keepOnTopToken = nil
         Self.all.removeAll { $0 === self }
@@ -2938,7 +3212,7 @@ final class MiniWindowController: NSWindowController, NSWindowDelegate {
         let overlays = chromePresentation == .overlay
         if let pending = sectionPendingResizeScale {
             sectionPendingResizeScale = nil
-            applySectionCrop(scale: max(pending, 0.0001))
+            rescaleSection(to: max(pending, 0.0001))
             return
         }
         let oldScale = max(sectionCurrentScale, 0.0001)
@@ -2949,7 +3223,7 @@ final class MiniWindowController: NSWindowController, NSWindowDelegate {
         let expectedWidth = target.width * oldScale
         let expectedHeight = target.height * oldScale
         if abs(room.width - expectedWidth) <= 0.5, abs(room.height - expectedHeight) <= 0.5 {
-            applySectionCrop(scale: oldScale)
+            rescaleSection(to: oldScale)
             return
         }
         let recorded = sectionRoomSize
@@ -2969,7 +3243,7 @@ final class MiniWindowController: NSWindowController, NSWindowDelegate {
             root.needsLayout = true
             root.layoutSubtreeIfNeeded()
         }
-        applySectionCrop(scale: scale)
+        rescaleSection(to: scale)
     }
 
     /// A section box is not zoomed to AppKit's standard frame: its width, height and element scale obey the
@@ -2984,6 +3258,13 @@ final class MiniWindowController: NSWindowController, NSWindowDelegate {
 
     /// Remember the manual size for the next one.
     func windowDidEndLiveResize(_ notification: Notification) {
+        if let drawn = sectionDragScale {
+            sectionDragScale = nil
+            let scale = sectionCurrentScale
+            root.card.sectionStretch = 1
+            sectionScale = drawn
+            rescaleSection(to: scale)
+        }
         guard section == nil, let size = window?.frame.size else { return }
         Self.rememberedSize = size
     }
@@ -3057,7 +3338,7 @@ extension MiniWindowController: NSMenuItemValidation {
             item.title = openTitle
             return tab.url != nil && !isLeaving
         case #selector(copyPageURL(_:)): return tab.url != nil && !isLeaving
-        case #selector(goBack(_:)): return tab.canGoBack
+        case #selector(goBack(_:)): return tabBackAction(tab) != .none
         case #selector(goForward(_:)): return tab.canGoForward
         case #selector(stopLoading(_:)): return tab.isLoading
         case #selector(showSiteControls(_:)): return BrowserWindowController.isWebPage(tab.url) && !movedOut && !isLeaving
@@ -3079,7 +3360,7 @@ extension MiniWindowController: FindBarHost {
         chromeActivityChanged()
     }
 
-    var findBarHeaderHeight: CGFloat { 0 }
+    var findBarHeaderHeight: CGFloat { promptTopRoom(for: nil) }
     var findBarOverlay: NSView { overlay }
     var findBarIsCovered: Bool { commandBar.isVisible }
     var findableWebView: WKWebView? { movedOut ? nil : tab.webView }
@@ -3110,6 +3391,7 @@ extension MiniWindowController: CommandBarHost {
 
     func commandBarWillShow() {
         linkStatus.hide()
+        tab.webView?.linkPopup?.dismiss()
         strip.title.isHidden = true
         strip.isEditing = true
         chromeActivityChanged()
@@ -3117,7 +3399,8 @@ extension MiniWindowController: CommandBarHost {
     }
 
     func commandBarRestoreFocus() {
-        if let webView = tab.webView { window?.makeFirstResponder(webView) }
+        // Behind its card, a running page is in another window.
+        if let webView = tab.webView, webView.window === window { window?.makeFirstResponder(webView) }
     }
 
     func commandBarDidHide() {
@@ -3134,7 +3417,7 @@ extension MiniWindowController: CommandBarHost {
         if MiniQuickOpen.switchToTab(kind) { return true }
         guard let page = MiniQuickOpen.page(for: kind) else { return true }
         tab.isSearchTab = page.search
-        tab.load(page.url, by: .you, httpFallback: page.httpFallback)
+        withPageOut { [tab = tab] in tab.load(page.url, by: .you, httpFallback: page.httpFallback) }
         strip.title.isHidden = false
         commandBarRestoreFocus()
         return true
@@ -3224,6 +3507,15 @@ extension MiniWindowController: TabHost {
         window?.performClose(nil)
     }
     func tabWantsToReturnToOpener(_ tab: Tab) {}
+    func tabBackAction(_ tab: Tab) -> BackAction {
+        guard tab === self.tab else { return .none }
+        if tab.canGoBack || tab.webView?.canGoBack == true { return .history }
+        return canCloseOnBack ? .closeMini : .none
+    }
+    func tabWantsToCloseOnBack(_ tab: Tab) {
+        guard tab === self.tab else { return }
+        closeInPage(asking: true, fromBack: true)
+    }
     func tabWantsToBeShown(_ tab: Tab) {
         // A page beside the screen-edge sidebar that hasn't been clicked into has no business bringing Zigzag forward.
         if isBorrowingPage, isDockedInPage, window?.isKeyWindow != true { return }
@@ -3245,6 +3537,15 @@ final class MiniRootView: SpaceFrameView {
     let bar = PageBarView()
     let strip = MiniStripView()
     let card = PageCardView()
+    /// In the page's place while it isn't running: over it, and under the strip as the page is.
+    var asleepCard: EdgeAsleepPageView? {
+        didSet {
+            guard asleepCard !== oldValue else { return }
+            oldValue?.removeFromSuperview()
+            placeAsleepCard()
+            needsLayout = true
+        }
+    }
     /// Over the page: the link under the pointer, a site's question, a toast.
     let overlay = PassthroughView()
     /// Over the whole window: the command bar.
@@ -3258,12 +3559,14 @@ final class MiniRootView: SpaceFrameView {
     /// True while the Mini is docked: the page fills the card and the strip is an overlay.
     var chromeOverlay = false {
         didSet {
+            strip.isOverPage = chromeOverlay
             orderChrome()
             needsLayout = true
         }
     }
     /// Docked in a page: the Mini's window is a borderless child, so the window itself stays clear and the rounded card
     /// is the root's own shape.
+    var popupShadow = false
     var isPageOverlay = false { didSet { applyPageOverlay() } }
     /// The docked card's shape: the in-page peek's card, or the edge preview's page pill.
     var pageOverlayRadius: CGFloat = Tokens.Radius.card { didSet { applyPageOverlay() } }
@@ -3274,7 +3577,15 @@ final class MiniRootView: SpaceFrameView {
     private var paintedSpaceGround: NSColor?
     private(set) var chromeRevealed = true
 
+    /// A link preview has no dim behind it: the hairline every floating panel has, light or dark with its page.
+    func refreshPopupEdge() {
+        let edged = isPageOverlay && popupShadow
+        layer?.borderWidth = edged ? Tokens.Metric.hairline : 0
+        layer?.borderColor = edged ? strip.cgColor(Tokens.Color.panelEdge) : nil
+    }
+
     private func applyPageOverlay() {
+        defer { refreshPopupEdge() }
         guard isPageOverlay else {
             // Back in a window of its own: the space's paint again, not the pill's ground.
             if let paintedSpaceGround { layer?.backgroundColor = cgColor(paintedSpaceGround) }
@@ -3283,7 +3594,7 @@ final class MiniRootView: SpaceFrameView {
             return
         }
         wantsLayer = true
-        window?.setSeeThrough(shadow: false)
+        window?.setSeeThrough(shadow: popupShadow)
         if let ground = pageOverlayColor ?? paintedSpaceGround {
             layer?.backgroundColor = cgColor(ground)
         }
@@ -3333,6 +3644,11 @@ final class MiniRootView: SpaceFrameView {
             addSubview(bar, positioned: .below, relativeTo: card)
             addSubview(strip, positioned: .below, relativeTo: card)
         }
+        placeAsleepCard()
+    }
+
+    private func placeAsleepCard() {
+        if let asleepCard { addSubview(asleepCard, positioned: .above, relativeTo: card) }
     }
 
     var cardFrame: NSRect {
@@ -3380,6 +3696,21 @@ final class MiniRootView: SpaceFrameView {
         } else {
             scheduleChromeHide()
         }
+    }
+
+    /// Whether something opened from the strip is still out: it stays down for it, but doesn't come down for it.
+    var holdsChrome: (() -> Bool)?
+    /// The last press here went down on the strip.
+    private var pressIsOnChrome = false
+    /// The pointer in this view and whether the left button is down, as the system has them now.
+    lazy var heldPointer: () -> (point: NSPoint, leftDown: Bool) = { [weak self] in
+        guard let self, let window = self.window else { return (.zero, false) }
+        return (self.convert(window.mouseLocationOutsideOfEventStream, from: nil), NSEvent.pressedMouseButtons & 1 != 0)
+    }
+
+    /// The left button went down at `point`. On the strip, the strip stays until it's let go.
+    func pressed(at point: NSPoint) {
+        pressIsOnChrome = chromeOverlay && chromeRevealed && strip.frame.contains(point)
     }
 
     /// Called whenever the strip is set down or away.
@@ -3434,6 +3765,14 @@ final class MiniRootView: SpaceFrameView {
         let work = DispatchWorkItem { [weak self] in
             MainActor.assumeIsolated {
                 guard let self, self.chromeOverlay, self.chromeRevealed else { return }
+                if self.holdsChrome?() == true { self.scheduleChromeHide(); return }
+                if self.pressIsOnChrome {
+                    let now = self.heldPointer()
+                    if now.leftDown { self.scheduleChromeHide(); return }
+                    self.pressIsOnChrome = false
+                    // A window dragged comes along under the pointer, with no move to say it's back on the strip.
+                    if MiniChromeLayout.revealsChrome(at: now.point, in: self.bounds, stripHeight: Tokens.Metric.miniStripHeight) { return }
+                }
                 self.setChromeRevealed(false, animated: true)
             }
         }
@@ -3458,6 +3797,7 @@ final class MiniRootView: SpaceFrameView {
         bar.frame = chromeFrame
         strip.frame = chromeFrame
         card.frame = cardFrame
+        asleepCard?.frame = card.frame
         overlay.frame = card.frame
         attentionEdge.frame = AttentionEdge.frame(forPage: card.frame, sidebarOnRight: BrowserRootView.sidebarOnRight)
         let waiting = attentionWaiting?() ?? 0
@@ -3482,11 +3822,17 @@ final class MiniStripView: TitlebarStrip {
     let spaceChip = MiniSpaceChip()
     let title = MiniTitleView()
     let copyButton = TitlebarStrip.button("link", toolTip: MiniStripView.copyTip)
+    let popupClose = TitlebarStrip.button("xmark", toolTip: String(localized: "Close", comment: "Tooltip for closing a link preview."))
+    let popupExpand = TitlebarStrip.button("rectangle.inset.filled", toolTip: String(localized: "In-Page Mini", comment: "Tooltip for expanding a link preview into an in-page Mini."))
     /// Expand a docked Mini into a window of its own; hidden in a standalone Mini.
     let expandButton = TitlebarStrip.button("arrow.up.left.and.arrow.down.right",
                                             toolTip: String(localized: "Open in Window", comment: "Tooltip on the button that turns the Mini docked in a page into a window of its own."))
     /// Docked in a page: no Keep on Top pin, since the Mini goes with the page's window.
     var hidesPin = false { didSet { needsLayout = true } }
+    /// A preview beside its link has no Reload, Copy Link or Site Controls, and Back and Forward only once there's
+    /// somewhere to go.
+    var isLinkPreview = false { didSet { if isLinkPreview != oldValue { needsLayout = true } } }
+    var hidesHistory = false { didSet { if hidesHistory != oldValue { needsLayout = true } } }
     /// Borrowed from the browser's list: no space chip, since moving the page from here would move it there without
     /// the list knowing.
     var hidesSpaceChip = false { didSet { needsLayout = true } }
@@ -3495,7 +3841,6 @@ final class MiniStripView: TitlebarStrip {
         didSet {
             guard showsWholePage != oldValue else { return }
             needsLayout = true
-            wholePageButton.isHidden = !showsWholePage
         }
     }
 
@@ -3525,10 +3870,15 @@ final class MiniStripView: TitlebarStrip {
     override init(frame: NSRect) {
         super.init(frame: frame)
         anchor.isHidden = true
+        popupExpand.isHidden = true
+        popupClose.isHidden = true
         expandButton.isHidden = true
         wholePageButton.isHidden = true
-        [anchor, expandButton, backButton, forwardButton, reloadButton, spaceChip, title, siteButton, wholePageButton, pinButton, copyButton,
-         openButton].forEach(addSubview)
+        [anchor, popupClose, popupExpand, expandButton, backButton, forwardButton, reloadButton, spaceChip, title, siteButton, wholePageButton, pinButton, copyButton,
+         moreButton, openButton].forEach(addSubview)
+        moreButton.isHidden = true
+        moreButton.clicksOnMouseDown = true
+        moreButton.onClick = { [weak self] _ in self?.showMore() }
         setAccessibilityElement(false)
     }
 
@@ -3549,7 +3899,7 @@ final class MiniStripView: TitlebarStrip {
     var debugFrames: [String: [CGFloat]] {
         let views: [(String, NSView)] = [("back", backButton), ("forward", forwardButton), ("reload", reloadButton), ("space", spaceChip),
                                          ("title", title), ("site", siteButton), ("whole", wholePageButton), ("pin", pinButton), ("copy", copyButton),
-                                         ("open", openButton)]
+                                         ("more", moreButton), ("open", openButton)]
         return Dictionary(uniqueKeysWithValues: views.map { ($0.0, [$0.1.frame.minX, $0.1.frame.width]) })
     }
     #endif
@@ -3559,68 +3909,280 @@ final class MiniStripView: TitlebarStrip {
 
     override func layout() {
         super.layout()
-        openButton.showsKeys = true
+        // While the address is edited the shortcut stays as it was, so no button moves as the field opens.
+        guard !isEditing else { place(); return }
+        wantsKeys = true
+        favorsSite = false
         place()
-        // A section Mini has the whole-page button besides. Keeping Open in's shortcut too can leave the site no
-        // room at all; then the hint goes first, as it does on any narrow strip, so the space's name and the site
-        // keep theirs (#784).
-        if showsWholePage, openButton.showsKeys, !title.text.isEmpty, title.frame.width == 0 {
+        guard !title.text.isEmpty, title.frame.width < siteRoom else { return }
+        // The site cut or gone: Open in's shortcut goes first, then a long space name shortens and the site leaves
+        // the middle.
+        wantsKeys = false
+        favorsSite = true
+        place()
+        guard title.frame.width < min(siteRoom, Tokens.Pane.addressMinWidth) else { return }
+        // Still too little to read: the space's name has its room back. The shortcut stays away, so the buttons
+        // don't move back.
+        favorsSite = false
+        place()
+    }
+
+    /// The site has less than `siteRoom` in the middle: the strip makes room for it (`layout`).
+    private var favorsSite = false
+    /// What the site gets before the shortcut and a long space name: whole, up to twice the least of a pane's address.
+    private var siteRoom: CGFloat { min(title.siteWidth, Tokens.Pane.addressMinWidth * 2) }
+
+    // MARK: Moving the window
+
+    /// The strip lies over the page (`MiniRootView.chromeOverlay`) rather than above it.
+    var isOverPage = false { didSet { if isOverPage != oldValue { refreshDragging() } } }
+
+    /// Above the page the title bar moves the window by the site and these buttons too; over it they start that
+    /// themselves. Back and Forward are held for their pages, and the space and ⋯ open on the press.
+    private func refreshDragging() {
+        let moves = isOverPage && !isDocked
+        let controls: [InteractiveView] = [title, reloadButton, siteButton, wholePageButton, pinButton, copyButton, openButton]
+        for control in controls {
+            control.onDragStart = moves ? { [weak self] press in
+                guard let window = self?.window, window.dragMovesWindow else { return false }
+                window.performDrag(with: press)
+                return true
+            } : nil
+        }
+    }
+
+    /// A button that's off is the empty strip then, as it is above the page.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let hit = super.hitTest(point)
+        guard isOverPage, !isDocked, let control = hit as? InteractiveView, !control.isEnabled, !control.holdOpensMenu else { return hit }
+        return self
+    }
+
+    /// Over a page AppKit hands on what the strip doesn't take to that page, and moves the window by none of it:
+    /// the strip is the title bar here (#1058).
+    override func mouseDown(with event: NSEvent) {
+        guard isOverPage else { super.mouseDown(with: event); return }
+        if !isDocked { window?.titleBarMouseDown(event) }
+    }
+
+    override func mouseDragged(with event: NSEvent) { if !isOverPage { super.mouseDragged(with: event) } }
+    override func mouseUp(with event: NSEvent) { if !isOverPage { super.mouseUp(with: event) } }
+    override func rightMouseDown(with event: NSEvent) { if !isOverPage { super.rightMouseDown(with: event) } }
+    override func rightMouseDragged(with event: NSEvent) { if !isOverPage { super.rightMouseDragged(with: event) } }
+    override func rightMouseUp(with event: NSEvent) { if !isOverPage { super.rightMouseUp(with: event) } }
+    override func otherMouseDown(with event: NSEvent) { if !isOverPage { super.otherMouseDown(with: event) } }
+    override func otherMouseDragged(with event: NSEvent) { if !isOverPage { super.otherMouseDragged(with: event) } }
+    override func otherMouseUp(with event: NSEvent) { if !isOverPage { super.otherMouseUp(with: event) } }
+
+    // MARK: Narrow strips
+
+    /// The strip a window of its own always keeps free to drag it by, wherever the buttons end.
+    static let narrowestDrag: CGFloat = Tokens.Space.x6
+    /// Open in goes into More before its words get shorter than this.
+    static let narrowestOpen: CGFloat = Tokens.Space.x12 * 2
+    /// A docked Mini moves with its page, so its strip needs no room to drag it by.
+    var isDocked = false {
+        didSet {
+            guard isDocked != oldValue else { return }
+            refreshDragging()
+            needsLayout = true
+        }
+    }
+    private var dragRoom: CGFloat { isDocked ? Tokens.Space.x2 : Self.narrowestDrag }
+    /// The buttons the strip has no room for, in its menu under ⋯, as a split pane's strip has them.
+    let moreButton = TitlebarStrip.button("ellipsis", toolTip: String(localized: "More", comment: "Tooltip of a button in the strip on top of each page of a narrow split view: opens a menu with the split's buttons that don't fit."))
+    private var folded: Set<ObjectIdentifier> = []
+    /// The strip is too narrow for all three traffic lights beside More: only the close button stays.
+    private(set) var showsOnlyClose = false
+    var onShowsOnlyCloseChange: (() -> Void)?
+
+    func isFolded(_ button: NSView) -> Bool { folded.contains(ObjectIdentifier(button)) }
+
+    /// Whether a button has a place in the strip now.
+    private func isPlaced(_ button: NSView) -> Bool {
+        button === moreButton ? showsMore : isOffered(button) && !isFolded(button)
+    }
+
+    /// Whether this Mini has the button at all, in the strip or in More.
+    private func isOffered(_ button: NSView) -> Bool {
+        if button === pinButton { return !hidesPin }
+        if button === wholePageButton { return showsWholePage }
+        if button === backButton || button === forwardButton { return !hidesHistory }
+        if button === reloadButton || button === siteButton || button === copyButton { return !isLinkPreview }
+        return true
+    }
+    private var showsMore = false
+
+    override var leadingControlsX: CGFloat {
+        guard showsOnlyClose, trafficLightsWidth > 0 else { return super.leadingControlsX }
+        return super.leadingControlsX - trafficLightsWidth + (windowChromeMetrics?.trafficLightHeight ?? WindowChromeMetrics.fallbackTrafficLightHeight)
+    }
+
+    /// Puts buttons into More, the least needed first, until the strip has its room to drag. A Mini keeping part of a
+    /// page in view gives up Open in before the way back to the whole page.
+    private func foldControls(rightInset: CGFloat) {
+        let order: [NSView] = showsWholePage
+            ? [copyButton, pinButton, forwardButton, openButton, reloadButton, siteButton, backButton, wholePageButton]
+            : [copyButton, pinButton, forwardButton, reloadButton, siteButton, backButton, openButton]
+        let hadOnlyClose = showsOnlyClose
+        defer { if showsOnlyClose != hadOnlyClose { onShowsOnlyCloseChange?() } }
+        folded = []
+        showsMore = false
+        showsOnlyClose = false
+        for button in order where isOffered(button) && freeRoom(rightInset: rightInset) < dragRoom {
+            folded.insert(ObjectIdentifier(button))
+            showsMore = true
+        }
+        if freeRoom(rightInset: rightInset) < dragRoom, !isDocked { showsOnlyClose = true }
+        // Narrower than any strip can hold: the room to drag stays, and the menu bar has the rest.
+        if showsMore, freeRoom(rightInset: rightInset) < Tokens.Space.x5 { showsMore = false }
+        for button in [backButton, forwardButton, reloadButton] { button.isHidden = !isPlaced(button) }
+    }
+
+    /// The room left between the strip's leading and trailing buttons, with Open in at its narrowest.
+    private func freeRoom(rightInset: CGFloat) -> CGFloat {
+        let step = Tokens.Pane.stripButton + Tokens.Pane.stripGap
+        let leading = [popupClose, popupExpand, expandButton].filter { !$0.isHidden }.count + [backButton, forwardButton, reloadButton].filter { isPlaced($0) }.count
+        let start = leading > 0 ? leadingControlsX + CGFloat(leading) * step - Tokens.Pane.stripGap : leadingControlsX - Tokens.Space.x2
+        let icons = [wholePageButton, siteButton, pinButton, copyButton, moreButton].filter { isPlaced($0) }.count
+        var end = bounds.width - rightInset - max(0, CGFloat(icons) * step - Tokens.Pane.stripGap)
+        if isPlaced(openButton) {
             openButton.showsKeys = false
-            place()
+            end -= min(openButton.fittingWidth, Self.narrowestOpen) + (icons > 0 ? Tokens.Space.x2 : 0)
+            openButton.showsKeys = wantsKeys
+        }
+        return end - start
+    }
+    private var wantsKeys = true
+
+    /// What More holds: the folded buttons in the strip's order, each doing what it does there, and Minimize while
+    /// its light is away.
+    func foldedMenu() -> NSMenu {
+        func item(_ button: IconButton, title: String, _ action: Selector? = nil) -> NSMenuItem {
+            let item = SidebarMenus.Item(title, symbol: button.symbol, enabled: button.isEnabled) { [weak button] in
+                if let button, let event = NSApp.currentEvent { button.onClick?(event) }
+            }
+            return action.map { SidebarMenus.withShortcut(item, of: $0) } ?? item
+        }
+        var page: [NSMenuItem] = [], window: [NSMenuItem] = []
+        if isFolded(backButton) {
+            page.append(item(backButton, title: String(localized: "Back", comment: "Tooltip of the sidebar's back button."), #selector(MiniWindowController.goBack(_:))))
+        }
+        if isFolded(forwardButton) {
+            page.append(item(forwardButton, title: String(localized: "Forward", comment: "Tooltip of the sidebar's forward button."), #selector(MiniWindowController.goForward(_:))))
+        }
+        if isFolded(reloadButton) { page.append(item(reloadButton, title: reloadButton.toolTip ?? "")) }
+        if isFolded(wholePageButton), showsWholePage { window.append(item(wholePageButton, title: wholePageButton.toolTip ?? "")) }
+        if isFolded(siteButton) { window.append(item(siteButton, title: siteButton.toolTip ?? "")) }
+        if isFolded(pinButton), !hidesPin {
+            let pin = item(pinButton, title: KeepOnTop.title)
+            pin.state = pinButton.showsFillAtRest ? .on : .off
+            window.append(pin)
+        }
+        if isFolded(copyButton) {
+            window.append(item(copyButton, title: String(localized: "Copy Link", comment: "Edit menu item."), #selector(MiniWindowController.copyPageURL(_:))))
+        }
+        var last: [NSMenuItem] = []
+        if isFolded(openButton) {
+            last.append(SidebarMenus.withShortcut(SidebarMenus.Item(openButton.title, symbol: "macwindow", enabled: openButton.isEnabled) { [weak self] in
+                if let self, let event = NSApp.currentEvent { self.openButton.onClick?(event) }
+            }, of: #selector(MiniWindowController.openDocument(_:))))
+        }
+        if showsOnlyClose {
+            last.append(SidebarMenus.Item(String(localized: "Minimize", comment: "Window menu item."), symbol: "minus") { [weak self] in
+                self?.window?.miniaturize(nil)
+            })
+        }
+        return SidebarMenus.menu([page, window, last])
+    }
+
+    /// Zigzag's own menu where the window has room for it; in a smaller window the system's, which can reach past it.
+    private func showMore() {
+        if let open = MenuPanel.current, open.anchor === moreButton { open.close(); return }
+        let menu = foldedMenu()
+        let room = Tokens.Metric.miniWindowMinSize
+        moreButton.isSelected = true
+        if let size = window?.frame.size, size.width >= room.width, size.height >= room.height {
+            MenuPanel.show(MenuPanel.entries(from: menu), from: moreButton) { [weak self] in self?.moreButton.isSelected = false }
+        } else {
+            menu.popUp(positioning: nil, at: NSPoint(x: 0, y: moreButton.bounds.maxY + Tokens.Space.x1), in: moreButton)
+            moreButton.isSelected = false
         }
     }
 
     /// Places the strip's controls for the current width and state.
     private func place() {
+        openButton.showsKeys = wantsKeys
         // Every button and pill is the address's height, as far from the strip's top and bottom as from each other.
         let h = Tokens.Pane.addressHeight, b = Tokens.Pane.stripButton, gap = Tokens.Pane.stripGap
         let y = round((bounds.height - h) / 2)
+        foldControls(rightInset: y)
         // Back, forward and reload right after the lights, as in an installed app's strip.
-        let leadingEnd = placeLeadingControls([expandButton, backButton, forwardButton, reloadButton], y: y, size: b, gap: gap)
-        let left = leadingEnd + Tokens.Space.x2
+        let leading: [NSView] = [popupClose, popupExpand, expandButton, backButton, forwardButton, reloadButton]
+        let leadingEnd = placeLeadingControls(leading, y: y, size: b, gap: gap)
+        let left = leading.contains { !$0.isHidden } ? leadingEnd + Tokens.Space.x2 : leadingControlsX
         // Open in sits in the window's top right corner concentric with it: as far in from the right edge as from the
         // top, a pill whose curve runs alongside the window's own (`MiniOpenButton`).
         let right = bounds.width - y
-        let icons = b * 3 + gap * 2 + Tokens.Space.x2 + (showsWholePage ? b + gap : 0)
+        // Site Controls first of the strip's end, as it ends the address in a browser window. Only a Mini keeping part
+        // of the page in view has anything to go back to (#784), left of Site Controls in a slot of its own.
+        let icons = [wholePageButton, siteButton, pinButton, copyButton, moreButton].filter { isPlaced($0) }
+        let iconsWidth = icons.isEmpty ? 0 : CGFloat(icons.count) * (b + gap) - gap
         // Narrow, the shortcut goes first, then the space's name shortens.
         let chipRoom = hidesSpaceChip ? 0 : spaceChip.fittingWidth
-        if right - left < chipRoom + icons + openButton.fittingWidth + Tokens.Space.x4 { openButton.showsKeys = false }
-        let openWidth = min(openButton.fittingWidth, max(0, right - left - icons))
+        let opens = isPlaced(openButton)
+        let besideOpen = opens && !icons.isEmpty ? Tokens.Space.x2 : 0
+        if right - left < chipRoom + iconsWidth + besideOpen + openButton.fittingWidth + Tokens.Space.x4 + dragRoom { openButton.showsKeys = false }
+        let openRoom = right - left + Tokens.Space.x2 - dragRoom - iconsWidth - besideOpen
+        let openWidth = opens ? min(openButton.fittingWidth, max(0, openRoom)) : 0
         openButton.frame = NSRect(x: right - openWidth, y: y, width: openWidth, height: h)
-        copyButton.frame = NSRect(x: openButton.frame.minX - Tokens.Space.x2 - b, y: y, width: b, height: b)
-        pinButton.frame = NSRect(x: copyButton.frame.minX - gap - b, y: y, width: b, height: b)
-        // Site Controls first of the strip's end, as it ends the address in a browser window.
-        // Docked, the pin is hidden: Site Controls takes its place beside Copy Link.
-        let beforeSite = hidesPin ? copyButton.frame.minX : pinButton.frame.minX
-        siteButton.frame = NSRect(x: beforeSite - gap - b, y: y, width: b, height: b)
-        // Only a Mini keeping part of the page in view has anything to go back to (#784). It sits left of Site
-        // Controls, in a slot of its own, so the live one never draws over the other.
-        wholePageButton.frame = NSRect(x: siteButton.frame.minX - gap - b, y: y, width: b, height: b)
-        let buttons = (showsWholePage ? wholePageButton : siteButton).frame.minX
+        var x = right - openWidth - besideOpen
+        for button in icons.reversed() {
+            button.frame = NSRect(x: x - b, y: y, width: b, height: b)
+            x -= b + gap
+        }
+        let buttons = icons.first?.frame.minX ?? openButton.frame.minX
         // At the narrowest the space's name gives way before anything overlaps; Open in still names the space. While
         // editing it also leaves the field its narrowest.
-        let field = isEditing ? Self.narrowestField + Tokens.Space.x2 : 0
+        let field = isEditing ? Self.narrowestField + Tokens.Space.x2 : max(0, dragRoom - Tokens.Space.x2)
         var chipWidth = max(0, min(spaceChip.fittingWidth, buttons - Tokens.Space.x2 - left - field))
         if hidesSpaceChip { chipWidth = 0 }
-        if chipWidth < Tokens.Space.x8 { chipWidth = 0 }
+        // Shortened, but never to a letter or two.
+        let shortest = min(spaceChip.fittingWidth, Tokens.Space.x16)
+        let dragSide = max(dragRoom, Tokens.Space.x2)
+        if favorsSite, !isEditing { chipWidth = min(chipWidth, max(shortest, buttons - Tokens.Space.x2 - left - siteRoom - dragSide)) }
+        if chipWidth < shortest { chipWidth = 0 }
         spaceChip.frame = NSRect(x: left, y: y, width: chipWidth, height: h)
         spaceChip.isHidden = hidesSpaceChip || chipWidth == 0
         // The site stays in the middle of the window, as wide on both sides as the room beside it allows; with too
         // little room it steps aside.
-        let titleRoom = centeredTitleRoom(leadingEnd: spaceChip.frame.maxX, trailingStart: buttons)
+        let titleStart = spaceChip.frame.maxX
+        // One side of it is always wide enough to drag the window by.
+        let titleRoom = min(centeredTitleRoom(leadingEnd: titleStart, trailingStart: buttons),
+                            max(0, max(bounds.midX - titleStart, buttons - bounds.midX) - dragRoom) * 2)
         var width = title.width(in: titleRoom)
+        var titleX = bounds.midX - width / 2
+        let start = chipWidth > 0 ? spaceChip.frame.maxX : left - Tokens.Space.x2
+        if favorsSite, width < siteRoom {
+            // The site alone, as near the middle as its neighbors let it be, the room to drag on its roomier side.
+            let dragsBefore = bounds.midX - start >= buttons - bounds.midX
+            let least = start + (dragsBefore ? dragSide : Tokens.Space.x2)
+            let most = buttons - (dragsBefore ? Tokens.Space.x2 : dragSide)
+            width = min(siteRoom, max(0, most - least))
+            titleX = min(max(least, bounds.midX - width / 2), most - width)
+        }
         if width < Tokens.Space.x10 { width = 0 }
-        title.frame = NSRect(x: round(bounds.midX - width / 2), y: y, width: width, height: h)
+        title.frame = NSRect(x: round(titleX), y: y, width: width, height: h)
         // With no room it has no width, and its not-secure mark mustn't show over the buttons.
         title.alphaValue = width > 0 ? 1 : 0
         // Editing the address opens in the room between the space and Site Controls, centered on the window where it
         // can be, and never past either.
-        var fieldLeft = (chipWidth > 0 ? spaceChip.frame.maxX : left - Tokens.Space.x2) + Tokens.Space.x2
+        var fieldLeft = start + Tokens.Space.x2
         var fieldRight = buttons - Tokens.Space.x2
         // Too narrow even so: the buttons beside it step aside while you type, rather than lie under the field.
         let crowded = isEditing && fieldRight - fieldLeft < Self.narrowestField
-        for view in [wholePageButton, siteButton, pinButton, copyButton, openButton] as [NSView] {
-            view.isHidden = crowded || (view === pinButton && hidesPin) || (view === wholePageButton && !showsWholePage)
+        for view in [wholePageButton, siteButton, pinButton, copyButton, moreButton, openButton] as [NSView] {
+            view.isHidden = crowded || !isPlaced(view)
         }
         if crowded {
             spaceChip.isHidden = true
@@ -3638,7 +4200,7 @@ final class MiniStripView: TitlebarStrip {
     func debugHover(_ name: String) {
         let views: [String: InteractiveView] = ["back": backButton, "forward": forwardButton, "reload": reloadButton, "space": spaceChip,
                                                 "title": title, "site": siteButton, "whole": wholePageButton, "pin": pinButton,
-                                                "copy": copyButton, "open": openButton]
+                                                "copy": copyButton, "more": moreButton, "open": openButton]
         for (key, view) in views { view.isHovered = key == name }
     }
     #endif
@@ -3770,6 +4332,12 @@ final class MiniTitleView: InteractiveView {
         return chrome + ink
     }
 
+    /// Width that shows the site whole without the rest of its address, or the name of a page that has no site.
+    var siteWidth: CGFloat {
+        let font = label.font ?? Tokens.Font.body()
+        return chrome + (fullAddress.map { ceil(($0.host as NSString).size(withAttributes: [.font: font]).width) } ?? label.inkWidth)
+    }
+
     /// Non-text width: padding, plus the not-secure mark when shown.
     private var chrome: CGFloat { Self.pad * 2 + 2 + (mark.isHidden ? 0 : Tokens.Space.x3 + Tokens.Space.x1) }
 
@@ -3781,7 +4349,7 @@ final class MiniTitleView: InteractiveView {
         let font = label.font ?? Tokens.Font.body()
         func measure(_ text: String) -> CGFloat { ceil((text as NSString).size(withAttributes: [.font: font]).width) }
         guard FullAddress.shown(fullAddress, room: available - chrome, measure: measure) == .host else { return available }
-        return min(chrome + measure(fullAddress.host), available)
+        return min(siteWidth, available)
     }
 
     override func layout() {
@@ -3992,7 +4560,7 @@ final class MiniLinksNote: FloatingPanelView {
             : String(localized: "Glance, then get back to what you were doing. To keep the page, use this button or press \(keys).", comment: "Text of the note shown once in Zigzag Mini, the first time a link from another app opens there. The note points at the Open in button, which (like its keys, such as ⌘O) moves the page into a tab of a browser window.")
     }
     private let buttons = DialogButtons()
-    private let useTabs = PillButton(title: String(localized: "Use Tabs Instead", comment: "Button on the note shown the first time a link from another app opens in Zigzag Mini: links from other apps open as tabs from now on, and this page moves into a tab."), style: .quiet)
+    private let useTabs = PillButton(title: String(localized: "Use Tabs Instead", comment: "Button on the note shown the first time a link from another app opens in Zigzag Mini: links from other apps open as tabs from now on, and this page moves into a tab."), style: .plain)
     private let gotIt = PillButton(title: String(localized: "Got It", comment: "Button on the note shown the first time a link from another app opens in Zigzag Mini: puts the note away and keeps using Zigzag Mini."), style: .prominent)
     /// True for Use Tabs Instead.
     var onAnswer: ((Bool) -> Void)?
@@ -4004,7 +4572,8 @@ final class MiniLinksNote: FloatingPanelView {
     private var frameToken: NSObjectProtocol?
 
     private static let pad = CardOverThePage.pad
-    private static let width: CGFloat = 320
+    /// Room for the German answers side by side.
+    private static let width: CGFloat = 328
     /// From the window's edges.
     private static let margin = Tokens.Space.x2
 

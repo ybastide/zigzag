@@ -1123,12 +1123,6 @@
         "value": "%1$@ (%2$@)"
       }
     },
-    "%@ (System)": {
-      "stringUnit": {
-        "state": "translated",
-        "value": "%@ (Sistem)"
-      }
-    },
     "%@ afternoon": {
       "stringUnit": {
         "state": "translated",
@@ -1291,10 +1285,10 @@
         "value": "%@ bu sekmeyi kullanıyor"
       }
     },
-    "%@ isn’t a Safari export Zigzag can open. In Safari, choose File › Export Browsing Data, then choose the zip it makes.": {
+    "%@ isn’t a Safari export Zigzag can open. In Safari, choose File › Export Browsing Data to File, then choose the zip it makes.": {
       "stringUnit": {
         "state": "translated",
-        "value": "Seçilen dosya (%@), Zigzag’in açabileceği bir Safari dışa aktarımı değil. Safari’de Dosya › Gezinme Verilerini Dosyaya Aktar’ı seçin, sonra oluşturduğu zip dosyasını seçin."
+        "value": "Seçilen dosya (%@), Zigzag’in açabileceği bir Safari dışa aktarımı değil. Safari’de Dosya › Dolaşma Verilerini Dosyaya Aktar’ı seçin, sonra oluşturduğu zip dosyasını seçin."
       }
     },
     "%@ isn’t a password export Zigzag recognizes. Export a CSV from your password manager or browser and choose it.": {
@@ -1639,10 +1633,10 @@
         "value": "Chrome Web Store"
       }
     },
-    "Drag a tab out to make it a tab of its own.": {
+    "They’re nested under the tab they came from. Drag one out to make it a tab of its own.": {
       "stringUnit": {
         "state": "translated",
-        "value": "Bir sekmeyi dışarı sürükleyerek kendi başına bir sekme yapın."
+        "value": "Geldikleri sekmenin altında iç içe yer alırlar. Birini dışarı sürükleyerek kendi başına bir sekme yapın."
       }
     },
     "Firefox Add-ons": {
@@ -1987,6 +1981,34 @@
         }
       }
     },
+    "%lld passwords from %@ couldn’t be opened. Export your passwords from %@’s Passwords page as a CSV file, then choose it here.": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "%2$@ tarayıcısından %#@passwords@ açılamadı. Parolalarınızı %3$@ tarayıcısının Parolalar sayfasından CSV dosyası olarak dışa aktarın, sonra buradan seçin."
+      },
+      "substitutions": {
+        "passwords": {
+          "argNum": 1,
+          "formatSpecifier": "lld",
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%arg parola"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%arg parola"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "%lld passwords from %@ couldn’t be opened. Quit %@, then try again.": {
       "stringUnit": {
         "state": "translated",
@@ -2187,6 +2209,12 @@
       "stringUnit": {
         "state": "translated",
         "value": "Bir içerik engelleyici bu sayfanın yüklenmesine izin vermiyor. Siteye güveniyorsanız engelleyicide ona izin verin, sonra yeniden deneyin."
+      }
+    },
+    "Zigzag’s ad blocking or an extension doesn’t let this page load. If you trust the site, turn off Ad blocking in Site Controls or allow the site in the extension, then try again.": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "Zigzag’in reklam engellemesi veya bir genişletme bu sayfanın yüklenmesine izin vermiyor. Siteye güveniyorsanız Site Ayarları’nda “Reklam engelleme” seçeneğini kapatın veya genişletmede siteye izin verin, sonra yeniden deneyin."
       }
     },
     "A development site at localhost or 127.0.0.1 that uses its own certificate for https opens without the warning. Only for servers on this Mac, and only the certificate first shown.": {
@@ -2831,10 +2859,10 @@
         "value": "Dosyayı başka bir uygulama kullanıyor"
       }
     },
-    "Any address": {
+    "Any Address": {
       "stringUnit": {
         "state": "translated",
-        "value": "Herhangi bir adres"
+        "value": "Herhangi Bir Adres"
       }
     },
     "Any Space": {
@@ -3233,10 +3261,10 @@
         "value": "Zigzag’den çıkarken çerezleri temizle"
       }
     },
-    "Clear Cookies… and quitting leave its cookies alone, on http and https and every subdomain, so you stay signed in.": {
+    "This site and its subdomains keep their cookies when you clear cookies or quit, so you stay signed in.": {
       "stringUnit": {
         "state": "translated",
-        "value": "“Çerezleri Temizle…” ve çıkış, sitenin çerezlerine dokunmaz: http ve https üzerinde ve her alt alan adında, böylece oturumunuz açık kalır."
+        "value": "Çerezleri temizlediğinizde veya Zigzag’den çıktığınızda bu site ve alt alan adları çerezlerini korur, böylece oturumunuz açık kalır."
       }
     },
     "Clear Cookies… and quitting leave them alone, so you stay signed in.": {
@@ -3521,10 +3549,10 @@
         "value": "Gizlenen öğeler"
       }
     },
-    "Domain and subdomains": {
+    "Domain and Subdomains": {
       "stringUnit": {
         "state": "translated",
-        "value": "Alan adı ve alt alan adları"
+        "value": "Alan Adı ve Alt Alan Adları"
       }
     },
     "Edit Space Rule": {
@@ -3545,10 +3573,10 @@
         "value": "Bir ana makine ve yol girin, örneğin github.com/org1."
       }
     },
-    "Domain only": {
+    "Domain Only": {
       "stringUnit": {
         "state": "translated",
-        "value": "Yalnızca alan adı"
+        "value": "Yalnızca Alan Adı"
       }
     },
     "Matches pages on the exact hostname you enter (for example, github.com).": {
@@ -3581,10 +3609,10 @@
         "value": "Yalnızca %@ üzerindeki sayfalar."
       }
     },
-    "Path and subpaths": {
+    "Path and Subpaths": {
       "stringUnit": {
         "state": "translated",
-        "value": "Yol ve alt yollar"
+        "value": "Yol ve Alt Yollar"
       }
     },
     "Never used: %@ above covers all of it.": {
@@ -5799,10 +5827,10 @@
         "value": "İndirilenler"
       }
     },
-    "Downloads only": {
+    "Downloads Only": {
       "stringUnit": {
         "state": "translated",
-        "value": "Yalnızca indirmeler"
+        "value": "Yalnızca İndirmeler"
       }
     },
     "Drag a space to change its order.": {
@@ -5973,10 +6001,10 @@
         "value": "Uç nokta"
       }
     },
-    "Ends with": {
+    "Ends With": {
       "stringUnit": {
         "state": "translated",
-        "value": "Şununla biter"
+        "value": "Şununla Biter"
       }
     },
     "Enter Full Screen": {
@@ -6033,10 +6061,10 @@
         "value": "Geri kalan her şeyi Zigzag eskisi gibi kaydeder."
       }
     },
-    "Everything that came over is in your sidebar. You can bring more over anytime from Settings.": {
+    "You can bring more over anytime from Settings.": {
       "stringUnit": {
         "state": "translated",
-        "value": "Aktarılan her şey kenar çubuğunuzda. Daha fazlasını istediğiniz zaman Ayarlar’dan aktarabilirsiniz."
+        "value": "Daha fazlasını istediğiniz zaman Ayarlar’dan aktarabilirsiniz."
       }
     },
     "Everything was already here.": {
@@ -7321,10 +7349,10 @@
         "value": "Bağlantı kopyalandı"
       }
     },
-    "Links and downloads": {
+    "Links and Downloads": {
       "stringUnit": {
         "state": "translated",
-        "value": "Bağlantılar ve indirmeler"
+        "value": "Bağlantılar ve İndirmeler"
       }
     },
     "Links from Mail, Messages and other apps will open here.": {
@@ -7343,6 +7371,12 @@
       "stringUnit": {
         "state": "translated",
         "value": "Diğer uygulamalardan gelen bağlantılar sekme olarak açılır."
+      }
+    },
+    "Loading the site’s icon…": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "Sitenin simgesi yükleniyor…"
       }
     },
     "Loading…": {
@@ -7403,6 +7437,12 @@
       "stringUnit": {
         "state": "translated",
         "value": "Genişletmeleri Yönet…"
+      }
+    },
+    "Manage Passwords": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "Parolaları Yönet"
       }
     },
     "Markdown link copied": {
@@ -8047,12 +8087,6 @@
         "value": "Bu Mac’te başka tarayıcı bulunamadı"
       }
     },
-    "No other browsers with something to bring were found on this Mac.": {
-      "stringUnit": {
-        "state": "translated",
-        "value": "Bu Mac’te aktarılacak bir şeyi olan başka tarayıcı bulunamadı."
-      }
-    },
     "No pages in your history match “%@”.": {
       "stringUnit": {
         "state": "translated",
@@ -8179,7 +8213,7 @@
         "value": "Her şey henüz aktarılmadı."
       }
     },
-    "Not in the Chrome Web Store any more.": {
+    "Not in the Chrome Web Store anymore.": {
       "stringUnit": {
         "state": "translated",
         "value": "Artık Chrome Web Store’da yok."
@@ -8315,12 +8349,6 @@
       "stringUnit": {
         "state": "translated",
         "value": "Şu an çalıyor: %@"
-      }
-    },
-    "Now you’re searching on YouTube": {
-      "stringUnit": {
-        "state": "translated",
-        "value": "Şimdi YouTube’da arama yapıyorsunuz"
       }
     },
     "OK": {
@@ -9229,10 +9257,10 @@
         "value": "Bu Sayfayı Sabitle"
       }
     },
-    "Pin the sites you use": {
+    "Choose your favorite sites": {
       "stringUnit": {
         "state": "translated",
-        "value": "Kullandığınız siteleri sabitleyin"
+        "value": "Favori sitelerinizi seçin"
       }
     },
     "Pin this page": {
@@ -10505,10 +10533,10 @@
         "value": "Betikler"
       }
     },
-    "Scripts and apps you allow in Privacy & Security › Automation can then read and change any page you have open, signed in or not. Never in private windows.": {
+    "Scripts and apps you allow in System Settings › Privacy & Security › Automation can then read and change any page you have open, signed in or not. Never in private windows.": {
       "stringUnit": {
         "state": "translated",
-        "value": "Gizlilik ve Güvenlik › Otomasyon bölümünde izin verdiğiniz betikler ve uygulamalar, açık olan her sayfayı, oturum açılmış olsun olmasın, okuyabilir ve değiştirebilir. Özel pencerelerde asla."
+        "value": "Sistem Ayarları › Gizlilik ve Güvenlik › Otomasyon bölümünde izin verdiğiniz betikler ve uygulamalar, açık olan her sayfayı, oturum açılmış olsun olmasın, okuyabilir ve değiştirebilir. Özel pencerelerde asla."
       }
     },
     "Scripts can run JavaScript only in web pages.": {
@@ -11411,10 +11439,10 @@
         "value": "Burada sıfırdan başlar: başka bir profilde sakladığı hiçbir şey gelmez."
       }
     },
-    "Starts with": {
+    "Starts With": {
       "stringUnit": {
         "state": "translated",
-        "value": "Şununla başlar"
+        "value": "Şununla Başlar"
       }
     },
     "Stay signed in to your sites": {
@@ -11723,10 +11751,10 @@
         "value": "Bir stil için fazla uzun. 100 KB altında tutun."
       }
     },
-    "With this on, the first file a site sends asks whether it may. A site you allow keeps its answer; with this off, downloads save as they always did.": {
+    "Zigzag asks before saving the first file a site sends. When off, files save without asking.": {
       "stringUnit": {
         "state": "translated",
-        "value": "Bu açıkken, bir sitenin gönderdiği ilk dosya izin ister. İzin verdiğiniz bir site yanıtını korur; kapalıyken indirmeler eskisi gibi kaydedilir."
+        "value": "Zigzag, bir sitenin gönderdiği ilk dosyayı kaydetmeden önce sorar. Kapalıyken dosyalar sorulmadan kaydedilir."
       }
     },
     "Back, forward, reload and the address in a bar above the page instead of in the sidebar. Autohide puts the bar away as you scroll down, and brings it back when you scroll up or point at the window’s top.": {
@@ -12095,7 +12123,7 @@
         "value": "Bu genişletme burada değil"
       }
     },
-    "This extension isn’t in the Chrome Web Store any more.": {
+    "This extension isn’t in the Chrome Web Store anymore.": {
       "stringUnit": {
         "state": "translated",
         "value": "Bu genişletme artık Chrome Web Store’da değil."
@@ -12302,7 +12330,13 @@
     "To bring over Safari’s bookmarks and history, export them from Safari (File › Export Browsing Data to File) and choose that file here. Nothing else needs your permission.": {
       "stringUnit": {
         "state": "translated",
-        "value": "Safari’nin yer işaretlerini ve geçmişini aktarmak için bunları Safari’den dışa aktarın (Dosya › Gezinme Verilerini Dosyaya Aktar) ve o dosyayı burada seçin. Başka hiçbir şey için izniniz gerekmez."
+        "value": "Safari’nin yer işaretlerini ve geçmişini aktarmak için bunları Safari’den dışa aktarın (Dosya › Dolaşma Verilerini Dosyaya Aktar) ve o dosyayı burada seçin. Başka hiçbir şey için izniniz gerekmez."
+      }
+    },
+    "To search YouTube from here": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "Buradan YouTube’da arama yapmak için"
       }
     },
     "To separate them, press %@": {
@@ -13365,12 +13399,6 @@
         "value": "Başkalarının Çalışmaları"
       }
     },
-    "Works in Zigzag": {
-      "stringUnit": {
-        "state": "translated",
-        "value": "Zigzag’de çalışır"
-      }
-    },
     "Write down any recovery phrases first. This can’t be undone.": {
       "stringUnit": {
         "state": "translated",
@@ -13563,10 +13591,10 @@
         "value": "Çevrimdışısınız"
       }
     },
-    "You’re signed in to your sites here too, and everything else is in your sidebar. You can bring more over anytime from Settings.": {
+    "You’re signed in to your sites here too. You can bring more over anytime from Settings.": {
       "stringUnit": {
         "state": "translated",
-        "value": "Sitelerdeki girişleriniz de burada açık ve geri kalan her şey kenar çubuğunuzda. Daha fazlasını istediğiniz zaman Ayarlar’dan aktarabilirsiniz."
+        "value": "Sitelerdeki girişleriniz burada da açık. Daha fazlasını istediğiniz zaman Ayarlar’dan aktarabilirsiniz."
       }
     },
     "Zap Element": {
@@ -13617,7 +13645,7 @@
         "value": "Zigzag bu dosyayı okuyamıyor"
       }
     },
-    "Zigzag can’t read your card. Allow it in System Settings › Privacy › Contacts, and set My Card in Contacts.": {
+    "Zigzag can’t read your card. Allow it in System Settings › Privacy & Security › Contacts, and set My Card in Contacts.": {
       "stringUnit": {
         "state": "translated",
         "value": "Zigzag kartınızı okuyamıyor. Sistem Ayarları › Gizlilik ve Güvenlik › Kişiler’de buna izin verin ve Kişiler’de Kartım’ı ayarlayın."
@@ -14727,19 +14755,19 @@
         "value": "Sayfayı Sabitle"
       }
     },
-    "The page is pinned in %@. Add to Favorites shows it in all of the profile’s spaces instead.": {
+    "Pins the page in %@. Add to Favorites shows it in all of the profile’s spaces instead.": {
       "stringUnit": {
         "state": "translated",
         "value": "Sayfa “%@” Space’inde sabitlenir. “Favorilere Ekle” bunun yerine onu profilin tüm Space’lerinde gösterir."
       }
     },
-    "The group is pinned in %@ as a folder, with all of its tabs.": {
+    "Pins the group in %@ as a folder, with all of its tabs.": {
       "stringUnit": {
         "state": "translated",
         "value": "Grup, “%@” Space’inde, tüm sekmeleriyle bir klasör olarak sabitlenir."
       }
     },
-    "The split view is pinned in %@. Add to Favorites shows it in all of the profile’s spaces instead.": {
+    "Pins the split view in %@. Add to Favorites shows it in all of the profile’s spaces instead.": {
       "stringUnit": {
         "state": "translated",
         "value": "Bölünmüş görünüm “%@” Space’inde sabitlenir. “Favorilere Ekle” bunun yerine onu profilin tüm Space’lerinde gösterir."
@@ -14979,7 +15007,7 @@
         "value": "Akış çok büyük."
       }
     },
-    "The feed isn’t there any more.": {
+    "The feed isn’t there anymore.": {
       "stringUnit": {
         "state": "translated",
         "value": "Akış artık yok."
@@ -15651,7 +15679,7 @@
         "value": "kamera veya mikrofon kullanıyor"
       }
     },
-    "“%@” isn’t there any more": {
+    "“%@” isn’t there anymore": {
       "stringUnit": {
         "state": "translated",
         "value": "“%@” artık yok"

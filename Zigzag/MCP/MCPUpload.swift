@@ -10,6 +10,14 @@ nonisolated enum MCPUploadFiles {
     static let maxBytes = maxMegabytes * 1_024 * 1_024
     /// How long the tool waits for the person to answer.
     static let answerWait: TimeInterval = 50
+    /// Kept of the tool's time for reading the files and handing them to the page.
+    static let uploadTime: TimeInterval = 5
+
+    /// How long the person has in a call that began at `start`: less after a slow page, so the question never outlasts
+    /// the call.
+    static func answerTime(since start: Date, now: Date = Date()) -> TimeInterval {
+        max(0, min(answerWait, MCPEndpoint.toolTimeout - uploadTime - now.timeIntervalSince(start)))
+    }
 
     struct File: Equatable, Sendable {
         /// Where it really is, symlinks followed.
@@ -166,8 +174,8 @@ nonisolated enum MCPUploadText {
     static func declined(site: String) -> String {
         "The person didn't allow the upload to \(site). Don't try again unless they ask you to."
     }
-    static func unanswered(site: String) -> String {
-        "The person didn't answer in \(Int(MCPUploadFiles.answerWait)) seconds, so nothing was uploaded to \(site). Lacet asks on the tab itself, so they see it when the tab is in front of them: ask them to look, then try again."
+    static func unanswered(site: String, after wait: TimeInterval) -> String {
+        "The person didn't answer in \(Int(wait.rounded())) seconds, so nothing was uploaded to \(site). Lacet asks on the tab itself, so they see it when the tab is in front of them: ask them to look, then try again."
     }
     static let siteChanged = "The tab went to another page while the person was asked, so nothing was uploaded. Take a new snapshot."
     /// The click landed on a file input.
@@ -190,34 +198,50 @@ enum MCPUpload {
     #endif
 
     /// The card on the tab: the app, the site and the files. Neither answer is the default, Escape is Don't Allow,
-    /// and Allow takes no click for its first second. Allowed with the box checked, the app uploads to the site
-    /// without asking until Zigzag quits.
-    static func ask(client: MCPClient, origin: String, site: String, files: [MCPUploadFiles.File], tab: Tab, in controller: BrowserWindowController) async -> Answer {
+    /// and Allow takes no click for its first second. Uploads of different files each have their own card, one after the
+    /// other. Allowed with the box checked, the app uploads to the site without asking until Zigzag quits.
+    /// The card goes, and nothing is kept, once the app may no longer use the tab (`mayUse`).
+    static func ask(client: MCPClient, origin: String, site: String, files: [MCPUploadFiles.File], tab: Tab, in controller: BrowserWindowController,
+                    wait: TimeInterval = MCPUploadFiles.answerWait, mayUse: @escaping () -> Bool) async -> Answer {
         if AgentControl.shared.mayUpload(client, to: origin) { return .allowed }
+        let names = files.map(\.name)
         #if DEBUG
-        if let testAnswer { return testAnswer(site, files.map(\.name)) }
+        if let testAnswer { return testAnswer(site, names) }
         #endif
         let cancellation = QuestionCancellation()
         let timer = Task { @MainActor in
-            try? await Task.sleep(for: .seconds(MCPUploadFiles.answerWait))
+            try? await Task.sleep(for: .seconds(wait))
             if !Task.isCancelled { cancellation.cancel() }
         }
         defer { timer.cancel() }
-        let answer = await PermissionPrompt.ask(host: site, origin: origin, answerKey: answerKey(origin: origin, files: files),
+        // Don't ask again, checked on a card before this one, answers this one too; Stop or Take Back ends it.
+        let control = AgentControl.shared.changed.observe {
+            if AgentControl.shared.mayUpload(client, to: origin) || !mayUse() { cancellation.cancel() }
+        }
+        defer { control.cancel() }
+        let answer = await PermissionPrompt.ask(host: site, origin: origin, answerKey: answerKey(client: client, origin: origin, files: files),
                                                 what: "", symbol: "arrow.up.doc", in: controller, tab: tab,
-                                                title: MCPUploadWords.question(app: client.name, site: site, files: files.map(\.name)),
+                                                title: MCPUploadWords.question(app: client.name, site: site, files: names),
                                                 actions: [.deny, .allow], canRemember: true, rememberTitle: MCPUploadWords.remember,
-                                                detail: MCPUploadWords.detail(site: site, files: files), detailLines: 4, cancellation: cancellation,
-                                                hasDefault: false, allowDelay: SignInCard.allowDelay)
-        guard let answer else { return cancellation.isCancelled ? .unanswered : .declined }
-        guard answer.action == PermissionAction.allow.id else { return .declined }
-        if answer.remember { AgentControl.shared.allowUploads(client, to: origin) }
-        return .allowed
+                                                detail: MCPUploadWords.detail(site: site, files: files), showsEveryLine: true, wrapsDetail: files.count == 1,
+                                                cancellation: cancellation, hasDefault: false, allowDelay: SignInCard.allowDelay,
+                                                // Lost before it was asked, or while it waited behind another: no card.
+                                                answered: { mayUse() ? nil : PermissionAnswer(action: PermissionAction.deny.id, remember: false) },
+                                                onAnswer: { answer in
+                                                    guard answer.action == PermissionAction.allow.id, answer.remember, mayUse() else { return }
+                                                    AgentControl.shared.allowUploads(client, to: origin)
+                                                })
+        guard mayUse() else { return .declined }
+        guard let answer else {
+            guard cancellation.isCancelled else { return .declined }
+            return AgentControl.shared.mayUpload(client, to: origin) ? .allowed : .unanswered
+        }
+        return answer.action == PermissionAction.allow.id ? .allowed : .declined
     }
 
-    /// Two uploads share one card only when they're the same files.
-    static func answerKey(origin: String, files: [MCPUploadFiles.File]) -> String {
-        ([origin] + files.map(\.url.path)).joined(separator: "\n")
+    /// Asks that may share one card and its answer: the same app, site and files by their real paths.
+    static func answerKey(client: MCPClient, origin: String, files: [MCPUploadFiles.File]) -> String {
+        ([client.key, origin] + files.map(\.url.path)).joined(separator: "\0")
     }
 }
 
@@ -237,10 +261,10 @@ enum MCPUploadWords {
         return String(localized: "Let \(name) upload these files to \(site)", comment: "Question on the card when an AI app wants to upload several files from your Mac to a site; a question mark follows, and the files' names are listed under it. Placeholders: the app's name as it gives it, the site, like example.com.")
     }
 
-    /// Under the question: the files by name, or with one, the site and where the file really is.
+    /// Under the question: the files by name, one a line, or with one, the site and where the file really is.
     static func detail(site: String, files: [MCPUploadFiles.File]) -> String? {
         if files.count == 1, let file = files.first { return site + "\n" + location(file.url.path) }
-        return files.isEmpty ? nil : files.map { clipped($0.name) }.joined(separator: ", ")
+        return files.isEmpty ? nil : files.map { whole($0.name) }.joined(separator: "\n")
     }
 
     /// The path with ~ for your home folder, a long one cut in its middle so its start and the file's name stay.
@@ -253,8 +277,12 @@ enum MCPUploadWords {
         String(localized: "Don’t ask again for this site until Zigzag quits", comment: "Checkbox on the card where an AI app wants to upload files to a site: allowed, the same app uploads to this site without asking until you quit Zigzag.")
     }
 
+    /// A file's whole name on one line; no name is longer than 255.
+    private static func whole(_ name: String) -> String { MCPBrowser.plain(name, to: 255) }
+
+    /// A long name is cut in its middle: its ending says what kind of file it is.
     static func clipped(_ name: String) -> String {
-        let plain = MCPBrowser.plain(name)
-        return plain.count > 60 ? String(plain.prefix(59)) + "…" : plain
+        let name = whole(name)
+        return name.count > 60 ? String(name.prefix(30)) + "…" + String(name.suffix(29)) : name
     }
 }

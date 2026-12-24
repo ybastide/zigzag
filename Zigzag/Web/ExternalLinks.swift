@@ -13,47 +13,59 @@ enum ExternalLinks {
     private static let everyday: Set<String> = ["mailto", "tel", "facetime", "facetime-audio", "sms"]
     /// What's been asked this session, by site and scheme.
     struct Asked {
-        /// One question at a time: meeting pages fire the same link a few times while they wait, and two quick
-        /// clicks don't stack two questions.
-        var asking: Set<String> = []
+        /// Questions up or waiting, one at a time on a tab: meeting pages fire the same link a few times while they
+        /// wait, and two quick clicks don't stack two questions. Another tab's question doesn't count.
+        var asking: Set<Asking> = []
+        struct Asking: Hashable {
+            /// Site and scheme.
+            let key: String
+            /// The tab the card is on.
+            let tab: UUID?
+        }
         /// Asked and turned down this session: the page doesn't get to ask again until Zigzag restarts, unless you
         /// click a link or button for it.
         var declined: Set<String> = []
         /// Asked and put off (closed, or the tab moved on): not again from that site for a minute, so a page can't
         /// keep putting the question back up.
         var putOff: [String: Date] = [:]
-        /// When a page's "this time" answer last opened an app, by site and scheme, so it covers one launch rather
-        /// than a repeating link.
+        /// When an app last opened, by site and scheme, so a "this time" answer covers one launch rather than a
+        /// repeating link.
         var lastOpened: [String: Date] = [:]
         /// Same gap as for questions.
         static let repeatGap: TimeInterval = 10
 
-        /// Whether a "this time" answer may open the app again now; records the open. Clicks don't come here, they
-        /// open every time.
+        /// Whether a "this time" answer may open the app again now; records the open. Clicks and typed addresses don't
+        /// come here, they open every time.
         mutating func mayOpenAgain(_ key: String, now: Date = Date()) -> Bool {
             if let last = lastOpened[key], now.timeIntervalSince(last) < Self.repeatGap { return false }
+            noteOpened(key, now: now)
+            return true
+        }
+
+        /// An app opened for `key`: the gap runs from here, a launch you answered or clicked for included.
+        mutating func noteOpened(_ key: String, now: Date = Date()) {
             lastOpened[key] = now
             if lastOpened.count > 200 { lastOpened = lastOpened.filter { now.timeIntervalSince($0.value) < 60 } }
-            return true
         }
 
         /// Whether `key` may ask now. A page re-asking on its own after you put it off or chose Don't Open waits. A
         /// click asks even right after a put-off, since the click that dismissed one question (claude.ai asks on
         /// load, then its Open Claude button asks again) mustn't silence the next. Only a link click (`linkClick`)
         /// undoes Don't Open, because page scripts can ride on any click. `page` is the page's site, whose frames
-        /// share the gap (defaults to the key's site).
-        mutating func mayAsk(_ key: String, page: String? = nil, clickedHere: Bool, linkClick: Bool, now: Date = Date()) -> Bool {
-            guard !asking.contains(key) else { return false }
+        /// share the gap (defaults to the key's site). `tab` is the one the card would be on.
+        mutating func mayAsk(_ key: String, tab: UUID? = nil, page: String? = nil, clickedHere: Bool, linkClick: Bool, now: Date = Date()) -> Bool {
+            guard !asking.contains(Asking(key: key, tab: tab)) else { return false }
             if clickedHere {
                 if linkClick { declined.remove(key) } else if declined.contains(key) { return false }
                 putOff[key] = nil
                 return true
             }
             guard !declined.contains(key), putOff[key].map({ now > $0 }) ?? true else { return false }
-            // Unclicked asks: never while another question is up, and not again from the same page's site for a few
-            // seconds, so frames from many sites can't queue questions. Other sites aren't held up.
+            // Unclicked asks: never while the tab has another question, and not again from the same page's site for a
+            // few seconds, so frames from many sites can't queue questions. Other tabs and sites aren't held up.
             let site = page ?? String(key.prefix { $0 != "|" })
-            guard asking.isEmpty, lastOnItsOwn[site].map({ now.timeIntervalSince($0) >= Self.unaskedGap }) ?? true else { return false }
+            guard !asking.contains(where: { $0.tab == tab }),
+                  lastOnItsOwn[site].map({ now.timeIntervalSince($0) >= Self.unaskedGap }) ?? true else { return false }
             if lastOnItsOwn.count > 200 { lastOnItsOwn = lastOnItsOwn.filter { now.timeIntervalSince($0.value) < Self.unaskedGap } }
             lastOnItsOwn[site] = now
             return true
@@ -64,6 +76,8 @@ enum ExternalLinks {
         static let unaskedGap: TimeInterval = 10
     }
     private static var asked = Asked()
+    /// Opens the link's app. Tests set their own.
+    static var launch: (URL) -> Void = { _ = NSWorkspace.shared.open($0) }
 
     static func isExternal(_ url: URL) -> Bool {
         guard let scheme = url.scheme?.lowercased() else { return false }
@@ -76,9 +90,9 @@ enum ExternalLinks {
     /// on a meeting page); named in the question, never gets the page's saved answer, but the page's Block applies.
     /// `byYou`: typed in the address or command bar; opens without asking unless the site is Blocked.
     /// `sourceIsMainFrame`: asked by the page's own document. `fromPDF`: a PDF's link always asks and never opens at
-    /// once.
+    /// once. `inNewWindow`: a click's window.open, so its page stays where it is.
     static func open(_ url: URL, isMainFrame: Bool, isClick: Bool, linkClick: Bool? = nil, sourceIsMainFrame: Bool = true, from webView: WKWebView,
-                     asker: WKSecurityOrigin? = nil, byYou: Bool = false, fromPDF: Bool = false) {
+                     asker: WKSecurityOrigin? = nil, byYou: Bool = false, fromPDF: Bool = false, inNewWindow: Bool = false) {
         let scheme = url.scheme?.lowercased() ?? ""
         // Only a site installed as an app sends these, from its own small app: never a page.
         if scheme == WebAppLink.scheme { return }
@@ -133,13 +147,15 @@ enum ExternalLinks {
         let clickedHere = isClick && isMainFrame && webView.window != nil
         let everydayClick = isEverydayClick(clickedHere: clickedHere, linkClick: linkClick ?? isClick, sourceIsMainFrame: sourceIsMainFrame, fromPDF: fromPDF)
         func openApp() {
-            NSWorkspace.shared.open(url)
+            launch(url)
+            asked.noteOpened(key)
             // A sign-in in Zigzag Mini returning to the app that asked closes that window (#246).
-            MiniWindowController.pageOpenedApp(webView, isMainFrame: isMainFrame, linkClick: linkClick ?? isClick)
+            MiniWindowController.pageOpenedApp(webView, isMainFrame: isMainFrame, linkClick: inNewWindow || (linkClick ?? isClick))
         }
         let kept = stored()
-        // A "this time" answer covers one launch: script repeats are throttled like questions. Clicks always open.
-        if kept?.remember == false, !clickedHere, !asked.mayOpenAgain(key) { return }
+        // A "this time" answer covers one launch: script repeats are throttled like questions. Clicks and typed
+        // addresses always open.
+        if kept?.remember == false, !isClick, !byYou, !asked.mayOpenAgain(key) { return }
         switch verdict(byYou: byYou, clickedHere: everydayClick, scheme: scheme, stored: kept?.action) {
         case .block:
             Diagnostics.note("Blocked opening an app", site: host, "\(scheme):", isPrivate: !webView.configuration.websiteDataStore.isPersistent)
@@ -157,8 +173,11 @@ enum ExternalLinks {
         let pagePromptHost: PromptHost? = (webView.window?.windowController as? PromptHost)
             .flatMap { $0 is BrowserWindowController ? nil : $0 }
             ?? (owner?.host as? PromptHost).flatMap { $0 is BrowserWindowController ? nil : $0 }
-        guard let promptHost = pagePromptHost ?? controller, webView.window != nil || owner?.host != nil,
-              asked.mayAsk(key, page: pageOrigin ?? pageHost, clickedHere: clickedHere, linkClick: linkClick ?? isClick) else { return }
+        guard let promptHost = pagePromptHost ?? controller, webView.window != nil || owner?.host != nil else { return }
+        // The tab `PermissionPrompt.ask` puts the card on.
+        let asking = Asked.Asking(key: key, tab: (tab ?? promptHost.promptFrontTab)?.id)
+        guard asked.mayAsk(key, tab: asking.tab, page: pageOrigin ?? pageHost, clickedHere: clickedHere,
+                           linkClick: linkClick ?? isClick) else { return }
         let name = appName(app)
         // Private windows, popups included, never remember the answer.
         let isPrivate = !webView.configuration.websiteDataStore.isPersistent
@@ -166,7 +185,7 @@ enum ExternalLinks {
         // Nor is it from a PDF: Always Open there would let any PDF on the site open the app.
         let saves = Self.saves(isPrivate: isPrivate, origin: origin, canRemember: canRemember) && !fromPDF
         if !foreign { SitePermissions.noteAsked(.apps, origin: pageOrigin, isPrivate: isPrivate, profile: profile) }
-        asked.asking.insert(key)
+        asked.asking.insert(asking)
         // Ask over the page itself, in Mini or an app window, not a browser window behind it (claude.ai's Open Claude
         // did nothing in Mini). A pop-up's window comes forward so the question isn't hidden.
         if popup != nil { promptHost.window?.makeKeyAndOrderFront(nil) }
@@ -174,7 +193,7 @@ enum ExternalLinks {
             let answer = await ask(app: name, icon: NSWorkspace.shared.icon(forFile: app.path), origin: origin, answerKey: key,
                                    in: promptHost, tab: tab, canRemember: saves,
                                    answered: { stored().map { PermissionAnswer(action: $0.action, remember: $0.remember) } })
-            asked.asking.remove(key)
+            asked.asking.remove(asking)
             guard let answer else {
                 asked.putOff[key] = Date().addingTimeInterval(60)
                 return

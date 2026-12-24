@@ -25,9 +25,14 @@
   Test: ShutFolderClosedPinTests.aClosedPageStaysUnderItsShutFolderUntilYouLeaveTheSpace
   Test: EverydayFlowsTests.aClosedPinnedTabStaysWhereItShows
   Test: EverydayFlowsTests.aClosedFavoriteStaysInFavorites
+- ⌘W on a favorite that's open in another space too → you stay in the space you're in.
+  Test: TabCloseSelectionTests.aFavoriteUsedInTwoSpacesClosesInTheSpaceYouAreIn
+  Test: TabCloseSelectionTests.undoLeavesTheFavoriteYouAreOnInTheSpace
 - ⌘W on the last tab of a space → the space's most recent page, else the space shows empty.
   Test: TabCloseSelectionTests.closingTheLastTabGoesToTheSpacesRecentPageElseEmpty
   Test: EverydayFlowsTests.closingTheLastTabOfASpace
+- The tab a space was on closes or leaves for another space while you're elsewhere → going back shows the space's most recent tab, and the empty page only when it has none left.
+  Test: TabCloseSelectionTests.aSpaceWhoseTabLeftWhileYouWereElsewhereShowsItsMostRecent
 - A space showing empty → its card has the space's color or picture with the ZIGZAG wordmark from the first frame, served as Zigzag's own page; a private window's card is the plain private one, never the space's picture.
   Test: ViewportPageTests.aPrivateWindowIgnoresTheSpace
   Test: ViewportPageTests.theMarkIsTheNativeMarksSize
@@ -46,13 +51,94 @@
 - A page with changes it may lose (a beforeunload handler, after you've clicked or typed in it) → a link, a reload or ⌘W asks “Leave this page?”; Stay keeps the page and its tab as they were, Leave goes on.
   Test: LeavePageTests.aLinkAsksAndStayKeepsThePageLeaveFollowsIt
   Test: LeavePageTests.commandWAsksAndStayKeepsTheTab
+- A page that takes a while to say whether it may close (busy, or paused in the background) → it still gets to ask, up to two seconds; after Stay it never closes, however busy the Mac.
+  Test: LeavePageTests.aPageThatTakesLongerStillAsks
+  Test: LeavePageTests.aSlowPageWithNothingToLoseCloses
+  Test: LeavePageTests.aCloseAsWebKitsWaitRunsOutIsntTheAnswer
+  Test: LeavePageTests.aCloseRightAfterStayIsWebKitsOwn
+- Back in a tab a link opened, with nothing earlier in it (the button, its shortcut or a swipe), closes that tab → its page asks the same first; Stay keeps the tab where it was, in its split too.
+  Test: LeavePageTests.backToTheOpenerAsksAndStayKeepsTheTab
+  Test: LeavePageTests.backToTheOpenerFromAPageThatNeverAsksClosesAtOnce
 - Close a window whose tabs close with it → each such page asks the same, one at a time, its tab brought to the front; Stay keeps the window open.
   Test: LeavePageTests.closingTheWindowAsksAndStayKeepsItOpen
+- Quit an installed app from its Dock icon, or with Q in ⌘Tab, while its page would ask → its window comes forward and asks the same; Stay keeps it open and puts its Dock icon back. A page that doesn't ask closes at once.
+  Test: LeavePageTests.quittingAnInstalledAppFromItsDockIconAsksAndStayKeepsItOpen
+  Test: LeavePageTests.quittingAnInstalledAppWhosePageDoesntAskClosesIt
+- Close a window with a Mini over its page, or a private window with Zigzag Minis or pop-ups of its own → they close with it, so their pages ask the same, the Mini over the page first; Stay on any page keeps the window open. With nothing to lose, all close at once.
+  Test: LeavePageTests.closingTheWindowAsksTheMiniOverItsPageFirst
+  Test: LeavePageTests.closingAPrivateWindowAsksItsMinisAndPopUps
+  Test: LeavePageTests.aWindowWithNothingToLoseClosesAtOnceWithItsMini
+- Close several tabs at once (picked rows, Clear, Close Split View, Close Other Tabs, Close Tabs Below, Close Group, cards in the tab overview, a tab with tabs folded under it) → each such page asks the same, one at a time, its tab brought to the front; Stay keeps them all. After the last Leave they close as one ⌘Z, and the tab you were on is in front again if it stays, in the window you closed them from.
+  Test: LeavePageTests.everyWayToCloseSeveralAsksAndStayKeepsThemAll
+  Test: LeavePageTests.afterTheLastLeaveTheyCloseAsOneUndo
+  Test: LeavePageTests.aTabMovedAwayWhileAPageAsksIsntGoneBackTo
+  Test: LeavePageTests.aPageAskingInAnotherWindowGivesYoursBack
+- Close a tab, several or their window again while a page among them still asks, on a tab you've left → that tab comes back to the front with its question; nothing closes until you answer.
+  Test: LeavePageTests.closingAgainShowsTheQuestionStillWaiting
+- Close a tab, its window or a pop-up, or quit, while its page already asks “Leave this page?” for a link or a reload, behind another tab too → that question comes to the front, and nothing closes.
+  Test: LeavePageTests.aQuestionAlreadyUpShowsWhenItsTabCloses
+  Test: LeavePageTests.aQuestionAlreadyUpKeepsItsPopUpOpen
+- Close a tab, its window, a Mini or an installed app again another way, or quit, while the page is still deciding whether to ask → it asks once at most, and both go by the one answer.
+  Test: LeavePageTests.aSecondCloseWhileAPageDecidesGetsTheSameAnswer
+  Test: LeavePageTests.closingTheWindowWhileATabDecidesClosesBoth
+  Test: LeavePageTests.removingTwiceWhileAPageDecidesIsOneUndo
+  Test: LeavePageTests.leavingTheTabOfAMiniThatIsDecidingClosesIt
+  Test: LeavePageTests.commandTTwiceWhileAMiniDecidesOpensTheBar
+  Test: LeavePageTests.quittingAnInstalledAppThatIsClosingClosesIt
+- Go to another tab or space while a page you closed, or went Back from, is still deciding, and it closes without asking → you stay where you went.
+  Test: LeavePageTests.closingASlowPageLeavesYouWhereYouWent
+  Test: LeavePageTests.backFromASlowPageLeavesYouWhereYouWent
+- A page stops (a crash, low memory) while “Leave this page?” is up as it closes → the question goes, and its tab, window or pop-up stays, the page loading again.
+  Test: LeavePageTests.aPageThatStopsWhileItAsksStaysOpen
+  Test: LeavePageTests.aPageThatStopsWhileAMiniAsksFirstStaysOpen
+  Test: LeavePageTests.aCloseAfterAQuestionIsCalledOffIsWebKitsOwn
+- Close a page with its own alert, confirm or prompt up → the dialog goes unanswered, as with Cancel, and the page closes, or asks “Leave this page?” if it has changes it may lose.
+  Test: LeavePageTests.aPagesOwnDialogsGoAsItCloses
+  Test: LeavePageTests.aPopUpsOwnDialogsGoAsItCloses
+- Remove an open pinned page or favorite, from its menu or with ⌫ on picked rows → its page asks the same first; Stay keeps it where it was, open.
+  Test: LeavePageTests.removingAnOpenPinnedPageOrFavoriteAsksAndStayKeepsIt
+- A page that asks as it closes with the tab overview up → the overview goes and the page shows, with its question.
+  Test: LeavePageTests.aPageThatAsksUnderTheOverviewShows
+- ⌫ or ⌘W on a card in the tab overview → its tab closes and the arrow keys go on to the next card, or the one before at the end. Pressed again before its page has asked → no other tab closes.
+  Test: TabSwitcherGridTests.closingACardMovesTheArrowKeysOn
+  Test: LeavePageTests.closingACardAgainBeforeItsPageAsksClosesNothingElse
+- Close Duplicates in the tab overview closes several tabs → “Closed *N* tabs” with Undo, as closing picked cards says; a single one goes quietly.
+  Test: TabSwitcherGridTests.closingDuplicatesSaysHowManyWithUndo
+- Close a card in the tab overview (⌫, ⌘W or its ×), the tab you're on or another → the overview keeps the keyboard: the arrows, ⌫, Esc and typing go on there, never to the page under it.
+  Test: TabSwitcherGridTests.theOverviewKeepsTheKeyboardAsCardsClose
 - Quit → each such page in any window asks the same; Stay calls the quit off, and after Leave the Quit key's own “Quit Zigzag?” isn't asked too, unless files are downloading. Never when the Mac logs out, restarts or shuts down, nor for an update's restart.
-  No test yet.
+  Test: LeavePageTests.leavingAPageToQuitIsTheAnswerToQuitting
+  Test: LeavePageTests.quittingAsksTheMiniOverAPageOnceBeforeTheTabs
+  Test: LeavePageTests.aMiniThatAgreedToQuitAsksAgainWhenItCloses
+- Press the Quit key with Ask before quitting on and pages open that go without asking (a beforeunload handler on a page you haven't used) → “Quit Zigzag?” is asked.
+  Test: LeavePageTests.quittingPastAPageThatDoesntAskLeavesTheQuitKeyToAsk
+- Press the Quit key with the window in the Dock and Ask before quitting on → the window comes back out to ask.
+  Test: QuitDownloadsTests.theWindowThatAsksComesOutOfTheDock
+- Press the Quit key with Ask before quitting on and no browser window in sight → a Zigzag Mini, an installed app's window or a pop-up in sight asks, if it has room, before a window comes out of the Dock. With no window at all, Zigzag quits. In an installed app's own window the Quit key still quits only that app.
+  Test: QuitDownloadsTests.theQuitSheetFindsAWindowYouCanSee
+  Test: WebAppWindowTests.appMenuBarQuitsAndHidesTheAppAlone
+- Press the Quit key with another of Zigzag's questions up (Clear history, Restore…) → that one closes unanswered, as with Esc, and “Quit Zigzag?” is asked.
+  Test: QuitDownloadsTests.quittingOverAnotherQuestionCancelsItAndAsks
+- Press the Quit key again while “Quit Zigzag?” is up → Zigzag quits.
+  Test: QuitDownloadsTests.theQuitKeyAgainQuits
 - Close a tab whose page doesn't ask, or one you haven't used → it closes at once.
   Test: LeavePageTests.aPageThatNeverAsksClosesAtOnce
   Test: LeavePageTests.aPageNotUsedYetClosesWithoutAsking
+- A reload, Back or Zigzag loading a page again (its tab woken or restored, or its process ended) that would send a form again → asks “Send the form again?” first, in tabs and pop-ups. Send Again goes on. Cancel, or Stop, sends nothing and leaves the page as it was; with no page there to leave, the error page is in its place, saying the form wasn’t sent again; its Try Again opens the address without the form. Going elsewhere takes the question away.
+  Test: LeavePageTests.reloadingWhatAFormLedToAsksFirst
+  Test: LeavePageTests.goingBackToWhatAFormLedToAsksFirst
+  Test: LeavePageTests.stopOrGoingElsewhereTakesTheQuestionAway
+  Test: LeavePageTests.aPageThatStoppedAsksBeforeItSendsItsForm
+  Test: LeavePageTests.aSleepingTabAsksBeforeItSendsItsForm
+  Test: LeavePageTests.aPopUpAsksBeforeItSendsItsFormAgain
+- It asks while a PDF's viewer or Reader covers the page → the question is over that, Return and Esc answer it, and Cancel leaves the PDF or the article there. Close Reader meanwhile → the question is on the page.
+  Test: LeavePageTests.callingOffBackLeavesAPDFInItsViewer
+  Test: LeavePageTests.theQuestionShowsOverReader
+- Another page arrives while the one before still asks something (a message, a sign-in, which certificate to use) → its question goes with it, and one waiting behind that is never shown, in tabs and pop-ups. A proxy's sign-in stays, as other pages wait on it.
+  Test: DialogPasswordFixesTests.anotherPageTakesThePagesQuestionsAway
+  Test: SiteSignInTests.aProxysSignInStaysForEveryPageWaiting
+- Reload a page no form led to → it reloads, never asking.
+  Test: LeavePageTests.aPageNoFormLedToReloadsWithoutAsking
 - Tab pictures (for previews, the switcher and tabs asleep) kept in memory past each tab's own → under a budget of about twelve screenfuls, 48 to 192 MB, the latest kept; memory short, or Zigzag in the background for 10 minutes, lets them go, and each is read back from disk.
   Test: BookmarkFolderTests.tabPicturesInMemoryStayWithinTheirBudget
 - Tabs' own pictures drawn ready (to stand in on a switch, a swipe or a preview) → under the same budget, the tabs pictured last kept; past it, the oldest out of sight keep theirs compressed, drawn again ahead of a swipe that shows it, and a switch to one shows the page's color first, as with no picture. The tab in sight, each space's chosen tab with the pages beside it, and the page that opened the tab in sight always keep theirs.
@@ -77,6 +163,15 @@
   Test: TabCloseSelectionTests.aClosedPinUnpinnedSinceReopensWhereANewTabWould
 - Closed tabs kept for ⇧⌘T → the last 50, however each was closed, a split's half you were in included.
   Test: TabCloseSelectionTests.closingASplitsHalfKeepsToTheClosedTabLimit
+- Tabs ⌘Z closes (after Open All in Tabs, Open in Split View) → closed tabs like any other: ⇧⌘T brings each back in its place, at the page it was on.
+  Test: LinkListTests.theTabsUndoClosesReopen
+- ⌘Z again once it has brought a closed tab back → the step before that is taken back too, as if the tab had never closed: a move, a pin, a favorite added or removed, a group, a split and its layout, an icon. ⇧⌘Z does each again.
+  Test: SidebarRowMenuTests.theStepBeforeAClosedTabStillUndoes
+  Test: SidebarRowMenuTests.aStepBeforeASplitCameBackStillUndoes
+  Test: SidebarRowMenuTests.aSplitsLayoutAndATabsIconUndoAfterThePageCameBack
+  Test: LinkListTests.redoAfterOneCameBackPutsThemAllBack
+- A tab moved to another window, closed there and brought back with ⌘Z → ⌘Z again sends it back to the window and place it came from, in its split; ⌘Z in that window then takes back what you did there before.
+  Test: SidebarRowMenuTests.aTabMovedToAWindowGoesBackAfterItClosedAndCameBack
 - ⇧⌘T in an everyday window → never a private tab; private windows reopen only their own.
   Test: ReopenLastClosedTests.aPrivateTabNeverComesBackInAnEverydayWindow
 - A space removed by sync, by restoring a backup or by ⌘Z → its open tabs close as closed tabs, so ⇧⌘T brings them back, as it does after deleting the space here.
@@ -148,21 +243,29 @@
 ## New tabs
 - ⌘T → the command bar opens centered on the window, near the top of the page.
   Test: CommandBarPlacementTests.defaultIsCenteredOnTheWindowAndHighOnThePage
+- ⌘T with the tab overview up → the overview makes way and typing goes to the command bar.
+  Test: TabSwitcherGridTests.theCommandBarOpenedOverTheOverviewHasTheKeyboard
+- Words typed in the command bar → every open tab among the results says Switch to Tab, and every open Zigzag Mini Switch to Mini; the other results say what Return does once they're chosen. With nothing typed, the list is open tabs alone and only the chosen one says it; so too in New Split View, where an open tab comes beside the page.
+  Test: CommandBarArrivalTests.anOpenTabSaysSoAmongOtherResults
 - The first tab after Zigzag opens → it opens and loads without holding the window up for more than a tenth of a second; the site fixes dark pages use were read in the background as Zigzag started.
   Test: FirstPageTests.theFirstTabAfterLaunchDoesNotStall
-- Settings › Appearance › New Tab row off (on as it starts) → the New Tab row above the tabs goes, and the + in the folded sidebar, in every window. ⌘T, File › New Tab, the sidebar's menus and a double-click below the tabs still open one.
+- Settings › Sidebar › New Tab row off (on as it starts) → the New Tab row above the tabs goes, and the + in the folded sidebar, in every window. ⌘T, File › New Tab, the sidebar's menus and a double-click below the tabs still open one.
   Test: TabListOptionsTests.theNewTabRowGoesAndComesBackAtOnce
 - New Tab row off, in a space with no tabs → the row shows until there's one.
   Test: TabListOptionsTests.aSpaceWithNoTabsKeepsItsNewTabRow
 - New Tab row off, a tab dragged in from above or from another window → it lands where the line shows, as with the row.
   Test: TabListOptionsTests.aTabDropsUnderTheLineWithoutTheRow
-- Settings › Appearance › Tabs label off (on as it starts) → a hairline in the place of the word Tabs over the open tabs; Clear shows at its end as you point at the list, and nothing below moves. The folded sidebar has its hairline either way.
+- Settings › Sidebar › Tabs label off (on as it starts) → a hairline in the place of the word Tabs over the open tabs; Clear shows at its end as you point at the list, and nothing below moves. The folded sidebar has its hairline either way.
   Test: TabListOptionsTests.aHairlineTakesTheLabelsPlace
   Test: TabListOptionsTests.clearShowsAtTheHairlinesEnd
 - Open links from a tab → by default each lands below it, after the ones it already opened, in reading order.
   Test: TabCloseSelectionTests.linksOpenedBehindKeepTheirOrderAndCloseToTheNextOne
+- Open links from a pinned page or a favorite → by default they land at the top of the tabs, in reading order.
+  Test: TabCloseSelectionTests.linksOpenedBehindFromAPinnedPageOrFavoriteKeepTheirOrder
 - ⌘-click or middle-click a link → a background tab; ⇧⌘-click → in front; ⇧-click → Zigzag Mini; in a frame only ⌘ and middle-click.
   Test: PageLinkTests.aClicksModifierDecidesWhereALinkOpens
+- The same clicks on a web link in a PDF → the same places; a plain click opens it in the tab.
+  Test: MiniPDFTests.aPDFsLinksOpenWhereAPagesDo
 - ⌘-click or middle-click a link a page took off on purpose, its address kept in `data-zigzag-href` → opens that address as the link would; a plain, ⇧ or ⌥ click stays the page's, and only web addresses are put back.
   Test: CommandClickedLinksTests.aCommandClickOnADelinkedAnchorOpensItsAddress
   Test: CommandClickedLinksTests.aMiddleClickOnADelinkedAnchorOpensItsAddress
@@ -195,6 +298,15 @@
   Test: InPageMiniHostTests.openMinisFollowTheToolbarSettingAtOnce
   Test: InPageMiniHostTests.aHiddenToolbarFollowsThePointerWhenTheMiniIsNotKey
   Test: InPageMiniHostTests.theTrafficLightsHideAndShowWithTheToolbar
+- Drag a standalone Zigzag Mini by the empty part of a toolbar that hides → the window moves, from the moment the toolbar shows and whether or not the Mini is in front; a double-click there does what the Mac's title bar does. Over the page a Mini is docked in, a press there does nothing. The page under the toolbar never gets the press (#1058).
+  Test: InPageMiniHostTests.theEmptyPartOfAHidingToolbarMovesTheMini
+  Test: InPageMiniHostTests.theEmptyPartOfADockedToolbarMovesNothing
+- Drag it by the site, Reload, Site Controls, the pin, Copy Link or Open in → the window moves and nothing is clicked, as with the toolbar above the page. Back and Forward stay put, held for the pages that way.
+  Test: InPageMiniHostTests.theSiteAndButtonsOfAHidingToolbarMoveTheMini
+- Press on a toolbar that hides and hold, dragging the window or not → the toolbar stays while the button is down, wherever the pointer goes. Let go with the pointer on it and it stays; elsewhere, it goes back up a moment later as usual.
+  Test: InPageMiniHostTests.aHidingToolbarStaysWhileItIsHeld
+- Open the space menu, ⋯, Back's pages or Site Controls from a toolbar that hides, in a window or over a page → the toolbar stays while it's open, the pointer on it or not, and goes back up once it's closed. A menu on the page never brings the toolbar down (#1057).
+  Test: InPageMiniHostTests.aHidingToolbarStaysForWhatOpensFromIt
 - Esc, a click on the dimmed page, ⌘W, the page's `window.close()` or switching tabs → the Mini over the page closes.
   Test: InPageMiniHostTests.escClosesTheDockedMini
   Test: InPageMiniHostTests.aClickOnTheDimClosesTheDockedMini
@@ -202,10 +314,21 @@
   Test: InPageMiniHostTests.closeWindowStaysOnForADockedMini
   Test: InPageMiniHostTests.aPagesWindowCloseClosesTheDockedMini
   Test: InPageMiniHostTests.aTabSwitchClosesTheDockedMini
+- Go to another tab or space while the Mini over a page has changes it may lose → it asks “Leave this page?” over where you went; Leave closes it there, Stay goes back to the tab it's over, the Mini as it was. One already asking, after Esc or a click on the dimmed page, brings you back to its question.
+  Test: LeavePageTests.leavingTheTabAMiniIsOverAsksAndStayGoesBackToIt
+- Close another tab whose page would ask while a Mini with changes it may lose is over the page you're on → the Mini asks first, then the tab, one question at a time; Stay on the Mini's keeps both.
+  Test: LeavePageTests.closingAnotherTabThatAsksAsksTheMiniFirst
+  Test: LeavePageTests.leavingTheTabOfAMiniThatIsAskingComesBackToTheQuestion
+- Go to another tab or space while the Mini asks because another tab is closing → Stay goes back to the tab the Mini is over.
+  Test: LeavePageTests.leavingWhileAMiniAsksForAnotherTabGoesBackOnStay
+- A page asks “Leave this page?” as it closes, with a Mini over it → the Mini closes, asking first if its own page has changes it may lose, and the question shows.
+  Test: LeavePageTests.aPageThatAsksUnderAMiniShowsItsQuestion
 - Esc closes the Mini only while the page has the keys: rows picked in the sidebar, its fields and the command bar keep Esc for themselves.
   Test: InPageMiniHostTests.theDockedMiniTakesEscFromThePageButNotFromPickedRows
 - ⌘T from the Mini over a page → the browser's new tab bar opens, with the Mini out of its way.
   Test: InPageMiniHostTests.commandTOpensTheBrowsersNewTabBarAndDropsTheDockedMini
+- ⌘T from the Mini over a page with changes it may lose → “Leave this page?” first; Stay keeps the Mini, and no new tab bar opens.
+  Test: LeavePageTests.commandTInAMiniOverThePageAsksAndStayKeepsIt
 - A scroll over the dimmed page around the Mini stays out of the page behind it.
   Test: InPageMiniHostTests.aScrollOverTheDimLeavesThePageBehindStill
 - Expand on the Mini over the page → the same live page goes into a Mini window of its own, without reloading.
@@ -221,6 +344,12 @@
 - Click it → a panel above it, placed as the downloads panel is, listing the open Minis by their pages' icons and titles. A row, or ↓ or ↑ then Return → that Mini comes forward and the panel goes; Esc closes it. A row's × → that Mini closes as its window's close button would, asking first if its page asks; the panel stays for the rest, and with the last one closed the panel and the button go.
   Test: MiniListTests.aRowBringsItsMiniForwardAndClosesThePanel
   Test: MiniListTests.theCrossClosesItsMiniAndTheLastTakesThePanelAndButtonAway
+- A standalone Zigzag Mini, however narrow → its strip always has a free place to drag the window by, and Open in is never cut to a blank pill. Buttons that don't fit go into ⋯ on the strip: Copy Link and Keep on Top first; in a Mini of part of a page, Open in before Show the Whole Page. Too narrow for the three window buttons beside ⋯ → only the close button stays, with Minimize in ⋯. A Mini docked in a page keeps no such place, as it moves with its page.
+  Test: MiniWindowTests.aNarrowStripKeepsRoomToDragAndWholeButtons
+  Test: MiniWindowTests.aWindowThatOpensNarrowShowsOnlyItsCloseButton
+  Test: MiniWindowTests.ordinaryAndDockedStripsKeepTheirButtons
+- A Zigzag Mini whose site doesn't fit whole in the middle of its strip → Open in's shortcut goes first, then a long space name shortens and the site moves off the middle. Without room for the site even then, the shortcut stays away and the space's name has its room back; the space's menu never goes to make room for it. A very long site may be cut while the shortcut still shows.
+  Test: MiniWindowTests.theSiteOutlastsTheShortcutAndALongSpaceName
 
 ## Search on the empty page
 - Settings › Appearance › Search on the empty page off, as it starts → a space showing empty has its wordmark alone, as before.
@@ -257,6 +386,40 @@
 - Swipe to or from a space showing empty → its picture has the same wordmark, field and favorites in the same places, so landing changes nothing. A page opening or closing → the wordmark never moves, drawn by the window or by the page Zigzag serves.
   Test: EmptyPageSearchTests.theSwipesPictureIsTheLivePage
   Test: EmptyPageSearchTests.theServedPagesWordmarkIsWhereTheWindowsIs
+
+## Link previews
+- Use Look Up on an HTTP or HTTPS link → a preview opens beside the link by default. Text lookups still use the system dictionary. If WebKit cannot provide the preview hooks, its usual behavior remains available.
+  Test: WebKitPrivateAPITests.onlyWebLinkLookupsArePreviewed
+  Test: WebKitPrivateAPITests.previewRequiresIndicatorCleanup
+- Settings › Zigzag Mini → choose a popover, an in-page Mini or a separate window. Each remembers whether a click opens a tab or interacts with the page. Shift-click keeps its own setting.
+  Test: InPageMiniPolicyTests.lookUpRemembersClicksSeparatelyFromShiftClick
+  Test: InPageMiniHostTests.onlyClickToOpenMovesTheLivePage
+- Link preview set to Off → Look Up on a link does what WebKit and the Mac do on their own, everywhere, and Clicking a preview leaves the Settings page. Beside the Link is the default.
+  Test: InPageMiniHostTests.offLeavesLinksToWebKit
+  Test: InPageMiniHostTests.offHidesClickingAPreview
+- The popover follows the source pane. Its web content takes two thirds of the source width and height, scaled down together when space is tight.
+  Test: InPageMiniHostTests.popupWebViewMatchesTwoThirdsOfTheSource
+  Test: InPageMiniHostTests.popupFollowsSplitResizeWithoutWindowResize
+- Look Up inside a preview → navigate in the same page. Back at the start of history closes a popover or in-page Mini. Pull back before lifting to cancel. Reduce Motion keeps the fade without shrinking.
+  Test: InPageMiniHostTests.nestedLookUpUsesTheSameWebHistory
+  Test: InPageMiniHostTests.backSwipeAtRoot
+  Test: InPageMiniHostTests.backDismissalRespectsReduceMotion
+- The command bar opens → the popover goes. The sidebar or the bar comes out over the page → the popover steps aside, and comes back after.
+  Test: InPageMiniHostTests.theCommandBarPutsTheLinkPreviewAway
+  Test: InPageMiniHostTests.theLinkPreviewStepsAsideForTheSidebar
+- The popover's strip holds Close, In-Page Mini, Expand, the address and Open in. Site Controls and Copy Link never cover the address. A hairline edge, light or dark with its page, sets it off from the page behind.
+  Test: InPageMiniHostTests.theLinkPreviewsStripKeepsTheAddressClear
+  Test: InPageMiniHostTests.theLinkPreviewHasAnEdge
+- The source page leaves its window → its popover closes without asking. A link preview never counts as the getting-started guide's ⇧-click step.
+  Test: InPageMiniHostTests.aPreviewWhosePageLeftClosesWithoutAsking
+  Test: InPageMiniHostTests.aLinkPreviewIsNotTheGuidesMini
+- A private page's preview is private too, with the same store.
+  Test: InPageMiniHostTests.aPrivatePagesPreviewIsPrivate
+- Back at the start of a ⇧-clicked in-page Mini's history closes it as well, by button, shortcut or swipe.
+  Test: InPageMiniHostTests.backSwipeAtRoot
+- Esc dismisses a popover. ⌘W closes the source tab or Mini along with its popover, even when the popover has focus.
+  Test: InPageMiniHostTests.closeTabWithPopupClosesItsSourcePane
+  Test: InPageMiniHostTests.closeTabWithPopupOverMiniClosesOnlyThatMini
 
 ## A part of a page in Zigzag Mini
 - Open Section in Zigzag Mini in a page's right-click menu → the page shows the picker with the right-clicked block already outlined with its tag and size; moving the pointer outlines the block under it instead, inline text counts as the block around it, and a click or Return confirms the outlined block for Zigzag Mini while Esc cancels; a toast gives the hint, the page sees none of the picker's clicks, and a click, Return or Esc the page makes up itself does nothing. Clicks on app UI floating over the page, like a revealed sidebar or the find bar, stay with that UI and cancel picking. Entries nested deep inside a sidebar's generated wrappers still get a selector that finds them. A block whose parents have the same box, like a click overlay or a video's wrapper, picks the outermost of them, up to six levels out.
@@ -310,6 +473,12 @@
   Test: MiniSectionTests.theWindowOpensAtNaturalSizeAndCapsToTheRoom
   Test: MiniSectionTests.theMinimumWindowNeverExceedsTheOpening
   Test: MiniSectionTests.theAspectLockedScaleBoundsAreCoherent
+- A section opens unseen until it's in place, and shows there from its first frame. Resizing the window by its edge enlarges the section as it's drawn, and the page is drawn again once, as the drag ends; text that wraps differently at the new size gives the window one new height, never one after another.
+  Test: MiniSectionPlacementTests.theFirstFrameShownIsInPlace
+  Test: MiniSectionPlacementTests.aResizeSettlesOnce
+  Test: MiniSectionPlacementTests.draggingTheEdgeDrawsThePageOnce
+- A picked element with no solid background of its own → inside its box it stands on what its page has behind it, a color or a picture.
+  Test: MiniSectionPlacementTests.aSeeThroughSectionKeepsItsPagesBackground
 - Scrolling is owned by the section: wheel, touch and scroll keys scroll a scrollable element or descendant inside the picked box, stop at its edges instead of chaining to the page, and leave the document and its ancestors in place; the document scrollbar is hidden and stays in reserve, and programmatic page scrolls are re-pinned. With no inner scroller, wheel, touch and scroll keys are prevented and neither move the page nor scroll any crop: the aspect-fitted element always fills the room. A focused video, button or editable field keeps its own keys, including media playback controls. Repeated keys reuse the found inner scroller instead of restyling every descendant, and newly added scrollable descendants are still found. Resizing after an inner scroll still reframes without turning following off.
   Test: MiniFromPageTests.aSectionLocksTheDocumentWhileAnInnerScrollerStillScrolls
   Test: MiniFromPageTests.aTallSectionIsAspectFittedWithoutACropScroller
@@ -336,6 +505,8 @@
   Test: TabNavigationTests.aSplitIsOneStop
 - ⌃Tab → recent tabs by default; sidebar order when Settings › Tabs › ⌃Tab switches to says so.
   Test: TabNavigationTests.controlTabFollowsTheSetting
+- ⌃Tab in a space where you're using a favorite that's beside a tab in another → the favorite has its own card, and the tab's card goes back to the two side by side.
+  Test: TabNavigationTests.controlTabGoesBackToTheTabBesideAFavorite
 - ⌃Tab with Recent Tabs in This Space → the switcher lists only the space in front's favorites, pinned tabs and tabs, most recent first; with one there, ⌃Tab does nothing, as with Recent Tabs.
   Test: TabNavigationTests.controlTabInThisSpaceSkipsOtherSpaces
   Test: TabNavigationTests.controlTabInThisSpaceWithOneTabDoesNothing
@@ -405,6 +576,18 @@
 ## Before a page shows
 - A sleeping tab woken, one restored after a relaunch, or one whose page stopped and loads again, with a picture of that address in the same light or dark and at the page's size → the picture is in the page's place from the first frame, and the page takes over at once the moment it has drawn, with no fade; never WebKit's white in between.
   Test: PageSurfaceTests.aWokenTabShowsItsPictureUntilItsPageHasDrawn
+- That picture on a page wider than pictures are kept in memory (1280 points) → sharp at the page's full size, from a full-size copy on disk, read as the picture goes up and let go with it. The latest 60 tabs' copies are kept.
+  Test: WokenPageTests.aWidePagesPictureIsSharp
+  Test: WokenPageTests.sharpCopiesArePrunedWithTheirTabs
+  Test: WokenPageTests.onlyTheLatestSharpCopiesAreKept
+- A page coming back that was scrolled → it takes over once it's where you were, on a page that fills in late or grows as it loads too. A page that has drawn waits for that at most 1.5 seconds under its picture, a quarter of a second with none, and is then still brought there as it grows, for ten seconds after it loads.
+  Test: WokenPageTests.aWokenPageShowsWhereYouWere
+- Scroll, click or type in a page coming back → it's seen at once and stays where you put it, never taken back to where you were.
+  Test: WokenPageTests.yourOwnScrollWins
+- A page coming back whose site is slow to answer → the page as it was kept is seen after a few seconds, and isn't moved once the site answers.
+  Test: WokenPageTests.aSlowSitesKeptPageIsSeenMeanwhile
+- Quit scrolled down a page → where you were is kept with the session, never for another page, and never for a private tab.
+  Test: WokenPageTests.thePlaceIsKeptWithTheSessionOnlyForItsPage
 - A tab's picture kept on disk → it knows the address of the page it shows, never of one still on its way, and whether the page was dark, so after a relaunch it stands in only for that page. One kept by an earlier version, which doesn't say so surely, never stands in.
   Test: PageSurfaceTests.aPictureNeverStandsInForThePageOnItsWay
   Test: PageSurfaceTests.aPictureKeptByAnEarlierBuildNeverStandsIn
@@ -419,6 +602,8 @@
   Test: LoadingCardTests.aNewWaitStartsWithNothingSaid
 - Nothing drawn after 8 seconds and still loading → "Taking longer than usual" under the name; nothing else moves for it. Press Stop → the words go; the icon and name stay.
   Test: LoadingCardTests.aLongWaitGetsWordsUntilStopped
+- The page asks before any of it shows (a site's sign-in, a form about to be sent again) → its sheet is over its place, with no icon or name under it; they come back once it's answered and has faded out, if the page is still on its way.
+  Test: LoadingCardTests.aQuestionTakesTheCardsPlace
 - A tab you go to that has been loading for a while → its icon and name are there at once: the wait counts from when its load began.
   Test: LoadingCardTests.aTabGoneToLateSaysItsNameAtOnce
   Test: LoadingCardTests.goingToAnotherTabTakesTheCardAtOnce
@@ -444,10 +629,21 @@
   Test: PageSurfaceTests.aLinkInTheSameTabKeepsThePageBefore
 - A page that can't load (can't connect, timed out, a certificate warning, a proxy or Secure DNS failure, a page that stopped twice, a blocked address) → Zigzag's error page lies on the same card and ground, so only what's on the card changes, in Zigzag's type and buttons, light or dark with its window and never darkened by dark pages: the headline, the site, the message and one row of actions (the main one filled, the other and Details as plain words), with no picture and no wordmark. Only a certificate warning has a mark, a small shield beside its headline, over it in a narrow page. Go Back comes first on a blocked address, as on a certificate warning, and Return presses the first action.
   Test: PageSurfaceTests.anErrorPageLiesOnTheSpacesSurface
+- A link that goes through a tracker's address, as newsletters' and emails' often do → the page it leads to opens; what pages load from that address is still blocked. An address the lists block as a page or a pop-up, like doubleclick.net, still shows the blocked page.
+  Test: ContentBlockerTests.aLinkThroughAClickTrackerOpensThePage
+  Test: ContentBlockerTests.onlyRulesMeantForPagesStopAPage
+- A page stopped by a blocker while Zigzag's ad blocking is on for it → its error page says to turn off Ad blocking in Site Controls or allow the site in the extension; in a private window or a pop-up, which don't have that switch, it says to allow the site in the blocker.
+  Test: SiteControlTests.aBlockedPageNamesAdBlockingWhereItsSwitchIs
 - Details on the error page → the reason, the system's own words, Copy and, where it's offered, Visit this site anyway open under the actions; nothing above them moves or widens, and a second press closes them. From the keyboard and VoiceOver too, which says whether they're open.
   Test: PageSurfaceTests.detailsOpenWithoutMovingThePage
+- Copy under Details → the system's own words are on the clipboard, and the button says Copied for a moment; nothing beside it moves.
+  Test: PageSurfaceTests.copySaysCopiedForAMoment
 - The error page in a narrow or short page (a split, Zigzag Mini), with long words or a long host name → stays inside the page and scrolls down when it's taller; a long host name stays on one line and loses its start, never the domain it's registered under.
   Test: PageSurfaceTests.theErrorPageFitsItsPlace
+  Test: PageSurfaceTests.theReasonStaysInsideANarrowPage
+- The error page names a place in Settings (Settings › Network) → it isn't split at its ›, and in quotes in Chinese or Japanese it stays whole on one line.
+  Test: ErrorPageTests.thePathToASettingHoldsTogether
+  Test: PageSurfaceTests.thePathToASettingStaysOnOneLine
 - The error page's words, and the site's name while a page loads → at least 4.5:1 on every space's card, in inks of the space's color, deeper or paler with Increase Contrast; light or dark as the card is.
   Test: ErrorPageTests.theWordsReadOnEverySpacesSurface
 - The error page in a private window, Zigzag Mini or an installed app → on the plain card, its words light or dark as the card is.
@@ -479,6 +675,8 @@
   Test: TabSleepTests.neverSleepsNoTabForTimeButMemoryAndCrowdsStillDo
 - A tab holding typed text, or one in use → it never sleeps on its own.
   Test: TabSleepTests.typedTextAndTabsInUseNeverSleep
+- Text typed in an editor in a frame inside the page, or in a field in a web component → it counts too, until you send or clear it; what it says isn't kept.
+  Test: WokenPageTests.textInAnEmbeddedEditorKeepsTheTabAwake
 - A tab holding a file you picked, perhaps uploading → it stays awake too, so a sleep doesn't reload the page and cut the upload short, for half an hour from when the file was first seen; memory running short puts it to sleep anyway.
   Test: TabSleepTests.aChosenFileStaysAwakeToo
   Test: TabSleepTests.aChosenFileHoldsATabForHalfAnHourAtMost
@@ -497,6 +695,22 @@
   Test: UnloadedTabTests.inTheTabsListATabNotRunningHasNoRing
 - Click a sleeping tab → it loads again where it was.
   Test: UnloadedTabTests.aSleepingTabClickedLoadsAgainWhereItWas
+- Leave a tab while its page is still loading back, after a sleep or after it stopped → where you were and what you'd typed are kept, and are there once it has loaded; a page you saw and scrolled meanwhile keeps the place you left it at.
+  Test: WokenPageTests.leavingBeforeThePageIsBackKeepsWhereYouWere
+  Test: WokenPageTests.aPageHalfBackKeepsWhatIsntThereYet
+  Test: WokenPageTests.whatYouTypeInAKeptPageGoesIntoTheOneAskedFor
+- A page loading back can't load → where you were and what you'd typed are kept while Zigzag's error page shows, and are there once Try Again brings the page.
+  Test: WokenPageTests.aPageThatCouldntLoadComesBackWhereYouWere
+- Send or clear what you typed in a page still loading back → it stays gone: not kept as you leave the tab again, and not put back once the page has loaded.
+  Test: WokenPageTests.whatYouSentWhileItLoadsStaysGone
+- Send a form and leave its tab before the next page is here → once it is, what you typed and picked in the page before no longer keeps the tab awake; an error page in its place still does.
+  Test: WokenPageTests.whatYouSentAsYouLeftNoLongerKeepsTheTabAwake
+- A page too busy to answer as you leave it, with a page of another site here before it does → the answer isn't taken for that page's.
+  Test: WokenPageTests.aLateAnswerIsntTakenForTheNextPages
+- Go to a tab whose page stopped out of sight and has been loaded again since (Reload Page) → its page is there as it is, not loaded once more; one still on its way comes with that load.
+  Test: WokenPageTests.aStoppedPageLoadedAgainIsntReloadedAsYouGoToIt
+  Test: WokenPageTests.aStoppedPageOnItsWayAgainIsAskedForOnce
+  Test: WokenPageTests.aPageStoppedAsItLoadsIsAskedForAgain
 - A sleeping tab woken → its page has its sessionStorage back, and only that first page.
   Test: UnloadedTabTests.aWokenTabKeepsItsSessionStorage
 - A sleeping tab's sessionStorage with an item too big to carry → the rest of it is still kept.
@@ -510,6 +724,7 @@
   Test: UnloadedTabTests.aWokenTabStaysSignedInAfterWebKitsNetworkProcessEnds
 - A page too busy to answer as its tab goes to sleep on its own → it sleeps once the page answers, with its sessionStorage, waiting up to 10 seconds when memory is short and 30 otherwise; shown again meanwhile, it stays awake.
   Test: UnloadedTabTests.aBusyPageSleepingForMemoryKeepsItsSessionStorage
+  Test: UnloadedTabTests.aTabGoneBackToAsItGoesToSleepStaysAwake
 - A page that never answers → it still sleeps for memory once the 10 seconds are up.
   Test: UnloadedTabTests.aPageThatNeverAnswersStillSleepsForMemory
 - WebKit's network process ends while a tab is open → reloaded, its page still has its session cookies.
@@ -565,6 +780,17 @@
   Test: SidebarRowMenuTests.aTabCanBeMutedBeforeItPlays
 - Pause the video or audio a tab's sound came from → its speaker goes away after a moment, even if WebKit still says it plays.
   Test: MiniPlayerPageTests.aSoundFromAVideoEndsOnceItStops
+- Pause a tab from its Now Playing card, then go to the tab and leave again → it stays paused, a call too, and its card is back with a Play that plays it.
+  Test: NowPlayingTests.passingThroughATabPausedFromItsCardKeepsTheCard
+- Click or press a key in a page paused from its card, in its tab, a split or Zigzag Mini → what was playing stays paused and the page's own Play plays it, with that same click too; from then on the card comes back only once the page plays again.
+  Test: NowPlayingTests.aTabPausedFromItsCardPlaysAgainFromItsPage
+  Test: NowPlayingTests.aTabPausedFromItsCardPlaysInZigzagMini
+- The same in a page whose sound has no Play of its own (a call, one you only listen to too, or a game's Web Audio) → it goes on with that click or key; a song or video beside it stays paused.
+  Test: NowPlayingCaptureTests.whatHasNoPlayOnItsPageGoesOnOnceYouPressInIt
+- VoiceOver presses the page's own Play in a page paused from its card → it plays too.
+  Test: NowPlayingTests.aPressThatIsntAClickPlaysATabPausedFromItsCard
+- Reload a page paused from its card, or open another in its tab, while you're on the tab → the new page plays as any other.
+  Test: NowPlayingTests.anotherPageInATabPausedFromItsCardPlays
 - A page whose only sound is its own camera or microphone (recording, a level meter, playing itself back), even run through Web Audio, while it uses the device → no Now Playing card, and its video doesn't follow into the mini player; its row keeps the speaker WebKit gives it, so a page playing the microphone back can be muted. A file, a game's sound, a call's remote audio or any sound in another frame beside it keeps the card, and so does a page that only says so.
   Test: NowPlayingCaptureTests.aPagePlayingOnlyItsCaptureGetsNoCard
   Test: NowPlayingCaptureTests.aMicrophoneIsKnownAfterACollection
@@ -718,6 +944,8 @@
 - The same, with the window still on another desktop, minimized or hidden → the video stays in the mini player.
   Test: AutoPictureInPictureTests.aWindowSeenOnAnotherSpaceKeepsTheVideoInTheMiniPlayer
   Test: AutoPictureInPictureTests.aMinimizedOrHiddenWindowKeepsTheVideoInTheMiniPlayer
+- The mini player clicked, then it goes by itself, minimized or closed while its window is on another desktop, minimized or hidden → that window stays there. Its return button still takes you to the window.
+  Test: MiniPlayerDockTests.aCardGoingNeverBringsBackAWindowOutOfSight
 - The same, but you switched to another tab in that window → the video stays in the mini player until you're on its tab again.
   Test: AutoPictureInPictureTests.anotherTabInFrontKeepsTheVideoInTheMiniPlayer
 
@@ -802,6 +1030,9 @@
   Test: FolderRowClickTests.commandClickPicksOnlyClickedRowsAndEscClearsASinglePick
 - ⌫, ⌦ or ⌘⌫ with rows picked → picked tabs close and picked pinned pages are removed, once per press.
   Test: SidebarDeleteKeyTests.deleteClosesPickedRowsOnceAndOnlyWhilePicked
+- One ⌘Z after that → every tab and pinned page it took comes back, and a pinned page that was open is open again.
+  Test: SidebarRowMenuTests.aPickedTabAndAnOpenPinComeBackWithOneUndo
+  Test: LeavePageTests.deletingAPinThatAsksWithATabIsOneUndo
 - A press on empty sidebar space, below the rows or anywhere blank under the address, also one that goes on to drag the window → the picked rows let go; nothing opens or scrolls. ⌘- and ⇧-presses there keep them, and a double-click there still does what Settings says.
   Test: EverydayFlowsTests.aPressOnEmptySidebarSpaceLetsGoOfPickedRows
 - Esc while the picked rows hold the keys → they let go.
@@ -810,6 +1041,12 @@
   Test: EverydayFlowsTests.aPlainClickOnARowGoesToJustThatOne
 - Switching spaces → the picked rows let go.
   Test: EverydayFlowsTests.switchingSpacesLetsGoOfPickedRows
+
+## Cards in the tab overview
+- Right-click a card that isn't picked → its menu is for that card alone: picked cards let go, the arrow keys are on it, and the menu put away leaves nothing picked. On a picked card the menu is for all the picked ones.
+  Test: TabSwitcherGridTests.aRightClickLeavesNoCardPicked
+- Esc while a card is carried → it goes back to its place, nothing moves and the overview stays up; let go, it moves there.
+  Test: TabSwitcherGridTests.escWhileCarryingACardPutsItBack
 
 ## Between windows
 - Drag a tab into another window's sidebar → it moves there at the drop line and is shown; it isn't a closed tab, so ⇧⌘T has nothing to reopen.
@@ -1034,6 +1271,8 @@
   Test: SwipeGestureTests.aOneColorIconTakesTheInkOfWhatItsOn
 - A page that moves to its own routes (pushState, as GitHub does) → each route is pictured as it's left by a click, and once it has drawn, so a swipe back to it shows its picture on every frame.
   Test: EverydayFlowsTests.swipingBackToAPushStateRouteShowsItsPictureEveryFrame
+- Going back to a page a form led to, which asks before it sends the form again → the page still showing isn't pictured in its place: a swipe back to it later shows its own picture.
+  Test: LeavePageTests.askingOnTheWayBackLeavesTheSwipesPicture
 - Back or Forward on a page that moves to its own routes (pushState or the Navigation API, as reddit does), by button or by swipe → the page draws the route gone to, at once, a moment later, at its next frame or by scrolling, and stays seen and drawing; a swipe's picture holds until the route has drawn, at most a second, never for a load that won't come, and the address and the page follow the route.
   Test: EverydayFlowsTests.backAndForwardOnAPageThatChangesItsOwnAddressShowTheRoute
 - A tab keeps pictures of its last six pages, as sharp as the screen up to 3000 pixels a side, all tabs together under 96 MB, in memory only; taking one never holds up leaving the page, and they go with the tab.

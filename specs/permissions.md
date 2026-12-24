@@ -3,6 +3,8 @@
 ## Questions
 - A site asks for notifications, the camera, the microphone, your location, your screen or to open an app → a card at the top of its page, Don't Allow first and the main yes last.
   Test: PermissionPromptTests.denyComesFirstAndTheProminentYesLast
+- A card with less room under its page's top than it needs (the lower page of a split, a low window) → it moves up, so its answers stay in the window.
+  Test: MCPUploadTests.theCardStaysInTheWindow
 - A site asks to use WebRTC with Protect IP address from WebRTC on → the same card as the rest, Don't Allow and Allow with Remember, and the page reloads into its answer. Allow takes effect on that reload; a page that already has `RTCPeerConnection` can't be handed it back. Allow without Remember holds for that tab until it closes, since the reload that gives it is a new page; a kept Block wins over it, as over every tab's own answer.
   Test: WebRTCChoiceTests.aFreshSiteReadsAsk
   Test: WebRTCChoiceTests.aKeptChoiceReadsBack
@@ -18,6 +20,16 @@
   Test: SitePermissionsPolicyTests.screenSharingOffersThreeActionsAndKeepsThem
 - A link to an app (zoommtg:) → Cancel or Open, with "Always allow <site> to open <app>".
   Test: PermissionPromptTests.theAppQuestionPutsCancelFirstAndOpenLast
+- A question to open an app waiting in a tab behind → an app link you click in another tab still asks, on the same site too, and so does another site's page that opens its app by itself; the one waiting comes up when you go to its tab.
+  Test: ExternalLinkAskingTests.aQuestionInOneTabHoldsUpNoOther
+  Test: AppLinkQuestionTests.aQuestionHeldInATabBehindLetsThePageInFrontAsk
+- A button that opens an app's link in a new window (window.open to mailto: or zoommtg:) → the question comes on the page you clicked, with its site and its kept answer, and no empty tab or window opens. In Zigzag Mini it asks there, and the window stays open. From a pop-up, it comes in the browser window behind it.
+  Test: AppLinkQuestionTests.aClickedWindowOpenAsksOnItsOwnPage
+  Test: AppLinkQuestionTests.aClickedWindowOpenInAPopUpOpensNoTab
+  Test: AppLinkQuestionTests.aClickedWindowOpenLeavesZigzagMiniOpen
+- Open without Always allow → opens the app once; the page's own repeats of the link wait ten seconds from there, a click or the link typed in the address bar opens it at once.
+  Test: AppLinkQuestionTests.openForThisTimeOpensTheAppOnce
+  Test: SitePermissionsPolicyTests.aPagesAppAnswerSpeedsNoRunOfLaunches
 - A link you click or type that no app on the Mac opens (wemeet: without Tencent Meeting) → a notice over the page naming the kind of link, in a tab, Zigzag Mini or an installed app; a page's own redirect to one → nothing.
   Test: PageLinkTests.aLinkNoAppOpensSaysSoOnlyWhenYouAskedForIt
 - A pop-up the page opens without a click → asks where: this tab, a new tab or Zigzag Mini, or not at all; a clicked one opens at once.
@@ -58,19 +70,24 @@
   Test: SitePermissionsPolicyTests.answersKeptBeforeStayWithEveryExistingProfile
 
 ## Changes while a page is open
-- A permission changed to Block, in Site Controls or by answering Don't Allow with Remember → the site's pages that are open lose it at once, without a reload, in every frame, Mini and pop-up: the camera and microphone end, location watches end with the permission error and new requests fail a moment later, WebRTC's calls close and new ones are refused, and notifications go.
+- A permission changed to Block, in Site Controls or by answering Don't Allow with Remember → the site's pages that are open lose it at once, without a reload, in every frame, Mini, installed app and pop-up: the camera and microphone end, location watches end with the permission error and new requests fail a moment later, WebRTC's calls close and new ones are refused, and notifications go.
   Test: LivePermissionsTests.whatCanBeCutLive
   Test: LivePermissionsTests.aBlockReachesThePagesOfThatSiteOnly
   Test: LivePermissionsTests.aBlockClosesTheCallsThatAreUp
   Test: LiveBlockTests.aBlockEndsTheCamera
   Test: LiveBlockTests.aBlockReachesEveryFrame
   Test: LiveBlockTests.aBlockReachesAPopUpsPage
+  Test: LiveBlockTests.aBlockReachesAnInstalledAppsPage
   Test: LiveBlockTests.aRememberedDontAllowReachesOtherTabs
   Test: LiveBlockTests.aFrameThatGoesAwayIsForgotten
 - Don't Allow with Remember from a call embedded in the page → kept for it, and nothing open is cut, so the page's own call goes on.
   Test: LiveBlockTests.aRememberedDontAllowReachesOtherTabs
   Test: LocationBlockTests.theGuardStopsAPagesWatch
   Test: LocationBlockTests.aBlockEndsAWatchThatIsRunning
+- The camera, microphone or notifications allowed for this page only, then changed to Block → the page's own answer goes too, so changed to Ask later it's asked rather than let in.
+  Test: LivePermissionsTests.aBlockEndsTheAnswersGivenOnThePage
+- Allow with Remember for the site, with a Don't Allow kept for something embedded on its pages → the site's open pages get it, and the embedded one stays refused.
+  Test: LivePermissionsTests.anEmbeddedFramesNoLeavesTheSitesAllow
 - A kept Block for WebRTC → it wins over any tab's own answer, which goes.
   Test: LiveBlockTests.aKeptBlockBeatsATabsOwnWebRTCAnswer
 - On the open page, the refusal is the page's own guard and best effort against a page set on getting around it; the kept Block holds from the page's next load. Best effort; nothing on `window`: what it wraps reads as native, with its own name and length, though another frame's `toString` or an error's stack can still tell. A page hooking the built-ins it uses can't stop a Block or watch it.
@@ -83,11 +100,24 @@
   Test: PageZigzagNamesTests.aTabsPageFindsNoZigzagNamesOnWindow
 - A page asking `window.webkit.messageHandlers` for a name Zigzag's page scripts used before (#804) → not there: each handler is named at random when Zigzag starts, and the ones the page's scripts use still answer.
   Test: PageZigzagNamesTests.aTabsPageFindsNoOldZigzagHandlerNames
+- A page listening for the events the notification answers and dark pages went by before → hears nothing: their names are made at random when Zigzag starts too.
+  Test: PageZigzagNamesTests.aTabsPageHearsNoOldNotificationEvents
+  Test: DarkReaderTests.aPageHearsNoOldProxyEvent
 - Changed to Allow → location works again on the open page; the camera and microphone are given on the page's next request, and WebRTC on its next load.
   Test: LocationBlockTests.theGuardComesOffAgainForAnAllowedSite
-- Changed to Ask, or Reset Permissions → nothing the page holds ends; it's asked on its next request. Reset Permissions also forgets every open tab's own WebRTC answer for the site.
+- Changed to Ask, or Reset Permissions → nothing the page holds ends; it's asked on its next request, except for location after a Block, below. Reset Permissions also forgets every open tab's own WebRTC answer for the site.
   Test: LivePermissionsTests.onlyABlockTakesSomethingAway
   Test: LiveBlockTests.resetForgetsEveryTabsOwnWebRTCAnswer
+- Forget on a site, or Reset All…, in Settings › Privacy → the site's open pages hear it at once, as when each permission is changed to Ask. An answer given for one page only stays, and so does a tab's own WebRTC answer.
+  Test: LivePermissionsTests.forgettingInSettingsReachesTheOpenPages
+- Location changed to Block, then to Ask → an open page that hasn't asked for it since it loaded asks on its next request, without a reload. One that has stays refused until it loads again, so an earlier Allow never comes back without a question.
+  Test: LocationBlockTests.askAfterABlockLetsThePageAskAgain
+  Test: LocationBlockTests.askAfterABlockNeverBringsBackAnEarlierAllow
+- Notifications changed while the site's page is open → its `Notification.permission` follows without a reload, so after a Block, Ask lets it ask again. So does Reset Permissions, after an answer given for the page only too.
+  Test: LiveBlockTests.anOpenPageHearsItsNotificationAnswerChange
+  Test: LiveBlockTests.resetPermissionsLetsThePageAskForNotificationsAgain
+- Location changed to Allow or Ask after a Block → every frame on the site's open pages follows, except one from another site with an answer of its own kept there, which goes by that.
+  Test: LocationBlockTests.aFrameFromElsewhereGoesByItsOwnAnswer
 - A kept answer changing → leaves the answer kept for the site alone, so the next load is already what you chose, with no question.
   Test: LivePermissionsTests.changingAKeptAnswerSaysWhatChanged
 - A permission allowed → one line over the page with the permission's symbol, saying where it can be changed: "Allowed. You can change this in Site Controls."
@@ -187,6 +217,9 @@
   Test: ClientCertificatesTests.aKeptCertificateBelongsToItsProfile
 - A client certificate kept when choices were one list for every profile → every profile there was then keeps it; a profile made later starts with none.
   Test: ClientCertificatesTests.aChoiceKeptBeforeIsEveryExistingProfiles
+- A site asks which certificate to use, and its page is stopped or goes elsewhere before you answer → the question goes, or never shows, and that isn't taken as a no. A page beside it waiting for the same answer then asks for itself.
+  Test: ClientCertificatesTests.aPageWaitingAsksOnceTheOneThatAskedHasGone
+  Test: ClientCertificatesTests.aPageGoneDuringTheSearchIsntAsked
 
 ## User agent
 - Nothing chosen for a site → its pages get Zigzag's own user agent, as before.

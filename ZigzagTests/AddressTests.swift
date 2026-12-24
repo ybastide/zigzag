@@ -63,6 +63,18 @@ struct AddressTests {
         #expect(!BrowserWebView.lookUpTitle("Look Up", names: "example.com"))
     }
 
+    /// WebKit's Look Up item in each of the app's languages, French's non-breaking spaces included.
+    @Test(arguments: ["Look Up “%@”", "„%@“ nachschlagen", "Consultar “%@”", "Chercher «\u{A0}%@\u{A0}»", "Cerca info su “%@”",
+                      "“%@”を調べる", "찾아보기: ‘%@’", "Zoek '%@' op", "Sprawdź „%@”", "Pesquisar “%@”", "Найти «%@»",
+                      "Araştır: “%@”", "查询“%@”", "查詢「%@」"])
+    func theSelectionIsReadInEveryLanguagesLookUp(_ format: String) {
+        func title(_ text: String) -> String { format.replacingOccurrences(of: "%@", with: text) }
+        #expect(BrowserWebView.lookUpTitle(title("example.com"), names: "example.com"))
+        #expect(BrowserWebView.lookUpTitle(title("https://example.com/a-v…"), names: "https://example.com/a-very-long-path"))
+        #expect(BrowserWebView.lookUpTitle(title("example.com/it's"), names: "example.com/it's"))
+        #expect(!BrowserWebView.lookUpTitle(title("example"), names: "example.com"))
+    }
+
     /// Any number can be pinned (#596); the address bar shows three, and the rest are in Site Controls.
     @Test func anyNumberArePinnedAndThreeShow() {
         #expect(ExtensionPins.limit == 3)
@@ -597,6 +609,25 @@ struct AddressTests {
         #expect(address.labelFrame.minX == before.minX)
         #expect(address.labelFrame.maxX == before.maxX)
         _ = window
+    }
+
+    /// The prompt is whole beside the star and Site Controls in every language, at the width the sidebar opens at (#1057).
+    @Test func thePromptFitsTheSidebarInEveryLanguage() throws {
+        let address = AddressView(frame: NSRect(x: 0, y: 0, width: Tokens.Metric.sidebarWidth - Tokens.Sidebar.edge * 2, height: Tokens.Sidebar.addressHeight))
+        address.setSaved(false, canSave: true)
+        address.show(url: nil, notSecure: false)
+        address.layoutSubtreeIfNeeded()
+        let room = address.labelFrame.width - Label.inset * 2
+        let key = "Search or enter address"
+        var prompts = ["en": key]
+        for language in ["de", "es", "fr", "it", "ja", "ko", "nl", "pl", "pt-BR", "ru", "tr", "zh-Hans", "zh-Hant"] {
+            let bundle = try #require(Bundle(path: Bundle.main.path(forResource: language, ofType: "lproj") ?? ""))
+            prompts[language] = bundle.localizedString(forKey: key, value: nil, table: nil)
+        }
+        for (language, prompt) in prompts {
+            let width = ceil(Label(prompt, font: Tokens.Font.sidebarRow()).inkWidth)
+            #expect(width <= room, "\(language): \(prompt) is \(width) wide in \(room)")
+        }
     }
 
     @Test func searches() {

@@ -234,11 +234,27 @@ struct ExternalLinkAskingTests {
     /// Two quick clicks never stack two questions: one is up, so the second waits for nothing.
     @Test func oneQuestionAtATimeEvenForClicks() {
         var asked = ExternalLinks.Asked()
-        asked.asking.insert(key)
-        let ask1 = asked.mayAsk(key, clickedHere: true, linkClick: true)
+        let tab = UUID()
+        asked.asking.insert(.init(key: key, tab: tab))
+        let ask1 = asked.mayAsk(key, tab: tab, clickedHere: true, linkClick: true)
         #expect(!ask1)
-        let ask2 = asked.mayAsk(key, clickedHere: false, linkClick: false)
+        let ask2 = asked.mayAsk(key, tab: tab, clickedHere: false, linkClick: false)
         #expect(!ask2)
+    }
+
+    /// A question held in one tab silences no other tab, on the same site or another, clicked or not.
+    @Test func aQuestionInOneTabHoldsUpNoOther() {
+        var asked = ExternalLinks.Asked()
+        let held = UUID(), other = UUID()
+        asked.asking.insert(.init(key: key, tab: held))
+        let clicked = asked.mayAsk(key, tab: other, clickedHere: true, linkClick: false)
+        #expect(clicked)
+        let onItsOwn = asked.mayAsk("https://slack.example|slack", tab: other, clickedHere: false, linkClick: false)
+        #expect(onItsOwn)
+        // The tab that has one still waits.
+        let again = asked.mayAsk("https://slack.example|slack", tab: held, clickedHere: false, linkClick: false,
+                                 now: Date().addingTimeInterval(ExternalLinks.Asked.unaskedGap + 1))
+        #expect(!again)
     }
 
     /// Put off: the page on its own waits a minute, but a click of yours asks at once (claude.ai's Open Claude).
@@ -260,7 +276,7 @@ struct ExternalLinkAskingTests {
         let page = "https://a.example"
         let first = asked.mayAsk("https://a.example|zoommtg", page: page, clickedHere: false, linkClick: false, now: now)
         #expect(first)
-        asked.asking.insert("https://a.example|zoommtg")
+        asked.asking.insert(.init(key: "https://a.example|zoommtg", tab: nil))
         let whileUp = asked.mayAsk("https://b.example|zoommtg", page: page, clickedHere: false, linkClick: false, now: now.addingTimeInterval(1))
         #expect(!whileUp)
         asked.asking.removeAll()
@@ -322,6 +338,306 @@ struct ExternalLinkAskingTests {
         #expect(ExternalLinks.page(showing: zoom, asker: "https://ads.example") == zoom)
         // No asker: no page to store an answer under.
         #expect(ExternalLinks.page(showing: link, asker: nil) == nil)
+    }
+}
+
+/// A real page's link for another app: where its question comes up, and what the answer opens.
+@MainActor
+@Suite(.serialized)
+struct AppLinkQuestionTests {
+    /// Every Mac has an app for it. Nothing here opens one.
+    private let link = URL(string: "mailto:someone@example.com")!
+
+    private func until(_ seconds: Double = 5, _ condition: () -> Bool) async -> Bool {
+        for _ in 0..<Int(seconds / 0.02) {
+            if condition() { return true }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        return condition()
+    }
+
+    /// A window with `count` tabs on a local site, the first in front, each loaded.
+    private func inWindow(tabs count: Int = 1, _ body: (BrowserWindowController, [Tab]) async throws -> Void) async throws {
+        let server = try LocalPageServer { _, _ in LocalPageServer.Reply.html("<!doctype html><title>page</title>") }
+        let site = try await server.start()
+        defer { server.stop() }
+        let before = Library.shared.snapshot
+        defer { Library.shared.restore(before) }
+        let space = Library.shared.spaces[0].id
+        let manager = TabManager(spaceID: space)
+        defer { manager.invalidate() }
+        let tabs = (0..<count).map { _ in Tab(url: nil, spaceID: space) }
+        manager.adopt(tabs, in: space)
+        let controller = BrowserWindowController(tabManager: manager, frame: NSRect(x: 100, y: 100, width: 900, height: 600))
+        defer { controller.window?.close() }
+        for tab in tabs.reversed() {
+            manager.select(tab)
+            _ = tab.load(site)
+            let page = tab.ensureWebView()
+            #expect(await until { !page.isLoading && page.title == "page" })
+        }
+        try await body(controller, tabs)
+    }
+
+    /// A page opened behind fired its link, and its question waits there unseen: a click on the page in front still
+    /// asks, and the one held comes up in its own tab.
+    @Test func aQuestionHeldInATabBehindLetsThePageInFrontAsk() async throws {
+        try await inWindow(tabs: 2) { controller, tabs in
+            let front = try #require(tabs[0].webView), behind = try #require(tabs[1].webView)
+            ExternalLinks.open(link, isMainFrame: true, isClick: false, from: behind)
+            #expect(await until { PermissionPrompt.questionsWaiting(in: controller) == 1 })
+            #expect(!PermissionPrompt.isShowing(in: controller))
+            ExternalLinks.open(link, isMainFrame: true, isClick: true, linkClick: false, from: front)
+            #expect(await until { PermissionPrompt.isShowing(in: controller) })
+            #expect(PermissionPrompt.questionsWaiting(in: controller) == 2)
+            PermissionPrompt.debugAnswer(nil, in: controller)
+            #expect(await until { PermissionPrompt.questionsWaiting(in: controller) == 1 })
+            controller.tabManager.select(tabs[1])
+            #expect(await until { PermissionPrompt.isShowing(in: controller) })
+            PermissionPrompt.debugAnswer(nil, in: controller)
+            #expect(await until { PermissionPrompt.questionsWaiting(in: controller) == 0 })
+        }
+    }
+
+    /// Open for this time is one launch: the page firing its link again right after doesn't open the app twice. The
+    /// link typed in the address bar and a click, in a frame of the page too, still open it.
+    @Test func openForThisTimeOpensTheAppOnce() async throws {
+        let launch = ExternalLinks.launch
+        var opened = 0
+        ExternalLinks.launch = { _ in opened += 1 }
+        defer { ExternalLinks.launch = launch }
+        try await inWindow { controller, tabs in
+            let page = try #require(tabs[0].webView)
+            ExternalLinks.open(link, isMainFrame: true, isClick: false, from: page)
+            #expect(await until { PermissionPrompt.isShowing(in: controller) })
+            // Open takes nothing in the card's first half second.
+            #expect(await until {
+                PermissionPrompt.debugAnswer(PermissionAnswer(action: "allow", remember: false), in: controller)
+                return opened > 0
+            })
+            #expect(opened == 1)
+            ExternalLinks.open(link, isMainFrame: true, isClick: false, from: page)
+            #expect(opened == 1)
+            ExternalLinks.open(link, isMainFrame: true, isClick: false, from: page, byYou: true)
+            #expect(opened == 2)
+            ExternalLinks.open(link, isMainFrame: false, isClick: true, linkClick: false, from: page)
+            #expect(opened == 3)
+        }
+    }
+
+    // MARK: A click's window.open to an app
+
+    /// The page opens the link in a new window, as from a click: Zigzag's own scripts count as one to WebKit.
+    private func windowOpen(in page: WKWebView) async throws {
+        _ = try await page.evaluateJavaScript("window.open('\(link.absoluteString)'); 1")
+    }
+
+    /// The question is on the page clicked, naming its site, and no tab opens for it.
+    @Test func aClickedWindowOpenAsksOnItsOwnPage() async throws {
+        try await inWindow { controller, tabs in
+            let page = try #require(tabs[0].webView)
+            let site = try #require(page.url?.host())
+            try await windowOpen(in: page)
+            #expect(await until { PermissionPrompt.isShowing(in: controller) })
+            #expect(PermissionPrompt.debugShowing(in: controller)?.contains(site) == true)
+            #expect(controller.tabManager.allTabs.count == 1)
+            #expect(controller.tabManager.selectedTab === tabs[0])
+            PermissionPrompt.debugAnswer(nil, in: controller)
+        }
+    }
+
+    /// From a pop-up too: it asks in the window behind it, and neither a tab nor another pop-up opens.
+    @Test func aClickedWindowOpenInAPopUpOpensNoTab() async throws {
+        try await inWindow { controller, _ in
+            WindowManager.shared.debugController = controller
+            defer { WindowManager.shared.debugController = nil }
+            let popup = PopupWindowController.asking(configuration: WKWebViewConfiguration(), features: WKWindowFeatures(),
+                                                     parent: controller.window, opener: nil)
+            defer { popup.close() }
+            #expect(popup.revealHeldPage())
+            popup.webView.loadHTMLString("<title>pop-up</title>", baseURL: URL(string: "https://popup.example/"))
+            #expect(await until { !popup.webView.isLoading && popup.webView.title == "pop-up" })
+            let popups = PopupWindowController.all.count
+            try await windowOpen(in: popup.webView)
+            #expect(await until { PermissionPrompt.isShowing(in: controller) })
+            #expect(controller.tabManager.allTabs.count == 1)
+            #expect(PopupWindowController.all.count == popups)
+            PermissionPrompt.debugAnswer(nil, in: controller)
+        }
+    }
+
+    /// A page in Zigzag Mini opened from another app asks there, and stays after the app opens.
+    @Test func aClickedWindowOpenLeavesZigzagMiniOpen() async throws {
+        let launch = ExternalLinks.launch
+        var opened = 0
+        ExternalLinks.launch = { _ in opened += 1 }
+        defer { ExternalLinks.launch = launch }
+        MiniWindowController.debugPromptsShow = true
+        defer { MiniWindowController.debugPromptsShow = false }
+        let before = Library.shared.snapshot
+        defer { Library.shared.restore(before) }
+        let server = try LocalPageServer { _, _ in LocalPageServer.Reply.html("<!doctype html><title>page</title>") }
+        let site = try await server.start()
+        defer { server.stop() }
+        let mini = MiniWindowController.open(url: site, fromAnotherApp: true)
+        defer { mini.window?.close() }
+        #expect(await until { mini.tab.webView?.isLoading == false && mini.tab.webView?.title == "page" })
+        try await windowOpen(in: try #require(mini.tab.webView))
+        #expect(await until { PermissionPrompt.isShowing(in: mini) })
+        #expect(await until {
+            PermissionPrompt.debugAnswer(PermissionAnswer(action: "allow", remember: false), in: mini)
+            return opened > 0
+        })
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(!mini.isLeavingDock)
+        #expect(MiniWindowController.all.contains { $0 === mini })
+    }
+}
+
+/// Pin Link and Bookmark Link… in the menu of a real page's link, in a window never shown.
+@MainActor
+@Suite(.serialized)
+struct PinLinkTests {
+    /// WebKit's own Open Link in New Window: the page asks for a new web view, which WebKit doesn't count as clicked.
+    private final class NewWindowItem: NSObject {
+        let page: BrowserWebView, link: URL
+        init(page: BrowserWebView, link: URL) {
+            self.page = page
+            self.link = link
+        }
+        @objc func choose() { page.runOwnScript("window.open('\(link.absoluteString)'); 1") }
+    }
+
+    private func until(_ seconds: Double = 5, _ condition: () -> Bool) async -> Bool {
+        for _ in 0..<Int(seconds / 0.02) {
+            if condition() { return true }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        return condition()
+    }
+
+    /// A window with one tab on a local page whose first link goes to `link`.
+    private func onAPage(_ body: (_ controller: BrowserWindowController, _ page: BrowserWebView, _ link: URL) async throws -> Void) async throws {
+        let server = try LocalPageServer { _, _ in
+            LocalPageServer.Reply.html("""
+            <!doctype html><title>page</title><a href='/notes'>Release notes\n  for <b>1.1</b></a>
+            <a href='/card'><h3>Lacet 1.1</h3><div>What is new<span hidden>, in full</span></div></a>
+            <a href='/story'><img></a><a href='/story'>The story</a>
+            """)
+        }
+        let site = try await server.start()
+        defer { server.stop() }
+        await BookmarkStoreTests.loaded()
+        let (controller, done) = BookmarkStoreTests.window()
+        WindowManager.shared.debugController = controller
+        defer {
+            BookmarkPanel.current?.close(keeping: true)
+            WindowManager.shared.debugController = nil
+            done()
+        }
+        let tab = controller.tabManager.newTab(url: site, select: true)
+        let page = tab.ensureWebView()
+        #expect(await until { !page.isLoading && page.title == "page" && page.window === controller.window })
+        try await body(controller, page, try #require(URL(string: "/notes", relativeTo: site)?.absoluteURL))
+    }
+
+    /// Chooses the menu item named `identifier` over a link to `link`.
+    private func choose(_ identifier: String, over link: URL, in page: BrowserWebView) throws {
+        let webKit = NewWindowItem(page: page, link: link)
+        let original = NSMenuItem(title: "Open Link in New Window", action: #selector(NewWindowItem.choose), keyEquivalent: "")
+        original.identifier = NSUserInterfaceItemIdentifier("WKMenuItemIdentifierOpenLinkInNewWindow")
+        original.target = webKit
+        let menu = NSMenu()
+        menu.addItem(original)
+        let press = try #require(NSEvent.mouseEvent(with: .rightMouseDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                                    windowNumber: page.window?.windowNumber ?? 0, context: nil, eventNumber: 0,
+                                                    clickCount: 1, pressure: 1))
+        page.willOpenMenu(menu, with: press)
+        let item = try #require(menu.items.first { $0.identifier?.rawValue == identifier })
+        withExtendedLifetime(webKit) { _ = NSApp.sendAction(item.action!, to: item.target, from: item) }
+    }
+
+    /// The pointer goes over the page's links numbered `links`, one onto the next, then the press that opens the menu
+    /// ends the hover.
+    private func press(_ links: Int..., in page: BrowserWebView) async throws {
+        _ = try await page.runOwnScript("""
+        (() => {
+          const links = \(links).map((number) => document.links[number]);
+          for (const link of links) link.dispatchEvent(new MouseEvent('mousemove', { bubbles: true }));
+          links.at(-1).dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 2 }));
+          return 1;
+        })()
+        """)
+    }
+
+    /// The link is pinned though WebKit saw no click: no pop-up question, and no tab.
+    @Test func pinLinkIsNeverStoppedAsAPopUp() async throws {
+        try await onAPage { controller, page, link in
+            let tabs = controller.tabManager.allTabs.count
+            try choose(BrowserWebView.saveToPinsIdentifier, over: link, in: page)
+            let space = controller.tabManager.currentSpaceID
+            #expect(await until { Library.shared.bookmarks(in: space).contains { $0.url == link } })
+            #expect(!PermissionPrompt.isShowing(in: controller))
+            #expect(controller.tabManager.allTabs.count == tabs)
+            // The choice was for that one request.
+            #expect(!BrowserWebView.hasPendingMenuChoice(for: page))
+        }
+    }
+
+    @Test func bookmarkLinkIsNeverStoppedAsAPopUp() async throws {
+        try await onAPage { controller, page, link in
+            let tabs = controller.tabManager.allTabs.count
+            try choose(BrowserWebView.bookmarkLinkIdentifier, over: link, in: page)
+            #expect(await until { !BookmarkStore.shared.bookmarks(of: link, in: controller.bookmarkProfile).isEmpty })
+            #expect(!PermissionPrompt.isShowing(in: controller))
+            #expect(controller.tabManager.allTabs.count == tabs)
+            #expect(!BrowserWebView.hasPendingMenuChoice(for: page))
+        }
+    }
+
+    /// The press that opens the menu ends the hover; the link still has its text, on one line.
+    @Test func aLinkIsNamedAfterItsText() async throws {
+        try await onAPage { controller, page, link in
+            try await press(0, in: page)
+            let space = controller.tabManager.currentSpaceID
+            @MainActor func pin(_ url: URL) -> Bookmark? { Library.shared.bookmarks(in: space).first { $0.url == url } }
+            @MainActor func bookmark(_ url: URL) -> BookmarkItem? { BookmarkStore.shared.bookmarks(of: url, in: controller.bookmarkProfile).first }
+            try choose(BrowserWebView.saveToPinsIdentifier, over: link, in: page)
+            #expect(await until { pin(link) != nil })
+            #expect(pin(link)?.title == "Release notes for 1.1")
+            try choose(BrowserWebView.bookmarkLinkIdentifier, over: link, in: page)
+            #expect(await until { bookmark(link) != nil })
+            #expect(bookmark(link)?.title == "Release notes for 1.1")
+            // Another link never gets that text.
+            let other = link.appending(path: "other")
+            try choose(BrowserWebView.saveToPinsIdentifier, over: other, in: page)
+            #expect(await until { pin(other) != nil })
+            #expect(pin(other)?.title == "127.0.0.1")
+        }
+    }
+
+    /// A card's heading and the line under it have a space between them, and its hidden text is left out.
+    @Test func aLinkOfBlocksIsNamedAsItReads() async throws {
+        try await onAPage { controller, page, link in
+            let card = try #require(URL(string: "/card", relativeTo: link)?.absoluteURL)
+            try await press(1, in: page)
+            try choose(BrowserWebView.saveToPinsIdentifier, over: card, in: page)
+            let space = controller.tabManager.currentSpaceID
+            #expect(await until { Library.shared.bookmarks(in: space).contains { $0.url == card } })
+            #expect(Library.shared.bookmarks(in: space).first { $0.url == card }?.title == "Lacet 1.1 What is new")
+        }
+    }
+
+    /// From a picture straight onto the title beside it, both links to one address: the title is the name.
+    @Test func aTitleBesideItsPictureNamesTheLink() async throws {
+        try await onAPage { controller, page, link in
+            let story = try #require(URL(string: "/story", relativeTo: link)?.absoluteURL)
+            try await press(2, 3, in: page)
+            try choose(BrowserWebView.saveToPinsIdentifier, over: story, in: page)
+            let space = controller.tabManager.currentSpaceID
+            #expect(await until { Library.shared.bookmarks(in: space).contains { $0.url == story } })
+            #expect(Library.shared.bookmarks(in: space).first { $0.url == story }?.title == "The story")
+        }
     }
 }
 

@@ -1111,12 +1111,6 @@
         "value": "%1$@(%2$@)"
       }
     },
-    "%@ (System)": {
-      "stringUnit": {
-        "state": "translated",
-        "value": "%@(시스템)"
-      }
-    },
     "%@ afternoon": {
       "stringUnit": {
         "state": "translated",
@@ -1279,10 +1273,10 @@
         "value": "%@이(가) 이 탭을 사용 중"
       }
     },
-    "%@ isn’t a Safari export Zigzag can open. In Safari, choose File › Export Browsing Data, then choose the zip it makes.": {
+    "%@ isn’t a Safari export Zigzag can open. In Safari, choose File › Export Browsing Data to File, then choose the zip it makes.": {
       "stringUnit": {
         "state": "translated",
-        "value": "%@은(는) Zigzag가 열 수 있는 Safari 내보내기 파일이 아닙니다. Safari에서 파일 › 브라우징 데이터 내보내기를 선택한 다음 생성된 zip 파일을 선택하세요."
+        "value": "%@은(는) Zigzag가 열 수 있는 Safari 내보내기 파일이 아닙니다. Safari에서 파일 › 브라우징 데이터를 파일로 내보내기를 선택한 다음 생성된 zip 파일을 선택하세요."
       }
     },
     "%@ isn’t a password export Zigzag recognizes. Export a CSV from your password manager or browser and choose it.": {
@@ -1627,10 +1621,10 @@
         "value": "Chrome 웹 스토어"
       }
     },
-    "Drag a tab out to make it a tab of its own.": {
+    "They’re nested under the tab they came from. Drag one out to make it a tab of its own.": {
       "stringUnit": {
         "state": "translated",
-        "value": "탭을 드래그해서 빼내면 독립된 탭이 됩니다."
+        "value": "원래 탭 아래에 중첩됩니다. 하나를 드래그해서 빼내면 독립된 탭이 됩니다."
       }
     },
     "Firefox Add-ons": {
@@ -1897,6 +1891,28 @@
         }
       }
     },
+    "%lld passwords from %@ couldn’t be opened. Export your passwords from %@’s Passwords page as a CSV file, then choose it here.": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "%2$@의 %#@passwords@를 열 수 없습니다. %3$@의 암호 페이지에서 암호를 CSV 파일로 내보낸 다음 여기에서 선택하세요."
+      },
+      "substitutions": {
+        "passwords": {
+          "argNum": 1,
+          "formatSpecifier": "lld",
+          "variations": {
+            "plural": {
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "암호 %arg개"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "%lld passwords from %@ couldn’t be opened. Quit %@, then try again.": {
       "stringUnit": {
         "state": "translated",
@@ -2055,6 +2071,12 @@
       "stringUnit": {
         "state": "translated",
         "value": "콘텐츠 차단기가 이 페이지를 로드하지 못하게 합니다. 사이트를 신뢰한다면 차단기에서 허용한 다음 다시 시도하세요."
+      }
+    },
+    "Zigzag’s ad blocking or an extension doesn’t let this page load. If you trust the site, turn off Ad blocking in Site Controls or allow the site in the extension, then try again.": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "Zigzag의 광고 차단 또는 확장 프로그램이 이 페이지를 로드하지 못하게 합니다. 사이트를 신뢰한다면 사이트 제어에서 ‘광고 차단’을 끄거나 확장 프로그램에서 사이트를 허용한 다음 다시 시도하세요."
       }
     },
     "A development site at localhost or 127.0.0.1 that uses its own certificate for https opens without the warning. Only for servers on this Mac, and only the certificate first shown.": {
@@ -2699,7 +2721,7 @@
         "value": "다른 앱이 파일을 사용 중입니다"
       }
     },
-    "Any address": {
+    "Any Address": {
       "stringUnit": {
         "state": "translated",
         "value": "모든 주소"
@@ -3107,10 +3129,10 @@
         "value": "Zigzag 종료 시 쿠키 지우기"
       }
     },
-    "Clear Cookies… and quitting leave its cookies alone, on http and https and every subdomain, so you stay signed in.": {
+    "This site and its subdomains keep their cookies when you clear cookies or quit, so you stay signed in.": {
       "stringUnit": {
         "state": "translated",
-        "value": "‘쿠키 지우기…’를 사용하거나 종료해도 http와 https 및 모든 하위 도메인에서 이 사이트의 쿠키는 그대로 유지되므로 로그인 상태가 유지됩니다."
+        "value": "쿠키를 지우거나 Zigzag를 종료해도 이 사이트와 하위 도메인의 쿠키는 유지되므로 로그인 상태가 유지됩니다."
       }
     },
     "Clear Cookies… and quitting leave them alone, so you stay signed in.": {
@@ -3389,7 +3411,7 @@
         "value": "숨긴 요소"
       }
     },
-    "Domain and subdomains": {
+    "Domain and Subdomains": {
       "stringUnit": {
         "state": "translated",
         "value": "도메인 및 하위 도메인"
@@ -3413,7 +3435,7 @@
         "value": "github.com/org1과 같이 호스트와 경로를 입력하세요."
       }
     },
-    "Domain only": {
+    "Domain Only": {
       "stringUnit": {
         "state": "translated",
         "value": "도메인만"
@@ -3449,7 +3471,7 @@
         "value": "%@의 페이지만 해당."
       }
     },
-    "Path and subpaths": {
+    "Path and Subpaths": {
       "stringUnit": {
         "state": "translated",
         "value": "경로 및 하위 경로"
@@ -5601,7 +5623,7 @@
         "value": "다운로드"
       }
     },
-    "Downloads only": {
+    "Downloads Only": {
       "stringUnit": {
         "state": "translated",
         "value": "다운로드만"
@@ -5775,7 +5797,7 @@
         "value": "엔드포인트"
       }
     },
-    "Ends with": {
+    "Ends With": {
       "stringUnit": {
         "state": "translated",
         "value": "다음으로 끝남"
@@ -5835,10 +5857,10 @@
         "value": "그 밖의 모든 항목은 이전처럼 Zigzag가 저장합니다."
       }
     },
-    "Everything that came over is in your sidebar. You can bring more over anytime from Settings.": {
+    "You can bring more over anytime from Settings.": {
       "stringUnit": {
         "state": "translated",
-        "value": "가져온 모든 항목이 사이드바에 있습니다. 언제든지 설정에서 더 가져올 수 있습니다."
+        "value": "언제든지 설정에서 더 가져올 수 있습니다."
       }
     },
     "Everything was already here.": {
@@ -7093,7 +7115,7 @@
         "value": "링크가 복사됨"
       }
     },
-    "Links and downloads": {
+    "Links and Downloads": {
       "stringUnit": {
         "state": "translated",
         "value": "링크 및 다운로드"
@@ -7115,6 +7137,12 @@
       "stringUnit": {
         "state": "translated",
         "value": "다른 앱의 링크가 탭으로 열립니다."
+      }
+    },
+    "Loading the site’s icon…": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "사이트 아이콘 로드 중…"
       }
     },
     "Loading…": {
@@ -7175,6 +7203,12 @@
       "stringUnit": {
         "state": "translated",
         "value": "확장 프로그램 관리…"
+      }
+    },
+    "Manage Passwords": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "암호 관리"
       }
     },
     "Markdown link copied": {
@@ -7819,12 +7853,6 @@
         "value": "이 Mac에서 다른 브라우저를 찾을 수 없음"
       }
     },
-    "No other browsers with something to bring were found on this Mac.": {
-      "stringUnit": {
-        "state": "translated",
-        "value": "이 Mac에서 가져올 항목이 있는 다른 브라우저를 찾을 수 없습니다."
-      }
-    },
     "No pages in your history match “%@”.": {
       "stringUnit": {
         "state": "translated",
@@ -7951,7 +7979,7 @@
         "value": "아직 모든 항목을 가져오지 못했습니다."
       }
     },
-    "Not in the Chrome Web Store any more.": {
+    "Not in the Chrome Web Store anymore.": {
       "stringUnit": {
         "state": "translated",
         "value": "더 이상 Chrome 웹 스토어에 없습니다."
@@ -8087,12 +8115,6 @@
       "stringUnit": {
         "state": "translated",
         "value": "지금 재생 중: %@"
-      }
-    },
-    "Now you’re searching on YouTube": {
-      "stringUnit": {
-        "state": "translated",
-        "value": "이제 YouTube에서 검색하고 있습니다"
       }
     },
     "OK": {
@@ -8989,10 +9011,10 @@
         "value": "이 페이지 고정"
       }
     },
-    "Pin the sites you use": {
+    "Choose your favorite sites": {
       "stringUnit": {
         "state": "translated",
-        "value": "자주 사용하는 사이트 고정하기"
+        "value": "즐겨찾기에 추가할 사이트 선택하기"
       }
     },
     "Pin this page": {
@@ -10259,10 +10281,10 @@
         "value": "스크립트"
       }
     },
-    "Scripts and apps you allow in Privacy & Security › Automation can then read and change any page you have open, signed in or not. Never in private windows.": {
+    "Scripts and apps you allow in System Settings › Privacy & Security › Automation can then read and change any page you have open, signed in or not. Never in private windows.": {
       "stringUnit": {
         "state": "translated",
-        "value": "그러면 개인정보 보호 및 보안 › 자동화에서 허용한 스크립트와 앱이 로그인 여부에 관계없이 열려 있는 모든 페이지를 읽고 변경할 수 있습니다. 개인 정보 보호 윈도우에서는 절대 허용되지 않습니다."
+        "value": "그러면 시스템 설정 › 개인정보 보호 및 보안 › 자동화에서 허용한 스크립트와 앱이 로그인 여부에 관계없이 열려 있는 모든 페이지를 읽고 변경할 수 있습니다. 개인 정보 보호 윈도우에서는 절대 허용되지 않습니다."
       }
     },
     "Scripts can run JavaScript only in web pages.": {
@@ -11165,7 +11187,7 @@
         "value": "여기에서 새로 시작합니다. 다른 프로필에 저장된 데이터는 가져오지 않습니다."
       }
     },
-    "Starts with": {
+    "Starts With": {
       "stringUnit": {
         "state": "translated",
         "value": "다음으로 시작"
@@ -11477,10 +11499,10 @@
         "value": "스타일이 너무 깁니다. 100KB 미만으로 줄이세요."
       }
     },
-    "With this on, the first file a site sends asks whether it may. A site you allow keeps its answer; with this off, downloads save as they always did.": {
+    "Zigzag asks before saving the first file a site sends. When off, files save without asking.": {
       "stringUnit": {
         "state": "translated",
-        "value": "이 기능을 켜면 사이트가 처음 파일을 보낼 때 허용할지 묻습니다. 허용한 사이트는 그 응답이 유지되며, 이 기능을 끄면 이전처럼 다운로드가 저장됩니다."
+        "value": "사이트에서 보낸 첫 번째 파일을 저장하기 전에 Zigzag가 묻습니다. 끄면 묻지 않고 파일을 저장합니다."
       }
     },
     "Back, forward, reload and the address in a bar above the page instead of in the sidebar. Autohide puts the bar away as you scroll down, and brings it back when you scroll up or point at the window’s top.": {
@@ -11849,7 +11871,7 @@
         "value": "이 확장 프로그램이 없음"
       }
     },
-    "This extension isn’t in the Chrome Web Store any more.": {
+    "This extension isn’t in the Chrome Web Store anymore.": {
       "stringUnit": {
         "state": "translated",
         "value": "이 확장 프로그램은 더 이상 Chrome 웹 스토어에 없습니다."
@@ -12057,6 +12079,12 @@
       "stringUnit": {
         "state": "translated",
         "value": "Safari의 책갈피와 방문 기록을 가져오려면 Safari에서 내보낸 다음(파일 › 브라우징 데이터를 파일로 내보내기) 여기에서 해당 파일을 선택하세요. 다른 항목은 허락이 필요하지 않습니다."
+      }
+    },
+    "To search YouTube from here": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "그러면 여기에서 YouTube를 검색할 수 있습니다"
       }
     },
     "To separate them, press %@": {
@@ -13089,12 +13117,6 @@
         "value": "다른 사람들의 작업물"
       }
     },
-    "Works in Zigzag": {
-      "stringUnit": {
-        "state": "translated",
-        "value": "Zigzag에서 작동함"
-      }
-    },
     "Write down any recovery phrases first. This can’t be undone.": {
       "stringUnit": {
         "state": "translated",
@@ -13287,10 +13309,10 @@
         "value": "오프라인 상태임"
       }
     },
-    "You’re signed in to your sites here too, and everything else is in your sidebar. You can bring more over anytime from Settings.": {
+    "You’re signed in to your sites here too. You can bring more over anytime from Settings.": {
       "stringUnit": {
         "state": "translated",
-        "value": "여기에서도 사이트에 로그인되어 있으며, 그 밖의 모든 항목은 사이드바에 있습니다. 언제든지 설정에서 더 가져올 수 있습니다."
+        "value": "여기에서도 사이트에 로그인되어 있습니다. 언제든지 설정에서 더 가져올 수 있습니다."
       }
     },
     "Zap Element": {
@@ -13341,10 +13363,10 @@
         "value": "Zigzag가 이 파일을 읽을 수 없음"
       }
     },
-    "Zigzag can’t read your card. Allow it in System Settings › Privacy › Contacts, and set My Card in Contacts.": {
+    "Zigzag can’t read your card. Allow it in System Settings › Privacy & Security › Contacts, and set My Card in Contacts.": {
       "stringUnit": {
         "state": "translated",
-        "value": "Zigzag가 나의 카드를 읽을 수 없습니다. 시스템 설정 › 개인정보 보호 › 연락처에서 허용하고 연락처에서 나의 카드를 설정하세요."
+        "value": "Zigzag가 나의 카드를 읽을 수 없습니다. 시스템 설정 › 개인정보 보호 및 보안 › 연락처에서 허용하고 연락처에서 나의 카드를 설정하세요."
       }
     },
     "Zigzag couldn’t find a password field it can see on this page. Copy the password from Passwords instead.": {
@@ -14445,19 +14467,19 @@
         "value": "페이지 고정"
       }
     },
-    "The page is pinned in %@. Add to Favorites shows it in all of the profile’s spaces instead.": {
+    "Pins the page in %@. Add to Favorites shows it in all of the profile’s spaces instead.": {
       "stringUnit": {
         "state": "translated",
         "value": "페이지가 %@에 고정됩니다. 즐겨찾기에 추가하면 대신 프로필의 모든 스페이스에 표시됩니다."
       }
     },
-    "The group is pinned in %@ as a folder, with all of its tabs.": {
+    "Pins the group in %@ as a folder, with all of its tabs.": {
       "stringUnit": {
         "state": "translated",
         "value": "그룹이 모든 탭과 함께 %@에 폴더로 고정됩니다."
       }
     },
-    "The split view is pinned in %@. Add to Favorites shows it in all of the profile’s spaces instead.": {
+    "Pins the split view in %@. Add to Favorites shows it in all of the profile’s spaces instead.": {
       "stringUnit": {
         "state": "translated",
         "value": "Split View가 %@에 고정됩니다. 즐겨찾기에 추가하면 대신 프로필의 모든 스페이스에 표시됩니다."
@@ -14697,7 +14719,7 @@
         "value": "피드가 너무 큽니다."
       }
     },
-    "The feed isn’t there any more.": {
+    "The feed isn’t there anymore.": {
       "stringUnit": {
         "state": "translated",
         "value": "피드가 더 이상 없습니다."
@@ -15297,7 +15319,7 @@
         "value": "카메라 또는 마이크 사용 중"
       }
     },
-    "“%@” isn’t there any more": {
+    "“%@” isn’t there anymore": {
       "stringUnit": {
         "state": "translated",
         "value": "‘%@’ 폴더가 더 이상 없음"

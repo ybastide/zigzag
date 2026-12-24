@@ -398,11 +398,12 @@ final class SitePanel: FloatingPanelView {
     }
 
     /// A click or key while it's open, in its own window only: Esc goes back from one of its pages, or closes it; a
-    /// click outside it and its button closes it. A menu open over it takes Esc and the click that closes it.
-    private func handle(_ event: NSEvent) -> NSEvent? {
+    /// click outside it and its button closes it. A menu open over it takes Esc and the click that closes it, and a
+    /// question over it takes Esc.
+    func handle(_ event: NSEvent) -> NSEvent? {
         guard event.window === window, MenuPanel.current == nil else { return event }
         if event.type == .keyDown {
-            if event.keyCode == 53 {
+            if event.keyCode == 53, !ConfirmSheet.isUp(over: self) {
                 if showsSubpage { show(.main) } else { close() }
                 return nil
             }
@@ -1424,8 +1425,9 @@ final class SitePanel: FloatingPanelView {
         if resetPermissions == nil, let origin {
             let row = PanelLinkRow(String(localized: "Reset Permissions", comment: "Row under a site's permissions in the site panel: forgets every answer given to the site, so it asks again.")) { [weak self] in
                 guard let self else { return }
-                SitePermissions.reset(origin: origin, profile: tab.profile.id)
+                // First, since the reset tells the open page what's left.
                 tab.permissionAnswers.forget()
+                SitePermissions.reset(origin: origin, profile: tab.profile.id)
                 PopupNotice.forgetAnswers(origin: origin)
                 tab.webRTCHere[origin] = nil
                 rebuildRows()
@@ -1671,7 +1673,7 @@ final class SitePanel: FloatingPanelView {
             group(permissionsGroup)
             if !permissionsGroup.rows.isEmpty { end(0, slack: permissionsGroup.bottomSlack) }
             if let resetPermissions, !resetPermissions.isHidden {
-                y += Tokens.Space.x2
+                y += SitePanelSizing.actionGap
                 link(resetPermissions)
                 end(0, slack: resetPermissions.bottomSlack)
             }
@@ -1680,7 +1682,7 @@ final class SitePanel: FloatingPanelView {
             group(zapsGroup)
             if !zapsGroup.rows.isEmpty { end(0, slack: zapsGroup.bottomSlack) }
             if let restoreAllRow {
-                y += Tokens.Space.x2
+                y += SitePanelSizing.actionGap
                 link(restoreAllRow)
                 end(0, slack: restoreAllRow.bottomSlack)
             }
@@ -1736,6 +1738,7 @@ final class SitePanel: FloatingPanelView {
         let nameY = (middle - (nameCaps.top + nameCaps.bottom) / 2).rounded()
         let moreX = width - corner - moreSide
         place(moreButton, NSRect(x: moreX, y: corner, width: moreSide, height: moreSide))
+        icon.globeSize = iconSide
         place(icon, NSRect(x: pad, y: middle - iconSide / 2, width: iconSide, height: iconSide))
         let textX = pad + iconSide + Tokens.Space.x3
         let textWidth = (moreButton.isHidden ? width - pad : moreX) - textX
@@ -2358,7 +2361,7 @@ final class PanelLinkRow: InteractiveView {
     static let gap = Tokens.Sidebar.rowGap
     private let title: Label
     /// What's there, quiet at the trailing end, before the chevron: "Secure", "2 allowed".
-    private let valueLabel = Label("", font: Tokens.Font.body(), color: Tokens.Color.textTertiary)
+    private let valueLabel = Label("", font: Tokens.Font.body(), color: Tokens.Color.textSecondary)
     private let chevron = NSImageView()
     private let run: () -> Void
     /// The room above the caps of its name and below their baseline: the panel spaces by the ink.
@@ -2376,7 +2379,7 @@ final class PanelLinkRow: InteractiveView {
         ceil((fullText as NSString).size(withAttributes: [.font: valueLabel.font ?? Tokens.Font.body()]).width) + Tokens.Space.x2 <= room
     }
     /// The value's ink, when it warns ("Not secure").
-    var valueColor: NSColor? { didSet { valueLabel.textColor = valueColor ?? Tokens.Color.textTertiary } }
+    var valueColor: NSColor? { didSet { valueLabel.textColor = valueColor ?? Tokens.Color.textSecondary } }
 
     init(_ text: String, value: String = "", goes: Bool = false, run: @escaping () -> Void) {
         title = Label(text, font: Tokens.Font.body(), color: Tokens.Color.textPrimary)
@@ -2439,7 +2442,7 @@ final class PanelLinkRow: InteractiveView {
 }
 
 /// − 100% +: a value a step out or in, and the percentage, which sets it back. The page's zoom in the site panel,
-/// and the sidebar's size in Settings › Appearance with steps and words of its own (#361).
+/// and the sidebar's size in Settings › Sidebar with steps and words of its own (#361).
 final class ZoomStepper: NSView, NSTextFieldDelegate {
     /// The steps it goes through, in values where 1 is 100%: the page's zoom unless a caller sets its own.
     var steps: [CGFloat] = ZoomLevels.steps {
@@ -2912,8 +2915,11 @@ enum SitePanelSizing {
         max(PanelLinkRow.height * 4, overlayHeight - top - Tokens.Metric.cardInset)
     }
 
+    /// Over an action on every row of a list (Reset Permissions, Restore All): it stands apart, not as one more row.
+    static let actionGap = Tokens.Space.x6
+
     /// The most a list of zapped elements shows before it scrolls: seven rows and half of the next.
-    static var zapListHeight: CGFloat { PanelRow.height * 7.5 + Tokens.Space.x2 + PanelLinkRow.height + Tokens.Space.x4 }
+    static var zapListHeight: CGFloat { PanelRow.height * 7.5 + actionGap + PanelLinkRow.height + Tokens.Space.x4 }
 
     /// The top a page's header keeps: its back button in the corner (`Metric.panelButtonInset`), the header, and the
     /// room under it.

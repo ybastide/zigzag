@@ -74,6 +74,7 @@ final class ConfirmSheet: NSView {
         alternate?.onClick = { [weak self] _ in self?.finish(.alternate) }
         cancel.onClick = { [weak self] _ in self?.finish(.cancel) }
         panel.onLayout = { [weak self] in self?.layoutPanel() }
+        panel.onBarePress = { [weak self] _ in self?.takeSheetKeyboard() }
         setAccessibilityRole(.sheet)
         setAccessibilityLabel(title)
     }
@@ -100,6 +101,7 @@ final class ConfirmSheet: NSView {
         sheet.frame = host.bounds
         sheet.autoresizingMask = [.width, .height]
         host.addSubview(sheet)
+        shown.add(sheet)
         // The compact card's default keeps the deep accent with white words in dark mode too, as a tactile primary does.
         if sheet.icon != nil, !sheet.isDestructive { sheet.confirm.tint = Brand.Theme.for(host).deepAccent }
         sheet.updateBackdrop()
@@ -119,6 +121,22 @@ final class ConfirmSheet: NSView {
             guard let sheet, let window = sheet.window, event.window === window else { return event }
             return sheet.handle(event, in: window)
         }
+    }
+
+    /// The ones shown that are still around.
+    private static let shown = NSHashTable<ConfirmSheet>.weakObjects()
+
+    /// Whether one is up in front of `view`, in its window: the keys are that one's. Key monitors run in no set order,
+    /// so a form's or a panel's steps aside for it.
+    static func isUp(over view: NSView) -> Bool {
+        guard let window = view.window else { return false }
+        return shown.allObjects.contains { $0.window === window && !$0.isLeaving && stackOrder(of: view).lexicographicallyPrecedes(stackOrder(of: $0)) }
+    }
+
+    /// Where a view is in its window, back to front.
+    private static func stackOrder(of view: NSView) -> [Int] {
+        guard let parent = view.superview else { return [] }
+        return stackOrder(of: parent) + [parent.subviews.firstIndex(of: view) ?? 0]
     }
 
     /// What a key does while a sheet is up.
@@ -158,9 +176,12 @@ final class ConfirmSheet: NSView {
     }
 
     /// Every key while it's up goes through here; ⌘W and other shortcuts don't reach the page behind it.
-    private func handle(_ event: NSEvent, in window: NSWindow) -> NSEvent? {
+    func handle(_ event: NSEvent, in window: NSWindow) -> NSEvent? {
+        guard sheetHasKeyboard, !Self.isUp(over: self) else { return event }
+        // Quit's shortcut as it is now: it asks about quitting or, pressed again, means yes.
+        if AppDelegate.isQuitKey(event) { return event }
         let focused = (window.firstResponder as? InteractiveView).flatMap { $0.isDescendant(of: panel) && $0.hasKeyboardFocus ? $0 : nil }
-        switch Self.keyAction(keyCode: event.keyCode, modifiers: event.modifierFlags, characters: event.charactersIgnoringModifiers,
+        switch Self.keyAction(keyCode: event.keyCode, modifiers: event.modifierFlags, characters: Shortcuts.latinKey(of: event),
                               destructive: isDestructive, buttonFocused: focused != nil, confirmFocused: focused === confirm) {
         case .confirm: finish(.confirm)
         case .cancel: finish(.cancel)
@@ -219,6 +240,14 @@ final class ConfirmSheet: NSView {
         (host.subviews.last as? ConfirmSheet)?.cancel.isHidden = true
     }
 
+    /// Cancels each one up in `view`, as Escape does.
+    static func cancelAll(in view: NSView) {
+        for child in view.subviews {
+            guard let sheet = child as? ConfirmSheet else { cancelAll(in: child); continue }
+            if !sheet.isLeaving { sheet.finish(.cancel) }
+        }
+    }
+
     #if DEBUG
     func debugCancel() { finish(.cancel) }
     func debugConfirm() { finish(.confirm) }
@@ -264,7 +293,7 @@ final class ConfirmSheet: NSView {
     }
 
     // Clicks on the backdrop don't reach the window underneath.
-    override func mouseDown(with event: NSEvent) {}
+    override func mouseDown(with event: NSEvent) { takeSheetKeyboard() }
 
     private func updateBackdrop() {
         layer?.backgroundColor = cgColor(Tokens.Color.scrim)
@@ -414,5 +443,21 @@ final class ConfirmSheet: NSView {
         body.frame = NSRect(x: pad - Label.inset, y: header.frame.maxY + Tokens.Space.x2, width: inner + Label.inset * 2, height: body.wrappedHeight(inner + Label.inset * 2))
         let buttonsHeight = buttons.height(for: inner)
         buttons.frame = NSRect(x: pad, y: panel.bounds.height - pad - buttonsHeight, width: inner, height: buttonsHeight)
+    }
+}
+
+extension NSView {
+    /// Whether this sheet has the window's keys. Over a page of a browser window (Settings), it leaves them to whatever
+    /// has the keyboard outside that page: the new tab bar, the sidebar, the page beside it. A view around the page has
+    /// it when nothing does, as after a rename in the sidebar.
+    var sheetHasKeyboard: Bool {
+        guard let page = sequence(first: self, next: { $0.superview }).first(where: { $0 is PageCardView }),
+              let responder = window?.firstResponder as? NSView else { return true }
+        return responder.isDescendant(of: page) || page.isDescendant(of: responder)
+    }
+
+    /// A click on the sheet or around it brings the keyboard back from outside the page.
+    func takeSheetKeyboard() {
+        if !sheetHasKeyboard { window?.makeFirstResponder(self) }
     }
 }

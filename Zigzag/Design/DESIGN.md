@@ -120,7 +120,7 @@ Mac-like. The browser window's chrome (the sidebar and a split pane's header) is
 SF Pro, one weight per role. Secondary text is light gray and never bold; selection never changes weight. The
 space's name in the sidebar is the one heading there, in the case you typed it and the space's own ink
 (`Brand.Theme.ink`): 13 semibold in a row's 30pt slot (`SpaceHeaderView.nameFont`), the start for a new install, a plain
-heading anyone coming from Arc reads at a glance; or, with Large space names (Settings › Appearance, or the name's
+heading anyone coming from Arc reads at a glance; or, with Large space names (Settings › Sidebar, or the name's
 right-click), 26 light, tracked tight (`Font.spaceName`), low in a 36pt slot. Someone who used Zigzag before small
 became the start keeps the large names they had (`settleSpaceNameStyle`).
 
@@ -159,7 +159,7 @@ The browser window's compact scale (`Tokens.Sidebar`, `Tokens.Pane`):
 | Element | Size |
 |---|---|
 | Toolbar | 14pt glyphs in 26pt buttons (`Sidebar.glyph`, `button`), no fill at rest, a radius-6 hover fill; every glyph's ink on the traffic lights' center line (midway down to the address, 20; `Sidebar.lightsCenter`, 22, with the address in the bar), reload's ink as far from the right edge as the lights from the left |
-| Address | 30pt soft field, radius 8, `Chrome.field` and no line, the host at 13pt 6pt in, on the rows' icon column (12pt in above the page), its buttons 22pt squares 4pt in from the rim, 2pt apart so pressed ones never merge, radius 4 (14pt glyphs, the star 12pt so its ink matches Site Controls'); up to 3 pinned extensions before Site Controls, dragged to reorder as the space icons are (the pin stays faint in its place, a see-through copy follows the pointer, a 2pt accent line marks the gap), hiding from the left before the host or the prompt is cut (and never below 72pt for it), each pin the same kind of button as Reader and Site Controls with the extension's icon at 16pt in the middle; a count is a 12pt dark pill with 9pt semibold white figures in the button's bottom-right corner, 1pt inside it (the same pill, 3pt in, on a Site Controls tile); in Site Controls a 7pt pin glyph in the tile's top-right corner square outside the icon, the top-left when the tile needs attention: always there and filled (pin.fill) while pinned, an outline pin on hover otherwise, and Pin to Address Bar in the tile’s menu (any number pinned; the bar shows three, a new pin takes its leftmost spot and the one moved out comes first in Site Controls); the accent ring from the keyboard |
+| Address | 30pt soft field, radius 8, `Chrome.field` and no line, the host at 13pt 6pt in, on the rows' icon column (12pt in above the page), its buttons 22pt squares 4pt in from the rim, 2pt apart so pressed ones never merge, radius 4 (14pt glyphs, the star 12pt so its ink matches Site Controls'); up to 3 pinned extensions before Site Controls, dragged to reorder as the space icons are (the pin stays faint in its place, a see-through copy follows the pointer, a 2pt accent line marks the gap), hiding from the left before the host or the prompt is cut (and never below 72pt for it; a prompt that still has no room is the one word Search), each pin the same kind of button as Reader and Site Controls with the extension's icon at 16pt in the middle; a count is a 12pt dark pill with 9pt semibold white figures in the button's bottom-right corner, 1pt inside it (the same pill, 3pt in, on a Site Controls tile); in Site Controls a 7pt pin glyph in the tile's top-right corner square outside the icon, the top-left when the tile needs attention: always there and filled (pin.fill) while pinned, an outline pin on hover otherwise, and Pin to Address Bar in the tile’s menu (any number pinned; the bar shows three, a new pin takes its leftmost spot and the one moved out comes first in Site Controls); the accent ring from the keyboard |
 | Favorites | As many to a row as fit 56pt wide (3 at the usual width), or 2, 3 or 4 as chosen in Settings; 36pt soft tiles 6pt apart, 18pt icons, radius 8, `Chrome.tile` while closed, a calm step off the frame, half the open wash more under the pointer; the open wash a loaded pinned row has (`Chrome.tileWash`: by day in the closed tile's place, at night on it, no edge) while the page is loaded (not while it sleeps or waits since a relaunch), the card only while it's the one you're on; the × chip 14pt on a solid `Color.surface` disc, one per page: the page under the pointer shows its own, hanging on that part's corner of the tile (a single favorite's the top-right, 1pt in from centered so it stays inside the sidebar's edge; a bottom part's keeps inside the tile's bottom edge), clear of every icon, and it unloads that page alone; folded to icons, a split's tile stacks a square per page with a hairline between, as a folded row |
 | Space name | As typed, its ink on the icon column: 13 semibold in a 30pt slot; large, 26 light (`Font.spaceName`), kern -0.6, 36pt slot |
 | Rows | 13pt text (`Font.sidebarRow`), 30pt tall, 2pt apart, 16pt favicons; icons at 12pt from the sidebar's edge, titles at 36; a pinned page that's open sits on the open wash, as a favorite's tile does, only while its page is loaded: `Chrome.openWash`, solved per frame to `Chrome.openContrast` (1.15:1 against the frame, 1.25:1 under the pointer; 1.18 and 1.28 with Increase Contrast), so it reads the same on white, gray, black and every color. White at night, at most `Chrome.nightShare` of the way to the selected card; by day a shade of the frame's own color, since white on a pale frame has to near the card's to show at all. A see-through frame's desktop can't be known, so it's solved over the glass of a black one and of a white one (`Theme.washGrounds`). A quiet second level about a hover's, always nearer to a closed page than to the selected card, and no edge (#351, #1028). A tab whose page isn't running looks like any other, however it got there (put to sleep, or not loaded yet since Zigzag reopened, #205): no ring or mark on its icon, as in Safari and Chrome; a pinned page or favorite that isn't running sits flat, without the open wash, as one never opened does. Never faded: icons and titles are at full strength, loaded or not. Its hover card, or a favorite's tooltip, says why: asleep, and what that freed, put to sleep by you (Suspend Page), or not loaded since Zigzag reopened |
@@ -212,7 +212,7 @@ concentric with it: its inset plus half the button's height. Other corners are `
 
 One look for each state, everywhere:
 
-- Rest: nothing (rows), `fieldFill` (fields, plain pills), `Chrome.field` (the sidebar's address), `Chrome.tile` (its favorites), `glassFill` (glass tiles).
+- Rest: nothing (rows), `fieldFill` (fields, plain pills), `Chrome.field` (the sidebar's address), `Chrome.tile` (its favorites, and a split in the folded column), `glassFill` (glass tiles).
 - Hover: icon buttons and the space keys, anywhere, `Chrome.buttonWash`: white at night, black by day, as strong as
   it takes to part from the ground under it by 1.2:1 (pressed 1.36:1), measured on the space's or the page's color
   and on black or white when that isn't known; rows on the frame `Chrome.hover`; elsewhere `Color.hoverFill`
@@ -374,7 +374,7 @@ The rules behind them, from animations.dev, Emil Kowalski's writing and Apple's 
   the bottom bar: downloads, space dots, +. A space with an icon shows it in place of its dot, at the sidebar's size
   (`Sidebar.spaceIcon`: a favorite's icon, 16, 18, 20), each in a 26pt key (28 at Large, `Sidebar.spaceTarget`).
   With many spaces the keys narrow, but never past the icon and 4pt (`Sidebar.spaceKeyWidth`): the row scrolls first.
-- **Sidebar on the right** (#166, Settings › Appearance, View › Move Sidebar to Right): the whole layout is the
+- **Sidebar on the right** (#166, Settings › Sidebar, View › Move Sidebar to Right): the whole layout is the
   left one's mirror image (`BrowserRootView.mirrored`): the page on the left, its window corners on its left side,
   the resize edge on the sidebar's left, the hidden sidebar coming out of the right edge, panels that open beside
   the sidebar (previews, the space editor, icons) opening left of it, the mini player first in the page's bottom
@@ -410,15 +410,15 @@ The rules behind them, from animations.dev, Emil Kowalski's writing and Apple's 
   across. The lists keep the column's layout and show titles (`SidebarListView.showsTitles`): a row of one page is the
   docked sidebar's row at a tile's height, whose icon is where the tile's was; a split stays stacked with a title a
   page (`TabRowView.stacksTitles`); a favorite is a row with its name (`FavoriteTile.titledSide`). Nothing is laid out mid-slide: the sidebar is wide before the edge moves and until it's home. Rows and tiles reach with the edge on layer animations (`SidebarView.travelEdge`); going back each name fades ahead of the edge (`SidebarView.fadeTime`). The foot's buttons are rows there (`FoldedControlRow`): Zigzag Mini and Downloads named in the quiet ink, the space by its name. The address is edited in place (`BrowserWindowController.editsWidenedAddress`). Widened, rows have the docked sidebar's hover cards, the
-  lights stay where they are, and beside them, in the height they take, come the docked sidebar's own controls in two
-  rows centered on the lights: back, forward and reload with the toggle at the far end, then the address
-  (`SidebarView.foldedHead`). In full screen, with no lights, back and the toggle stand in the column in their place,
-  one on each row's line, and widening adds the rest beside them. On the right the rows are mirrored, icon trailing (`SidebarRowView.iconTrailing`). The foot (and in full screen back and the toggle) is
+  lights stay where they are, and beside them, come the docked sidebar's own controls where it has them: the
+  toggle right after the lights, back, forward and reload at the trailing end on the first light's line, then the
+  address (`SidebarView.foldedHead`). In full screen, with no lights, the toggle stands in the column in their place
+  and the address is the sidebar's width. On the right the rows are mirrored, icon trailing (`SidebarRowView.iconTrailing`). The foot (and in full screen the toggle) is
   named beside the column on a capsule (`FoldedLabel`), never a system tooltip. The edge's strip is the same whole or
   folded and wins over all of it; the title bar passes presses on it through. The column is in place at once and the page's card glides
   to its edge. With the bar above the page, the lights and the page's buttons stay in the bar as with the sidebar
   hidden.
-- **Sidebar at the screen edge** (#363, Settings › Appearance, off until turned on): pushing the pointer against the
+- **Sidebar at the screen edge** (#363, Settings › Sidebar, off until turned on): pushing the pointer against the
   screen's outer edge on the sidebar's side for a quarter second brings the last browser window's sidebar out over
   the app in front, like an auto-hiding Dock. A global mouse-moved monitor (no permission needed) runs only while the
   switch is on; the corners (hot corners), a side the Dock or Stage Manager uses, an edge shared with another display
@@ -575,7 +575,8 @@ The rules behind them, from animations.dev, Emil Kowalski's writing and Apple's 
   12pt into the page area's bottom right. It fades in at its place, growing a little from its middle (`Motion.present`; a fade with Reduce Motion), and fades as it closes. Pointing at it brings its
   controls in a short fade over a light 14% dim and gentle shades at the top and bottom, as Picture in Picture's,
   so white reads over any picture, words in it too. One design at two sizes (`MiniPlayerView.Sizes`): plain white
-  glyphs, all medium, on a soft shadow, with a wash only under the pointer (`Color.mediaHover`, `mediaPressed`),
+  glyphs, all medium, on a soft shadow (`castMediaShadow`), a full one under play while it's alone on a paused
+  picture with no dim, and behind them a wash only under the pointer (`Color.mediaHover`, `mediaPressed`),
   concentric with the card's corners along the top and round in the middle. Along the top the arrow and the site's
   name in small medium type (one button back to the tab; the arrow alone where the name doesn't fit whole), then
   Dock in Sidebar (`sidebar.left` or `sidebar.right`; docked, Undock from Sidebar, `pip`; none where the sidebar
@@ -630,18 +631,22 @@ The rules behind them, from animations.dev, Emil Kowalski's writing and Apple's 
   part under the pointer is clear with the drop target's edge (1.5pt accent, `Radius.small`), gliding between parts in
   `highlightGlide`. The toolbar is a capsule floating panel near the page's foot, `captureToolbarHeight`: Area and
   Element (the chosen one the soft card), a hairline, Full Page and Visible, Capture (the one prominent pill, once an
-  area is drawn) and ×, names dropped for icons alone in a narrow pane; keys in the tooltips (A, E, F, V, Return,
-  Esc). After it, the picture floats as a floating panel of its own in the bottom right of the page it took, inside
-  the page card a toast's `Space.x3` from its right and bottom edges, above the getting-started card when that sits
-  under it (`PageCapture.previewFrame`), growing out of that corner and going back into it as the other floating cards
-  do (`present(arrival: .pop)`): the picture fills the panel, `capturePreviewWidth` wide at its own shape (a capture
-  taller than `capturePreviewMaxImage` is cut cleanly at its top; a short one is at least `capturePreviewMinImage`,
-  centered on a quiet backdrop), with a panel's `Radius.panel` corners, `panelEdge` hairline and `panelShadow`.
-  Just after the capture, Copied with a checkmark on a dark blurred capsule at its foot for 1.5 s. Under the pointer
-  it dims under a dark blur and offers Copy and Save, near-white `captureActionHeight` capsules with dark
-  semibold words on a soft `Shadow.raised…` shadow, stacked in its middle
-  (side by side on a short one; wider for a long translation), with × and Share as white-on-dark-blur
-  `capturePictureButton` discs `Space.x2` in from its top corners, in light and dark alike, all in the hover fade.
+  area is drawn) and ×, with a hairline before the × while Capture isn't there, names dropped for icons alone in a
+  narrow pane; keys in the tooltips (A, E, F, V, Return, Esc). Capture comes in when the drag ends, fading in as the bar
+  opens around it, and the bar closes the same way. Once taken, the picture is a floating panel of its own in the
+  bottom right of the page it took, inside the page card a toast's `Space.x3` from its right and bottom edges, above the
+  getting-started card when that sits under it (`PageCapture.previewFrame`), growing out of that corner and going back
+  into it as the other floating cards do (`present(arrival: .pop)`): the picture fills the panel,
+  `capturePreviewWidth` wide at its own shape (a capture taller than `capturePreviewMaxImage` is cut cleanly at its top;
+  a short one is at least `capturePreviewMinImage`, centered on a quiet backdrop), with a panel's `Radius.panel`
+  corners, `panelEdge` hairline and `panelShadow`.
+  Just after the capture, Copied with a checkmark on a dark blurred capsule at its foot for 1.5 s. When Full Page could
+  take only what's on screen, a note along the foot says so on the same dark blur, and Copied goes between the corner
+  buttons. Under the pointer it dims under a dark blur, the note over it, and offers Copy and Save, near-white
+  `captureActionHeight` capsules with dark semibold words on a soft `Shadow.raised…` shadow, stacked in its middle, or
+  between the corner buttons and the note (side by side on a short one; wider for a long translation), with × and Share
+  as white-on-dark-blur `capturePictureButton` discs `Space.x2` in from its top corners, in light and dark alike, the two
+  marks close in size and stroke, all in the hover fade.
   Dragging it out, in any direction, carries a real file under the capture's name (`CaptureDragFiles`:
   Caches/Captures, kept a day; a private window's own folder, emptied when it closes) and the PNG, and dims the
   picture left behind; dropped or not, the card stays, undimmed, its six seconds starting over. It goes after six
@@ -656,7 +661,9 @@ The rules behind them, from animations.dev, Emil Kowalski's writing and Apple's 
   only on the page's side of light and dark, else the page's own background; the plain card ground until the page
   says. No space color or grain on it. Its ink is light or dark by contrast (`PageBar.inkAppearance`), its
   controls take the neutral fills (`isOnPage`), and a 1px hairline marks its foot only when the page under it is
-  within `PageBar.hairlineContrast` of it. Zigzag Mini keeps its space as the chip that says where Open in goes.
+  within `PageBar.hairlineContrast` of it. Zigzag Mini keeps its space as the chip that says where Open in goes, and
+  the site in the middle: where it doesn't fit whole there, Open in's shortcut goes first, then a long space name
+  shortens and the site moves off the middle.
 - **A site installed as an app** (`WebAppWindowController`, #165): that bar, `Metric.miniStripHeight` tall: the
   traffic lights, back, forward and reload in `Tokens.Pane` sizes on the lights' center line, and the app's name in
   the middle in the window title's font (`titleBarFont`), dimmed while the window isn't key (the host instead, on
@@ -702,8 +709,8 @@ The rules behind them, from animations.dev, Emil Kowalski's writing and Apple's 
   on a picture they're filled with it.
 - **Built-in pages** (History, Settings, Passwords): one plain `Color.surface` (the column of places in Settings and
   Passwords in a light tint of their window's space, `Brand.Theme.for(view).wash`), `PageTitleView` (wordmark, hairline,
-  title) at the top left, `PageHeader` with search and actions at the right, `ListItem` for a column of places,
-  quiet rows. Light or dark with the window, never with the Mac alone: History and the Archive, HTML, leave their web
+  title) at the top left, `PageHeader` with search and actions at the right, `ListItem` for a column of places (the
+  Bookmarks page's folders, HTML, are set the same), quiet rows. Light or dark with the window, never with the Mac alone: History and the Archive, HTML, leave their web
   view's look to the window (`HistoryPage.followsWindow`), as Settings' own views take it, and their header is the
   native one's height, its title's capitals on the search field's middle.
 - **Settings' lists** (`SettingsItemRow`, `SiteSearchRow`): a thing you own (a space, a profile, a site you search) is a
@@ -795,9 +802,11 @@ The rules behind them, from animations.dev, Emil Kowalski's writing and Apple's 
   (`softControlFill`), and Quit the deep accent with white words in dark mode too (`Theme.deepAccent`), as a tactile
   primary is; the message breaks into two near-even lines, the second the longer, never a lone word.
   A form (`FormSheet`) is the same dialog with rows between the text and the buttons: a field, or a control after
-  its label, the labels sharing a column. For what needs more than yes or no: a profile's name and color (the
-  space editor's `LookSwatch`), or its name typed to remove it. Return confirms once it can be, never what's
-  destructive; Tab stays within it.
+  its label, the labels sharing a column, the fields and menus after them all ending on one edge. For what needs
+  more than yes or no: a profile's name and color (the space editor's `LookSwatch`), or its name typed to remove it.
+  Return confirms once it can be, never what's destructive; Tab stays within it. Rows taller than the window scroll
+  between the heading and the buttons, a `Color.separator` hairline across the panel at either end only while there's
+  more that way, as in What's New.
 - **Buttons** (`ButtonLook`, `applyButtonLook`), capsules `Metric.controlHeight` (28) tall, `Font.control()`:
   - Secondary (`PillButton` `.plain`): `controlFill` (white; a lighter step of the surface in
     dark mode), a hairline `controlEdge` and a faint `controlShadow` (1.5pt, 0.5 down). A symbol may lead the title.
@@ -812,6 +821,8 @@ The rules behind them, from animations.dev, Emil Kowalski's writing and Apple's 
   right, turns white, and the track fills with the space's accent (`Switch.knobOn`, `edgeOn`), a step deeper under
   the pointer, so on reads at a glance in every space and with Increase Contrast. The knob settles in `Motion.state` (160ms), eased out, and stretches
   4pt while held; the track's color fades over the same time. Reduce Motion: the knob jumps, the color fades.
+- **Sliding switch** (`SlidingSwitch`): two or three choices on one `fieldFill` track, the chosen one on a raised pill
+  that slides to it, always lighter than its track (`switchPill`: white by day, white at 11% over the track at night).
 - **Field** (`FilledField`): soft fill, accent ring while typing; `.isPill` for a field on its own in a panel;
   `.isOutlined` for the page look, white with a hairline and a faint shadow like the buttons beside it, which a
   page's header gives its search; `FilledField.search` with the magnifying glass; `.isOnFrame` for one on the

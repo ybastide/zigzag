@@ -59,6 +59,11 @@ enum BookmarksPage {
             let window = HistoryPage.controller(for: webView)
             func ids(_ key: String = "ids") -> [UUID] { ((body[key] as? [String]) ?? []).compactMap(UUID.init(uuidString:)) }
             func id(_ key: String) -> UUID? { (body[key] as? String).flatMap(UUID.init(uuidString:)) }
+            /// A point in the page's own pixels, in the window's points at any page zoom.
+            func point(in webView: WKWebView) -> NSPoint {
+                let zoom = Double(webView.pageZoom * webView.magnification)
+                return webView.convert(NSPoint(x: (body["x"] as? Double ?? 0) * zoom, y: (body["y"] as? Double ?? 0) * zoom), to: nil)
+            }
             switch action {
             case "list":
                 BookmarkStore.shared.whenLoaded {
@@ -71,9 +76,18 @@ enum BookmarksPage {
                 for url in urls { window?.openBookmark(url, how == "front" ? .foregroundTab : how == "behind" ? .backgroundTab : .currentTab) }
             case "menu":
                 if let window, let webView {
-                    let point = webView.convert(NSPoint(x: body["x"] as? Double ?? 0, y: body["y"] as? Double ?? 0), to: nil)
-                    MenuPanel.show(menu: window.bookmarkMenu(for: ids(), profile: profile), from: webView, placement: .at(point))
+                    MenuPanel.show(menu: window.bookmarkMenu(for: ids(), profile: profile), from: webView, placement: .at(point(in: webView)))
                 }
+            case "folders":
+                guard let webView else { break }
+                let menu = BookmarksPage.folderMenu(profile: profile, shown: id("folder")) { [weak webView] folder in
+                    webView?.evaluateJavaScript("window.zigzagShowFolder && window.zigzagShowFolder('\(folder.uuidString)')")
+                }
+                var corner = point(in: webView)
+                corner.y -= Tokens.Space.x1
+                // Answered once the menu is gone: the button looks open until then.
+                MenuPanel.show(menu, from: webView, placement: .at(corner)) { replyHandler(true, nil) }
+                return
             case "delete": window?.deleteBookmarks(ids())
             case "move":
                 if let folder = id("folder") { window?.moveBookmarks(ids(), to: folder, at: body["index"] as? Int ?? .max) }
@@ -134,6 +148,14 @@ enum BookmarksPage {
         ]
     }
 
+    /// The menu under the list's heading where the page has no room for the column: every folder, named with the
+    /// folders it's in as in the panel's menu, the one shown checked.
+    static func folderMenu(profile: UUID, shown: UUID?, choose: @escaping (UUID) -> Void) -> [MenuPanel.Entry] {
+        BookmarkPanel.folderChoices(in: BookmarkStore.shared.tree(profile)).map { folder in
+            .item(MenuPanel.Item(title: folder.title, image: Tokens.Symbol.image("folder", size: Tokens.Symbol.compactGlyph), isChecked: folder.id == shown) { choose(folder.id) })
+        }
+    }
+
     // MARK: The page
 
     /// The page, its one script allowed by `nonce` and nothing else loaded. `nonce` is fixed here only by tests.
@@ -157,9 +179,26 @@ enum BookmarksPage {
             "SEARCH": PageStyle.search(id: "query", placeholder: HTMLEscape.attribute(String(localized: "Search bookmarks", comment: "Placeholder of the search field on the Bookmarks page."))),
             "MARK": WordmarkView.svg(class: "mark", label: nil),
             "GLOBE": HistoryPage.globe?.base64EncodedString() ?? "",
+            "FOLDER": folderIcon?.base64EncodedString() ?? "",
             "HANDLER": Bridge.messageName,
         ])
     }
+
+    /// The bookmarks bar's folder symbol, drawn at 2x in a favicon's slot and set in the page as a mask, as the globe is.
+    private static let folderIcon: Data? = {
+        let symbol = Tokens.Symbol.image("folder", size: Tokens.Sidebar.glyph), side = Tokens.Metric.favicon, scale: CGFloat = 2
+        guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(side * scale), pixelsHigh: Int(side * scale), bitsPerSample: 8,
+                                         samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+                                         bytesPerRow: 0, bitsPerPixel: 0) else { return nil }
+        // At its size in points, so the symbol meets the pixels as it does on a 2x screen.
+        rep.size = NSSize(width: side, height: side)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        let size = symbol.size
+        symbol.draw(in: NSRect(x: (side - size.width) / 2, y: (side - size.height) / 2, width: size.width, height: size.height))
+        NSGraphicsContext.restoreGraphicsState()
+        return rep.representation(using: .png, properties: [:])
+    }()
 
     /// What the page's script says, in Zigzag's language; {n} and {query} stand for what it fills in.
     private static var words: String {
@@ -200,9 +239,10 @@ main { max-width: calc(var(--max) + 2 * var(--gutter)); margin: 0 auto; padding:
 .more svg { width: 14px; height: 14px; }
 
 /* The column of folders: Bookmarks Bar, Other Bookmarks, and the folders in them, each indented under its own. */
-nav { position: sticky; top: var(--header, 56px); max-height: calc(100vh - var(--header, 56px)); overflow: auto; padding-top: var(--space-2); }
-.place { display: flex; align-items: center; gap: 6px; width: 100%; height: var(--control-height); padding: 0 var(--row-inset) 1px; border-radius: var(--radius-row);
-         font-size: var(--body); text-align: left; color: var(--text); }
+nav { position: sticky; top: var(--header, 56px); max-height: calc(100vh - var(--header, 56px)); overflow: auto; padding-top: var(--space-1); }
+/* Set as ListItem is, Settings' and Passwords' places. */
+.place { display: flex; align-items: center; gap: 6px; width: 100%; height: var(--row); margin-bottom: var(--row-gap); padding: 0 var(--row-inset) 1px; border-radius: var(--radius-row);
+         font-size: var(--row-text); text-align: left; color: var(--text); }
 .place:hover { background: var(--hover); }
 .place:active { background: var(--pressed); }
 .place.chosen { background: color-mix(in srgb, var(--accent) var(--selection), transparent); }
@@ -210,13 +250,15 @@ nav { position: sticky; top: var(--header, 56px); max-height: calc(100vh - var(-
 .place .fold { flex: none; width: 12px; height: 12px; color: var(--muted); transition: transform var(--motion-move) var(--ease-out); }
 .place .fold.open { transform: rotate(90deg); }
 .place .fold.none { visibility: hidden; }
-.place .glyph { flex: none; width: 16px; height: 16px; color: var(--icon); }
+.place .glyph { flex: none; width: var(--favicon); height: var(--favicon); color: var(--icon); }
+.place.chosen .glyph { color: var(--accent); }
 .place.target, .row.target { background: color-mix(in srgb, var(--accent) 14%, transparent); box-shadow: inset 0 0 0 1.5px var(--accent); }
 .gap { height: var(--space-3); }
 
 /* The chosen folder's rows: one grid down the list, so names and addresses line up at any width. */
 .head { position: sticky; top: var(--header, 56px); z-index: 2; background: var(--bg); padding: var(--space-3) var(--row-inset) var(--space-1);
         color: var(--faint); font-size: var(--label); font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.head .button { display: none; }
 #rows { position: relative; }
 .row { display: grid; grid-template-columns: var(--favicon) minmax(0, 1fr) minmax(0, 38%); align-items: center; column-gap: 10px;
        min-height: var(--row); padding: 0 var(--row-inset); border-radius: var(--radius-row); color: inherit; text-decoration: none; width: 100%; text-align: left;
@@ -231,16 +273,23 @@ nav { position: sticky; top: var(--header, 56px); max-height: calc(100vh - var(-
 .row img, .row .dot, .row .glyph { width: var(--favicon); height: var(--favicon); border-radius: var(--radius-small); }
 .row .dot { background: var(--muted); -webkit-mask: url(data:image/png;base64,%GLOBE%) center / 17px no-repeat; }
 .row .glyph { color: var(--icon); }
+.glyph.folder-icon { background: currentColor; -webkit-mask: url(data:image/png;base64,%FOLDER%) center / var(--favicon) no-repeat; }
 .row .title { font-size: var(--row-text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .row .title.nameless { color: var(--muted); }
-.row .where, .row .folder { color: var(--faint); font-size: var(--label); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row .where, .row .folder { color: var(--muted); font-size: var(--label); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 mark { background: none; color: inherit; font-weight: 600; }
-.row .where mark { color: var(--muted); }
+.row .where mark { color: var(--text); }
 /* Where a carried row lands: a 2px accent line with round ends between rows. */
 #line { position: absolute; left: var(--row-inset); right: var(--row-inset); height: 2px; border-radius: 1px; background: var(--accent); pointer-events: none; }
 @media (max-width: 640px) {
   main { grid-template-columns: minmax(0, 1fr); }
   nav { display: none; }
+  /* In the column's place, the heading is a button that opens a menu of every folder. */
+  .head { display: flex; padding: var(--space-1) 0; overflow: visible; }
+  .head > .name { display: none; }
+  .head .button { display: inline-flex; gap: var(--space-1); max-width: 100%; padding: 0 var(--space-2) 1px var(--row-inset); }
+  .head .button .name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .head .button svg { flex: none; width: 12px; height: 12px; color: var(--muted); transform: rotate(90deg); }
   .row, .searching .row { grid-template-columns: var(--favicon) minmax(0, 1fr) auto; }
   .row .where { display: none; }
 }
@@ -268,7 +317,7 @@ mark { background: none; color: inherit; font-weight: 600; }
 <main>
   <nav id="places" aria-label="%PAGETITLE%"></nav>
   <section>
-    <div class="head" id="head"></div>
+    <div class="head" id="head" hidden><span class="name"></span><button class="button quiet" id="folderButton" aria-haspopup="menu" aria-expanded="false"><span class="name"></span></button></div>
     <div id="rows" role="listbox" aria-multiselectable="true"></div>
     <div class="empty" id="empty" hidden>%MARK%<div id="emptyText"></div><button class="button" id="importButton" hidden></button></div>
     <div id="more"></div>
@@ -287,11 +336,11 @@ const query = document.getElementById('query');
 const bar = document.getElementById('bar');
 const moreButton = document.getElementById('moreButton');
 const moreMenu = document.getElementById('moreMenu');
+const folderButton = document.getElementById('folderButton');
 const importButton = document.getElementById('importButton');
 importButton.textContent = words.importButton;
 const svg = (path, cls) => { const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); s.setAttribute('viewBox', '0 0 16 16'); s.setAttribute('class', cls); s.setAttribute('aria-hidden', 'true'); s.innerHTML = path; return s; };
-const folderPath = '<path d="M1.8 4.2c0-.8.6-1.4 1.4-1.4h3l1.4 1.6h5.2c.8 0 1.4.6 1.4 1.4v6.2c0 .8-.6 1.4-1.4 1.4H3.2c-.8 0-1.4-.6-1.4-1.4z" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linejoin="round"/>';
-const barPath = '<path d="M2 3.2h12M4.6 7.2h6.8M4.6 10.2h6.8M2.6 5.6v7.2c0 .4.3.6.6.6h9.6c.3 0 .6-.2.6-.6V5.6" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/>';
+const barPath = '<path d="M2 3.2h12M4.6 7.2h6.8M4.6 10.2h6.8M2.6 5.6v7.2c0 .4.3.6.6.6h9.6c.3 0 .6-.2.6-.6V5.6" fill="none" stroke="currentColor" stroke-width="0.9" stroke-linecap="round" stroke-linejoin="round"/>';
 const chevronPath = '<path d="M6 4l4 4-4 4" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/>';
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const icon = (url) => {
@@ -344,7 +393,7 @@ function drawPlaces() {
     const open = !closed.has(f.id);
     const fold = svg(chevronPath, 'fold' + (f.inner ? (open ? ' open' : '') : ' none'));
     fold.onclick = (e) => { e.stopPropagation(); if (open) closed.add(f.id); else closed.delete(f.id); drawPlaces(); };
-    b.append(fold, svg(f.depth === 0 && f.id === state.bar ? barPath : folderPath, 'glyph'), el('span', 'name', f.name));
+    b.append(fold, f.depth === 0 && f.id === state.bar ? svg(barPath, 'glyph') : el('span', 'glyph folder-icon'), el('span', 'name', f.name));
     b.onclick = () => go(f.id);
     if (!open) hidden.add(f.id);
     places.append(b);
@@ -357,7 +406,7 @@ function row(item) {
   r.dataset.id = item.id;
   r.draggable = true;
   if (item.folder) {
-    r.append(svg(folderPath, 'glyph'), el('span', 'title', item.title), el('span', 'where', counted(item.count)));
+    r.append(el('span', 'glyph folder-icon'), el('span', 'title', item.title), el('span', 'where', counted(item.count)));
     r.onclick = (e) => { if (!e.shiftKey) go(item.id); };
   } else {
     r.href = item.url; r.title = item.url;
@@ -378,8 +427,13 @@ function row(item) {
 }
 
 const rowsNow = () => [...rowsBox.querySelectorAll('.row')];
-const currentRow = () => document.activeElement?.closest?.('#rows .row') || null;
-function paint() { for (const r of rowsNow()) { const on = selected.has(r.dataset.id); r.classList.toggle('selected', on); r.setAttribute('aria-selected', on); } }
+// The row that had the keyboard before the list was drawn again: it answers the keys while nothing on the page has focus.
+// focus() here would take the keyboard from the page beside this one, or from a panel.
+let keyed = null;
+// True while the rows chosen are the ones ⌘A chose.
+let allChosen = false;
+const currentRow = () => (document.activeElement === document.body ? rowsNow().find((x) => x.dataset.id === keyed) : document.activeElement?.closest?.('#rows .row')) || null;
+function paint() { keyed = null; allChosen = false; for (const r of rowsNow()) { const on = selected.has(r.dataset.id); r.classList.toggle('selected', on); r.setAttribute('aria-selected', on); } }
 function choose(r, extend) {
   if (!r) return;
   const rows = rowsNow(), a = rows.findIndex((x) => x.dataset.id === anchor);
@@ -395,21 +449,24 @@ function choose(r, extend) {
 function clearSelection() { selected.clear(); anchor = null; paint(); }
 const chosenIDs = () => state ? state.items.filter((i) => selected.has(i.id)).map((i) => i.id) : [];
 
+function draw(count) {
+  for (const item of state.items.slice(drawn, drawn + count)) rowsBox.append(row(item));
+  drawn = Math.min(state.items.length, drawn + count);
+}
 // Rows are drawn a screenful ahead at a time, so a folder of thousands never waits on rows far below.
 function drawMore() {
   if (!state) return;
-  while (drawn < state.items.length && (rowsBox.lastElementChild?.getBoundingClientRect().bottom ?? 0) < innerHeight + 600) {
-    for (const item of state.items.slice(drawn, drawn + batch)) rowsBox.append(row(item));
-    drawn = Math.min(state.items.length, drawn + batch);
-  }
+  while (drawn < state.items.length && (rowsBox.lastElementChild?.getBoundingClientRect().bottom ?? 0) < innerHeight + 600) draw(batch);
 }
 
-function render() {
+// `before`: how many rows to draw before anything is measured, so a list drawn again stays where it was scrolled.
+function render(before) {
   document.body.classList.toggle('searching', !!searching);
-  head.textContent = searching ? '' : state.name;
+  for (const name of head.querySelectorAll('.name')) name.textContent = state.name;
   head.hidden = !!searching;
   rowsBox.textContent = '';
   drawn = 0;
+  draw(before);
   drawMore();
   const none = !state.items.length;
   empty.hidden = !none;
@@ -419,38 +476,48 @@ function render() {
   drawPlaces();
 }
 
-let generation = 0;
+// `shown` is the search the rows drawn answer: '' in a folder.
+let generation = 0, shown = '';
 async function load() {
-  const mine = ++generation;
-  const answer = await ask({ action: 'list', folder, query: searching });
+  const mine = ++generation, asked = searching;
+  const answer = await ask({ action: 'list', folder, query: asked });
   if (mine !== generation || !answer) return;
-  state = answer; folder = answer.folder;
+  const again = state?.folder === answer.folder && shown === asked;
+  state = answer; folder = answer.folder; shown = asked;
   marks = searching ? foldWords(searching) : [];
   const keep = new Set(state.items.map((i) => i.id));
   for (const id of [...selected]) if (!keep.has(id)) selected.delete(id);
   // The folders on the way to the one shown stay open in the column.
   for (const id of state.path) closed.delete(id);
-  render();
+  const had = currentRow()?.dataset.id;
+  // With its own row gone, the first one still chosen has the keys.
+  keyed = had && (selected.has(had) ? had : chosenIDs()[0]);
+  render(again ? drawn : 0);
 }
 function go(id) { folder = id; searching = ''; query.value = ''; selected.clear(); anchor = null; scrollTo(0, 0); load(); }
 // The browser asks after a change anywhere: shown again where it was, the search kept.
 window.zigzagRefresh = load;
+window.zigzagShowFolder = go;
 window.zigzagFocusSearch = () => { query.focus(); query.select(); };
 window.zigzagSelectAll = () => {
   if ((document.activeElement === query && query.value) || !rowsBox.querySelector('.row')) return false;
   if (document.activeElement === query) query.blur();
-  while (drawn < state.items.length) { for (const item of state.items.slice(drawn, drawn + batch)) rowsBox.append(row(item)); drawn = Math.min(state.items.length, drawn + batch); }
-  selected.clear(); for (const i of state.items) selected.add(i.id); paint();
+  draw(state.items.length);
+  selected.clear(); for (const i of state.items) selected.add(i.id); paint(); allChosen = true;
   return true;
 };
 
 let timer;
-query.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(() => { searching = query.value.trim(); selected.clear(); load(); }, 120); });
-query.addEventListener('keydown', (e) => {
+// Typing waits a moment before the search; Return runs it at once.
+const search = () => { clearTimeout(timer); searching = query.value.trim(); selected.clear(); return load(); };
+query.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(search, 120); });
+query.addEventListener('keydown', async (e) => {
   if (e.isComposing || e.keyCode === 229) return;
   if (e.key === 'Enter') {
     e.preventDefault();
-    const first = rowsBox.querySelector('a.row');
+    // Until the search typed is the one drawn, the first row is another list's.
+    if (query.value.trim() !== shown) await search();
+    const first = query.value.trim() === shown && rowsBox.querySelector('a.row');
     if (first) ask({ action: 'open', ids: [first.dataset.id], how: e.metaKey ? 'behind' : 'here' });
   }
   if (e.key === 'Escape' && query.value) { query.value = ''; query.dispatchEvent(new Event('input')); e.preventDefault(); }
@@ -460,7 +527,8 @@ query.addEventListener('keydown', (e) => {
 document.addEventListener('keydown', (e) => {
   if (e.isComposing || e.keyCode === 229 || moreMenu.classList.contains('open')) return;
   const inQuery = document.activeElement === query;
-  const rows = rowsNow(), r = currentRow();
+  const rows = rowsNow();
+  let r = currentRow();
   const modified = e.metaKey || e.ctrlKey || e.altKey;
   if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
     if (modified) return;
@@ -474,6 +542,8 @@ document.addEventListener('keydown', (e) => {
     choose(next[Math.max(0, Math.min(next.length - 1, at + (e.key === 'ArrowDown' ? 1 : -1)))], e.shiftKey);
     return;
   }
+  // After ⌘A, Delete and Esc act on every row it chose with no row focused, unless that Esc closed the ⋯ menu.
+  if (!r && allChosen && !e.defaultPrevented && ['Backspace', 'Delete', 'Escape'].includes(e.key)) r = rows.find((x) => selected.has(x.dataset.id));
   if (inQuery || !r) return;
   if (e.key === 'Enter') {
     e.preventDefault();
@@ -501,8 +571,9 @@ function removeChosen() {
   const last = rows.map((x) => x.dataset.id).lastIndexOf(ids[ids.length - 1]);
   const next = rows.slice(last + 1).find((x) => !gone.has(x.dataset.id)) || rows.slice(0, last).reverse().find((x) => !gone.has(x.dataset.id));
   ask({ action: 'delete', ids });
-  selected.clear();
-  if (next) { selected.add(next.dataset.id); anchor = next.dataset.id; }
+  // Gone at once, so the next key acts on the row now chosen.
+  for (const x of rows) if (gone.has(x.dataset.id)) x.remove();
+  if (next) choose(next); else clearSelection();
 }
 
 rowsBox.addEventListener('click', (e) => {
@@ -514,8 +585,10 @@ rowsBox.addEventListener('click', (e) => {
 rowsBox.addEventListener('focusin', (e) => { const r = e.target.closest('.row'); if (r && !focusing && !selected.has(r.dataset.id)) choose(r); });
 document.addEventListener('mousedown', (e) => {
   const r = e.target.closest?.('.row');
+  // As it takes the focus off a row.
+  keyed = null;
   if (r && e.button === 0 && !e.shiftKey && !e.metaKey && !selected.has(r.dataset.id)) { selected.clear(); selected.add(r.dataset.id); anchor = r.dataset.id; paint(); }
-  else if (!r && !e.target.closest?.('.menu, .more, .search, nav')) clearSelection();
+  else if (!r && !e.target.closest?.('.menu, .more, .search, .head .button, nav')) clearSelection();
 });
 // A right-click: the row's menu, for every chosen row if it's one of them.
 rowsBox.addEventListener('contextmenu', (e) => {
@@ -589,6 +662,14 @@ places.addEventListener('drop', (e) => {
   e.preventDefault();
   ask({ action: 'move', ids: carried, folder: p.dataset.id, index: 1e6 });
 });
+
+// The folders' menu is the browser's own, as a row's is: it scrolls however many there are.
+folderButton.append(svg(chevronPath, 'chevron'));
+folderButton.onclick = () => {
+  const box = folderButton.getBoundingClientRect();
+  folderButton.setAttribute('aria-expanded', 'true');
+  ask({ action: 'folders', folder: state.folder, x: box.left, y: box.bottom }).finally(() => folderButton.setAttribute('aria-expanded', 'false'));
+};
 
 document.getElementById('newFolder').onclick = async () => {
   if (searching) { searching = ''; query.value = ''; }

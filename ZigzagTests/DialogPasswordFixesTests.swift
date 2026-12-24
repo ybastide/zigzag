@@ -76,6 +76,33 @@ struct DialogPasswordFixesTests {
         #expect(action(12, .command, characters: "q", destructive: true) == .pass)
     }
 
+    /// A question shown over `host`.
+    private func question(in host: NSView, destructive: Bool = false, answer: @escaping (Bool) -> Void = { _ in }) throws -> ConfirmSheet {
+        ConfirmSheet.show(in: host, title: "Clear history?", message: "Pages are forgotten.", confirmTitle: "Clear", destructive: destructive, completion: answer)
+        return try #require(host.subviews.last as? ConfirmSheet)
+    }
+
+    private func testWindow() -> NSWindow {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        return window
+    }
+
+    /// On a Russian layout ⌘Q types ⌘Й, on a Greek one ⌘; and on a Hebrew one ⌘/: a question lets it through, and ⌘W
+    /// (⌘Ц) stops there.
+    @Test func theQuitKeyGetsPastTheSheetOnALayoutWithoutLatinLetters() throws {
+        let window = testWindow(), host = try #require(window.contentView)
+        defer { window.close() }
+        let sheet = try question(in: host)
+        defer { sheet.debugCancel() }
+        for typed in ["й", ";", "/"] {
+            let quit = try NSEvent.key(12, .command, typed: typed, in: window)
+            #expect(sheet.handle(quit, in: window) === quit, "⌘\(typed)")
+        }
+        let close = try NSEvent.key(13, .command, typed: "ц", in: window)
+        #expect(sheet.handle(close, in: window) == nil)
+    }
+
     // MARK: Page dialogs
 
     /// Waits up to two seconds for `condition`, running the main run loop.
@@ -108,5 +135,56 @@ struct DialogPasswordFixesTests {
         #expect(!PageDialogSheet.isShowing(in: window))
         try await until { !page.subviews.contains { $0 is PageDialogSheet } }
         #expect(!page.subviews.contains { $0 is PageDialogSheet })
+    }
+
+    /// What a page asks goes as another page takes its place, and what waits behind it is never shown (#1057).
+    @Test(arguments: [false, true]) func anotherPageTakesThePagesQuestionsAway(popUp: Bool) async throws {
+        var tab: Tab?
+        let page: WKWebView, window: NSWindow
+        if popUp {
+            page = PopupWindowController.open(configuration: WKWebViewConfiguration(), features: WKWindowFeatures(), parent: nil, opener: nil)
+            window = try #require(page.window)
+        } else {
+            let made = Tab(url: nil, spaceID: Library.shared.spaces[0].id)
+            tab = made
+            page = made.ensureWebView()
+            window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 600), styleMask: [.titled], backing: .buffered, defer: true)
+            window.isReleasedWhenClosed = false
+            window.contentView?.addSubview(page)
+        }
+        defer {
+            PageDialogSheet.cancel(for: page)
+            tab?.close()
+            window.close()
+        }
+        let questions = ["First", "Second"].map { title in
+            Task { await PageDialogSheet.ask(in: window, title: title, message: "Hello", showsCancel: true, offersBlock: false, page: page) }
+        }
+        try await until { PageDialogSheet.isUp(on: page) }
+        #expect(PageDialogSheet.isUp(on: page))
+        page.loadHTMLString("<title>next</title>", baseURL: URL(string: "https://example.com/"))
+        for _ in 0..<250 where page.title != "next" { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(page.title == "next")
+        try #require(!PageDialogSheet.isUp(on: page), "still over the next page")
+        for question in questions {
+            let result = await question.value
+            if case .left = result {} else { Issue.record("expected no answer, got \(result)") }
+        }
+        #expect(!PageDialogSheet.isUp(on: page))
+    }
+
+    /// A site's sign-in has its fields as tall as every other form's.
+    @Test func pageSignInFieldsAreAsTallAsEveryForms() async throws {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 600), styleMask: [.titled], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        let page = WKWebView(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
+        let asking = Task { await PageDialogSheet.ask(in: window, title: "example.com", message: "Hello", fields: [.init(placeholder: "Name"), .init(placeholder: "Password", secure: true)],
+                                                      showsCancel: true, offersBlock: false, page: page) }
+        try await until { page.subviews.contains { $0 is PageDialogSheet } }
+        let sheet = try #require(page.subviews.first { $0 is PageDialogSheet })
+        sheet.layoutSubtreeIfNeeded()
+        #expect(sheet.selfAndDescendants(of: FilledField.self).map(\.frame.height) == [Tokens.Metric.controlHeight, Tokens.Metric.controlHeight])
+        PageDialogSheet.cancel(for: page)
+        _ = await asking.value
     }
 }

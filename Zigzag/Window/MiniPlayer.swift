@@ -448,6 +448,7 @@ final class MiniPlayer {
         // From over another app, or a window put away in the Dock: the window comes forward with its tab.
         if let window = home.window {
             if window.isMiniaturized { window.deminiaturize(nil) }
+            ComingForward.asks("the mini player's return")
             NSApp.activate()
             window.makeKeyAndOrderFront(nil)
         }
@@ -902,6 +903,24 @@ final class MiniPlayer {
         reveal(card)
     }
 
+    private func hasKeyboard(_ panel: NSWindow) -> Bool {
+        #if DEBUG
+        if debugHasKeyboardInFront { return true }
+        #endif
+        return panel.isKeyWindow
+    }
+
+    private var isAppInFront: Bool {
+        #if DEBUG
+        if debugHasKeyboardInFront { return true }
+        #endif
+        return NSApp.isActive
+    }
+    #if DEBUG
+    /// Tests count the card as having the keyboard with Zigzag in front, which a test host never is.
+    var debugHasKeyboardInFront = false
+    #endif
+
     /// The card waiting to show (`start`).
     private weak var hiddenCard: MiniPlayerView?
 
@@ -978,9 +997,13 @@ final class MiniPlayer {
             tab?.isInMiniPlayer = false
         }
         // It had the keyboard: back to the page you're on, in its window, when Zigzag is the app you're in. Not to a
-        // window that's closing: the Mac picks the next one.
-        if let panel, panel.isKeyWindow, !windowIsClosing, let browser = controller?.window {
-            if NSApp.isActive { browser.makeKeyAndOrderFront(nil) }
+        // window that's closing: the Mac picks the next one. Nor to one out of sight, which would come out of the Dock
+        // or take you to its desktop (#1033).
+        if let panel, hasKeyboard(panel), !windowIsClosing, let browser = controller?.window {
+            if isAppInFront, Self.isShowing(browser) {
+                ComingForward.asks("the mini player going")
+                browser.makeKeyAndOrderFront(nil)
+            }
             browser.makeFirstResponder(controller?.tabManager.selectedTab?.webView)
         }
         windowWatch.forEach(NotificationCenter.default.removeObserver)
@@ -2511,6 +2534,7 @@ final class MiniPlayerView: NSView {
     private func showControls(animated: Bool) {
         let all: CGFloat = showsControls ? 1 : 0
         let play: CGFloat = showsControls || !isPlaying ? 1 : 0
+        playButton.setAloneOverMedia(!showsControls && !isPlaying, animated: animated)
         let rest: [NSView] = [scrim, backButton, dockButton, minimizeButton, closeButton, previousButton, rewindButton, forwardButton, nextButton, progress]
         let apply = {
             self.controls.animator().alphaValue = play
@@ -2701,6 +2725,7 @@ final class MiniPlayerView: NSView {
     }
     var debugDockButton: IconButton { dockButton }
     var debugSiteButton: MiniPlayerSiteButton { backButton }
+    var debugPlayButton: IconButton { playButton }
     /// The still standing in for the page, and the part of the picture it shows (0 to 1 from its top left).
     var debugStill: (image: CGImage, part: CGRect)? {
         guard hasStill, let contents = still.layer?.contents else { return nil }
@@ -2818,10 +2843,7 @@ final class MiniPlayerSiteButton: InteractiveView {
         label.lineBreakMode = .byTruncatingTail
         for view in [arrow, label] as [NSView] {
             addSubview(view)
-            view.wantsLayer = true
-            view.layer?.shadowColor = .black
-            view.layer?.shadowRadius = 4
-            view.layer?.shadowOffset = .zero
+            view.castMediaShadow()
         }
         applySizes()
         setAccessibilityRole(.button)
@@ -2862,12 +2884,9 @@ final class MiniPlayerSiteButton: InteractiveView {
     }
 
     override func stateDidChange(animated: Bool) {
-        // The card's other buttons' washes (`IconButton.isOverMedia`), the shadow going while one is under it.
+        // The card's other buttons' washes (`IconButton.isOverMedia`).
         let fill: NSColor? = isPressed ? Tokens.Color.mediaPressed : isHovered ? Tokens.Color.mediaHover : nil
         layer?.set(backgroundColor: fill?.cgColor, animated: animated && !isHovered)
-        Tokens.Motion.withoutAnimation {
-            for view in [arrow, label] as [NSView] { view.layer?.shadowOpacity = fill == nil ? 0.6 : 0 }
-        }
     }
 
     #if DEBUG

@@ -69,29 +69,41 @@ enum LivePermissions {
         for page in Self.pages(of: origin, in: pages) { apply(permission, origin: origin, to: page, allowed: allowed) }
     }
 
-    static func apply(_ permission: SitePermission, origin: String, to page: Page, allowed: Bool) {
+    /// `allowed` nil is Ask: nothing the page holds ends, and what a Block refused is asked about again.
+    static func apply(_ permission: SitePermission, origin: String, to page: Page, allowed: Bool?) {
         let webView = page.webView
+        // The answer given on the page goes with a Block, so Ask later asks rather than going back to it.
+        if allowed == false { page.tab?.permissionAnswers.forget(permission.primaryKind, on: origin) }
         switch permission {
-        case .camera: if !allowed { webView.setCameraCaptureState(.none) { } }
-        case .microphone: if !allowed { webView.setMicrophoneCaptureState(.none) { } }
-        case .location: allowed ? PageLocation.shared.allow(in: webView) : PageLocation.shared.block(in: webView)
+        case .camera: if allowed == false { webView.setCameraCaptureState(.none) { } }
+        case .microphone: if allowed == false { webView.setMicrophoneCaptureState(.none) { } }
+        case .location:
+            if allowed == false {
+                PageLocation.shared.block(in: webView)
+            } else {
+                PageLocation.shared.restore(in: webView, allowed: allowed, site: origin, profile: page.profileID)
+            }
         // A kept Block beats a tab's own answer, as for every other permission. Allowing it again waits for a load.
         case .webRTC:
-            guard !allowed else { return }
+            guard allowed == false else { return }
             page.tab?.webRTCHere[origin] = nil
             WebRTCProtection.block(webView, in: page.tab)
-        case .notifications: if !allowed { WebNotifications.shared.removeAll(origin: origin, profile: page.profileID) }
+        case .notifications:
+            if allowed == false { WebNotifications.shared.removeAll(origin: origin, profile: page.profileID) }
+            WebNotifications.shared.answerChanged(in: webView, origin: origin, profile: page.profileID)
         case .popups, .downloads, .apps, .screen: break
         }
+        guard let allowed else { return }
         Diagnostics.note(permission.rawValue, site: SiteOrigin.label(origin), allowed ? "allowed on the open page" : "blocked on the open page",
                          isPrivate: page.isPrivate)
     }
 
-    /// Every page open in the app, across its windows, Minis and pop-ups: a kept answer is the site's, wherever it is.
+    /// Every page open in the app, across its windows, Minis, installed apps and pop-ups: a kept answer is the site's,
+    /// wherever it is.
     static var openPages: [Page] {
         var tabs: [Tab] = []
         for controller in WindowManager.shared.controllers { tabs += controller.tabManager.allTabs }
-        tabs += MiniWindowController.all.map(\.tab)
+        tabs += MiniWindowController.all.map(\.tab) + WebAppWindowController.all.map(\.tab)
         var seen = Set<ObjectIdentifier>()
         var pages: [Page] = []
         for tab in tabs {
@@ -122,27 +134,22 @@ enum LivePermissions {
 
     private static var token: SignalToken?
 
-    /// The stored answer changing: cut the open pages of that site on a Block, hand the right back on an Allow, each
-    /// page by its own profile's answer (#802), so a Block in one profile leaves the same site's pages in another as
-    /// they were.
+    /// The stored answer changing: cut the open pages of that site on a Block, hand the right back on an Allow, let
+    /// them ask again on Ask, each page by its own profile's answer (#802), so a Block in one profile leaves the same
+    /// site's pages in another as they were.
     static func keptAnswerChanged(_ permission: SitePermission, origin: String) {
         guard cutsLive(permission) else { return }
         for page in pages(of: origin, in: openPages) {
-            guard let allowed = isAllowedNow(permission, origin: origin, profile: page.profileID) else { continue }
-            apply(permission, origin: origin, to: page, allowed: allowed)
+            apply(permission, origin: origin, to: page, allowed: isAllowedNow(permission, origin: origin, profile: page.profileID))
         }
     }
 
-    /// What the site is allowed now in `profile`, as the page would see it on its next use. Nil for Ask, which ends
-    /// nothing: the page keeps what it holds and is asked on its next request, as after Reset Permissions.
+    /// What the site is allowed now in `profile`, as the page would see it on its next use: its own kept answer, never
+    /// an embedded frame's, whose No ends nothing. Nil for Ask, which ends nothing either: the page keeps what it holds
+    /// and is asked on its next request, as after Reset Permissions.
     static func isAllowedNow(_ permission: SitePermission, origin: String, profile: UUID) -> Bool? {
-        let choice = permission == .webRTC ? WebRTCProtection.choice(origin: origin, in: nil, profile: profile)
-            : SitePermissions.choice(permission, origin: origin, profile: profile)
-        switch choice {
-        case .allow: return true
-        case .block: return false
-        case .ask: return nil
-        }
+        if permission == .webRTC { return WebRTCProtection.choice(origin: origin, in: nil, profile: profile).allowed }
+        return SitePermissions.action(permission.primaryKind, origin: origin, profile: profile).map { $0 != "deny" }
     }
 }
 
@@ -154,7 +161,7 @@ enum LivePermissions {
 final class PageGuard: NSObject, WKScriptMessageHandler {
     static let shared = PageGuard()
 
-    enum Command: String, CaseIterable { case blockWebRTC, blockLocation, allowLocation }
+    enum Command: String, CaseIterable { case blockWebRTC, blockLocation, allowLocation, askLocation }
 
     /// The launch's secret. It's only ever in the guards' own script source and the events Zigzag sends.
     static let key = (UUID().uuidString + UUID().uuidString).replacingOccurrences(of: "-", with: "").lowercased()
@@ -249,9 +256,12 @@ final class PageGuard: NSObject, WKScriptMessageHandler {
 
     /// Tells the guards in every frame of `webView`.
     static func run(_ command: Command, in webView: WKWebView) {
+        for frame in shared.frames(of: webView) { run(command, in: webView, frame: frame) }
+    }
+
+    /// Tells the guards in one frame of `webView`, its main frame for nil.
+    static func run(_ command: Command, in webView: WKWebView, frame: WKFrameInfo?) {
         let body = "window.dispatchEvent(new Event(t)); return true;"
-        for frame in shared.frames(of: webView) {
-            webView.callAsyncJavaScript(body, arguments: ["t": key + command.rawValue], in: frame, in: world) { _ in }
-        }
+        webView.callAsyncJavaScript(body, arguments: ["t": key + command.rawValue], in: frame, in: world) { _ in }
     }
 }

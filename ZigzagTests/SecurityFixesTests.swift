@@ -284,6 +284,81 @@ struct SecurityFixesTests {
         #expect(settings.url == nil && settings.settingsView == nil)
     }
 
+    /// The address is the page's you see until the next one arrives, also when a load takes another's place (#1057).
+    @Test(arguments: ["127.0.0.1", "localhost"])
+    func theAddressIsThePagesUntilAnotherArrives(host: String) async throws {
+        try await onAPage { tab, webView, site, asked in
+            let page = site.appendingPathComponent("page"), port = try #require(site.port)
+            _ = try await webView.evaluateJavaScript("location = '/slow'; ''")
+            #expect(try await asked("/slow"))
+            #expect(tab.url == page)
+            _ = try await webView.evaluateJavaScript("location = 'http://\(host):\(port)/held'; ''")
+            #expect(try await asked("/held"))
+            // The first one has been called off by now.
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(tab.url == page)
+            _ = try await webView.evaluateJavaScript("location = '/next'; ''")
+            for _ in 0..<100 where webView.title != "/next" || webView.isLoading { try await Task.sleep(for: .milliseconds(50)) }
+            #expect(tab.url == site.appendingPathComponent("next"))
+        }
+    }
+
+    /// The same when Zigzag does the load for the page: a new-tab link that stays in a Mini over the page, or a page
+    /// asked for again as another browser (#1057).
+    @Test(arguments: [false, true])
+    func theAddressWaitsForALoadDoneForThePage(askedAgain: Bool) async throws {
+        try await onAPage { tab, webView, site, asked in
+            if askedAgain {
+                webView.customUserAgent = DeveloperState.UserAgent.iPhone.string
+                _ = try await webView.evaluateJavaScript("location = '/held'; ''")
+            } else {
+                tab.load(site.appendingPathComponent("held"), by: .page)
+            }
+            #expect(try await asked("/held"))
+            #expect(tab.url == site.appendingPathComponent("page"))
+        }
+    }
+
+    /// The same while the page changes its own address in place (#1057).
+    @Test func aPageChangingItsAddressKeepsTheNextOneWaiting() async throws {
+        try await onAPage { tab, webView, site, asked in
+            let port = try #require(site.port)
+            _ = try await webView.evaluateJavaScript("location = 'http://localhost:\(port)/held'; ''")
+            // From here: WebKit slows the timers of a page out of sight. It refuses a page's changes past 100.
+            let changes = Task {
+                for n in 1...90 where !Task.isCancelled {
+                    _ = try? await webView.evaluateJavaScript("history.replaceState(null, '', '/page?\(n)'); ''")
+                    try? await Task.sleep(for: .milliseconds(5))
+                }
+            }
+            #expect(try await asked("/held"))
+            changes.cancel()
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(tab.url?.host() == "127.0.0.1" && tab.url?.path() == "/page" && tab.url?.query() != nil)
+        }
+    }
+
+    /// Runs `body` with a tab on /page of a server on this Mac that answers only /page and /next. `asked` waits for a
+    /// path to be asked for.
+    private func onAPage(_ body: (Tab, WKWebView, URL, (String) async throws -> Bool) async throws -> Void) async throws {
+        let paths = OSAllocatedUnfairLock(initialState: [String]())
+        let server = try LocalPageServer { _, path in
+            paths.withLock { $0.append(path) }
+            return ["/page", "/next"].contains(path) ? .html("<!doctype html><title>\(path)</title>") : nil
+        }
+        let site = try await server.start()
+        defer { server.stop() }
+        let tab = Tab(url: site.appendingPathComponent("page"), spaceID: UUID())
+        defer { tab.close() }
+        let webView = tab.ensureWebView()
+        for _ in 0..<200 where webView.title != "/page" || webView.isLoading { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(webView.title == "/page")
+        try await body(tab, webView, site) { path in
+            for _ in 0..<100 where !paths.withLock({ $0.contains(path) }) { try await Task.sleep(for: .milliseconds(50)) }
+            return paths.withLock { $0.contains(path) }
+        }
+    }
+
     @Test func onlyZigzagTakesATabBackToItsOwnPages() {
         // Back or Forward onto Settings: only when Zigzag started it, never a page's history.back().
         #expect(Tab.mayGoToInternalPage(ownLoad: false, ownHistory: true, isBackForward: true, fromInternalPage: false))

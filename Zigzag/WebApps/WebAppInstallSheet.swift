@@ -40,7 +40,7 @@ enum WebAppInstallSheet {
             guard confirmed else { return }
             let chosen = name.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
             guard let icon = WebAppIcon.render(picture, name: chosen) else { return }
-            WebAppInstaller.install(name: chosen, url: url, spaceID: spaceID, icon: icon, themeColor: themeColor) { app in
+            WebAppInstaller.install(name: chosen, url: url, spaceID: spaceID, icns: WebAppIcon.icns(from: icon), themeColor: themeColor) { app in
                 guard let controller else { return }
                 guard let app else {
                     Toast.show(String(localized: "Couldn’t install \(chosen)", comment: "Toast when Install as App fails. The placeholder is the app's name."),
@@ -64,6 +64,7 @@ enum WebAppInstallSheet {
             redraw()
             sheet.revalidate()
         }
+        sheet.heldUpNote = { ready ? nil : String(localized: "Loading the site’s icon…", comment: "Tooltip of the Install button in the Install as App sheet while it waits a moment for the site's own icon.") }
         // The icon Zigzag has (the tab's, else the letter) at once; the page's own large icon and name take its place
         // when they come. Install waits for them a moment, as before.
         redraw()

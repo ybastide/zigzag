@@ -353,6 +353,40 @@ struct LocalizationTests {
         #expect(off.isEmpty, "\(off.joined(separator: "\n"))")
     }
 
+    // MARK: Names from macOS and Safari
+
+    /// The strings whose English holds `path` but that, in some language, lack the name `names` has for it there.
+    private static func misnamed(_ path: String, _ names: [String: String]) throws -> [String] {
+        try catalog().filter { $0.key.contains(path) }.flatMap { key, entry in
+            names.filter { language, name in !(language == "en" ? [key] : forms(entry, language)).allSatisfy { $0.contains(name) } }.map { "\($0.key): \(key)" }
+        }
+    }
+
+    /// A path into System Settings names the pane as macOS does.
+    @Test func settingsPathsNameThePaneAsMacOSDoes() throws {
+        let wrong = try Self.misnamed("System Settings › Privacy", [
+            "en": "Privacy & Security", "de": "Datenschutz & Sicherheit", "es": "Privacidad y seguridad", "fr": "Confidentialité et sécurité",
+            "it": "Privacy e sicurezza", "ja": "プライバシーとセキュリティ", "ko": "개인정보 보호 및 보안", "nl": "Privacy en beveiliging",
+            "pl": "Prywatność i ochrona", "pt-BR": "Privacidade e Segurança", "ru": "Конфиденциальность и безопасность", "tr": "Gizlilik ve Güvenlik",
+            "zh-Hans": "隐私与安全性", "zh-Hant": "隱私權與安全性",
+        ])
+        #expect(wrong.isEmpty, "\(wrong.sorted().joined(separator: "\n"))")
+    }
+
+    /// Safari's export is named as its File menu names it.
+    @Test func safarisExportIsNamedAsInItsFileMenu() throws {
+        let wrong = try Self.misnamed("Export Browsing Data", [
+            "en": "File › Export Browsing Data to File", "de": "Browsingdaten als Datei exportieren",
+            "es": "Archivo › Exportar los datos de navegación a un archivo", "fr": "Fichier › Exporter des données de navigation vers un fichier",
+            "it": "File › Esporta dati di navigazione in un file", "ja": "ファイル › ブラウズデータをファイルに書き出す",
+            "ko": "파일 › 브라우징 데이터를 파일로 내보내기", "nl": "Archief › Exporteer browsergegevens naar bestand",
+            "pl": "Eksportuj dane przeglądania do pliku", "pt-BR": "Arquivo › Exportar Dados de Navegação para Arquivo",
+            "ru": "Экспортировать данные браузера в файл", "tr": "Dosya › Dolaşma Verilerini Dosyaya Aktar",
+            "zh-Hans": "文件 › 将浏览数据导出到文件", "zh-Hant": "檔案 › 輸出瀏覽資料至檔案",
+        ])
+        #expect(wrong.isEmpty, "\(wrong.sorted().joined(separator: "\n"))")
+    }
+
     // MARK: Japanese
 
     @MainActor @Test func japaneseReachesTheApp() throws {

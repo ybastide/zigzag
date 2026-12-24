@@ -32,9 +32,17 @@
   Test: AddressOptionsTests.theFullAddressFollowsAPageChangingItInPlace
 - Either way: an international name shows as "xn--…"; the not-secure mark (plain http, or a certificate let through on
   the warning page) sits before the site; Zigzag's own pages, an extension's page and files show their name, and an
-  empty tab the prompt.
+  empty tab the prompt, or the one word Search where the whole prompt would be cut, as in the folded sidebar when
+  widened.
   Test: AddressOptionsTests.pagesWithNoSiteKeepTheirName
+  Test: AddressOptionsTests.thePromptIsOneWordWhereItWouldBeCut
+  Test: AddressTests.thePromptFitsTheSidebarInEveryLanguage
   Test: AddressOptionsTests.theNotSecureMarkStaysBeforeTheSite
+- Click a link, or a page moves on by itself → the address stays that of the page you see until the next page arrives,
+  also when you click another link before it does.
+  Test: SecurityFixesTests.theAddressIsThePagesUntilAnotherArrives
+  Test: SecurityFixesTests.theAddressWaitsForALoadDoneForThePage
+  Test: SecurityFixesTests.aPageChangingItsAddressKeepsTheNextOneWaiting
 - Clicking the address, ⌘L and copying it → the whole address, as before, whatever it shows.
   No test yet.
 - Pages in a split → their strips show the full address either way, as the only thing telling two pages of one site
@@ -64,6 +72,9 @@
   Test: AddressOptionsTests.theOtherButtonsStayPutAsTheStarComes
 - The same in the bar above the page, whose address keeps its width.
   Test: AddressOptionsTests.theBarsAddressKeepsItsWidthAsTheStarComes
+- In the bar above the page, with the star there or not → the site is in the middle of its field while it's clear of
+  the star; a longer address gives way to it.
+  Test: AddressOptionsTests.theBarsAddressIsInItsMiddleBesideTheStar
 
 ## Pasting a list of links
 - Several links, one a line, pasted into ⌘T or ⌘L → the first row is Open 5 Links in Tabs, with the search the words

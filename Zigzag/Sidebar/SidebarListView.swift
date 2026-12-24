@@ -297,17 +297,18 @@ enum SidebarDragTiming {
 
 /// The scrolling list of bookmarks and tabs. Rows are reused by identity and animate between layouts.
 final class SidebarListView: NSView {
-    /// Re-lays the list when the space name's style changes in Settings.
+    /// Re-lays the list when the space name goes, comes back or changes style in Settings.
     private lazy var nameStyleObserver: NSObjectProtocol = NotificationCenter.default.addObserver(forName: SpaceHeaderView.styleChanged, object: nil, queue: .main) { [weak self] _ in
         MainActor.assumeIsolated {
             guard let self else { return }
             (self.rows[.header] as? SpaceHeaderView)?.stateDidChange(animated: false)
+            if let header = self.rows[.header] { self.dress(header, for: .header) }
             self.rows[.header]?.needsLayout = true
             self.reload(animated: false)
             self.needsLayout = true
         }
     }
-    /// Settings › Appearance › Tabs label and New Tab row.
+    /// Settings › Sidebar › Tabs label and New Tab row.
     private lazy var optionsObserver: NSObjectProtocol = NotificationCenter.default.addObserver(forName: TabListOptions.changed, object: nil, queue: .main) { [weak self] _ in
         MainActor.assumeIsolated {
             guard let self else { return }
@@ -316,7 +317,7 @@ final class SidebarListView: NSView {
             self.needsLayout = true
         }
     }
-    /// Settings › Appearance › Sidebar size: every row is made again at the new size, its type and buttons with it.
+    /// Settings › Sidebar › Sidebar size: every row is made again at the new size, its type and buttons with it.
     private lazy var sizeObserver: NSObjectProtocol = NotificationCenter.default.addObserver(forName: Tokens.Sidebar.sizeChanged, object: nil, queue: .main) { [weak self] _ in
         MainActor.assumeIsolated {
             guard let self, self.drag == nil else { return }
@@ -657,19 +658,25 @@ final class SidebarListView: NSView {
 
     /// Folded and widened over the page (#1010): the same rows in the same places, each with its title beside its
     /// icon. A split keeps its pages one above the other, each with its title.
-    var showsTitles = false {
-        didSet {
-            guard showsTitles != oldValue else { return }
-            for (item, view) in rows { dress(view, for: item) }
-            needsLayout = true
-        }
-    }
-
+    private(set) var showsTitles = false
     /// Widened on the right: each row its mirror image, the icon trailing where the column has it.
-    var iconsTrailing = false {
-        didSet {
-            guard iconsTrailing != oldValue else { return }
-            for (item, view) in rows { dress(view, for: item) }
+    private(set) var iconsTrailing = false
+
+    /// Both at once, so each row is dressed once.
+    func showTitles(_ shows: Bool, iconsTrailing trailing: Bool) {
+        guard shows != showsTitles || trailing != iconsTrailing else { return }
+        let came = shows && !showsTitles
+        showsTitles = shows
+        iconsTrailing = trailing
+        for (item, view) in rows { dress(view, for: item) }
+        needsLayout = true
+        guard came, rows.values.contains(where: { ($0 as? InteractiveView)?.isHovered == true }) else { return }
+        // The row pointed at was a tile when the pointer came, with no card or panel of its own: it has one now.
+        RunLoop.main.perform(inModes: [.common]) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.showsTitles else { return }
+                for case let row as InteractiveView in self.rows.values where row.isHovered { row.hoverChanged?(true) }
+            }
         }
     }
 
@@ -691,6 +698,10 @@ final class SidebarListView: NSView {
     /// The hairline under the favorites, between them and the pinned pages or the tabs.
     private let leadLine = ColorView(color: Tokens.Color.separator)
 
+    /// Folded, the list starts right under what's above it, a tile's gap over its first row: Clear, on a hairline that
+    /// comes first, reaches up there (#1010).
+    var headroom: CGFloat { iconOnly ? Tokens.Sidebar.foldedGap : 0 }
+
     /// Room above the first row: none when the Tabs label's line comes first, which has its own.
     private var leadHeight: CGFloat {
         guard iconOnly, foldedLead != .none, firstRow != .separator else { return 0 }
@@ -704,7 +715,7 @@ final class SidebarListView: NSView {
         leadLine.isHidden = !shows
         guard shows else { return }
         // Half a section's gap under the tile above, as the Tabs label's line.
-        leadLine.frame = backingAlignedRect(NSRect(x: Tokens.Space.x1, y: Tokens.Sidebar.sectionGap / 2 - Tokens.Sidebar.foldedGap,
+        leadLine.frame = backingAlignedRect(NSRect(x: Tokens.Space.x1, y: headroom + Tokens.Sidebar.sectionGap / 2 - Tokens.Sidebar.foldedGap,
                                                    width: max(0, bounds.width - Tokens.Space.x2), height: Tokens.Metric.hairline),
                                             options: .alignAllEdgesNearest)
     }
@@ -717,8 +728,11 @@ final class SidebarListView: NSView {
     }
 
     private func dress(_ view: NSView, for item: SidebarItem) {
+        // Titles first going back, last coming out, so a row's buttons are worked out once.
+        let stacks = iconOnly && showsTitles
+        if !stacks { (view as? TabRowView)?.stacksTitles = false }
         dressStack(view)
-        (view as? TabRowView)?.stacksTitles = iconOnly && showsTitles
+        if stacks { (view as? TabRowView)?.stacksTitles = true }
         (view as? SidebarRowView)?.iconTrailing = iconOnly && showsTitles && iconsTrailing
         if let row = view as? SidebarRowView {
             row.keyboardFocusChanged = { [weak self, weak row] focused in
@@ -726,16 +740,26 @@ final class SidebarListView: NSView {
                 self.onTileFocus?(item, row, focused)
             }
         }
-        (view as? SeparatorRowView)?.iconOnly = iconOnly
-        if item == .header { view.isHidden = iconOnly }
+        if let separator = view as? SeparatorRowView {
+            separator.iconOnly = iconOnly
+            separator.isWidened = iconOnly && showsTitles
+            separator.clearLeads = iconOnly && showsTitles && iconsTrailing
+            // Clear's fill is over the rows it stands between.
+            separator.layer?.zPosition = iconOnly ? 1 : 0
+        }
+        if item == .header { view.isHidden = !showsName }
     }
+
+    /// The space's name over the rows: not with the icons alone, nor turned off in Settings (#1051). The row stays
+    /// in the list either way, with no height.
+    private var showsName: Bool { !iconOnly && (privateLabel || SpaceHeaderView.isShown) }
 
     /// A row's height: as `SidebarItem.height` has it, or with the icons alone, a square for each of its pages.
     private func height(of item: SidebarItem) -> CGFloat {
+        if item == .header, !showsName { return 0 }
         guard iconOnly else { return item.height }
         let side = Tokens.Sidebar.foldedTile
         switch item {
-        case .header: return 0
         // A section's break less the gap the row above already leaves.
         case .separator: return Tokens.Sidebar.foldedBreak - Tokens.Sidebar.foldedGap
         case .tab(let id): return TabRowView.iconOnlyHeight(side: side, pages: 1 + (manager?.tab(with: id).map { manager?.rowMates(of: $0).count ?? 0 } ?? 0))
@@ -749,7 +773,7 @@ final class SidebarListView: NSView {
 
     /// Frames for a list of items stacked top to bottom.
     private func frames(for items: [SidebarItem]) -> [(SidebarItem, NSRect)] {
-        var y = leadHeight
+        var y = headroom + leadHeight
         var result: [(SidebarItem, NSRect)] = []
         for item in items {
             let h = height(of: item)
@@ -1081,7 +1105,8 @@ final class SidebarListView: NSView {
         pinnedTile = old.pinnedTile
         old.pinnedTile = nil
         allowsDragging = old.allowsDragging
-        marked = old.marked
+        // Rows picked in the list while it slid in stay picked.
+        if marked.isEmpty { marked = old.marked }
         old.marked = []
         let numbers = old.numbers, zoom = old.zoomedTabID
         old.showNumbers([:])
@@ -1418,6 +1443,11 @@ final class SidebarListView: NSView {
     }
     private var hoverArea: NSTrackingArea?
 
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard let hit = super.hitTest(point) else { return nil }
+        return (rows[.separator] as? SeparatorRowView)?.clear(at: convert(point, from: superview)) ?? hit
+    }
+
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let hoverArea { removeTrackingArea(hoverArea) }
@@ -1524,9 +1554,11 @@ final class SidebarListView: NSView {
             return row
         case .separator:
             let separator = SeparatorRowView()
-            separator.clearButton.onClick = { [weak self, weak separator] _ in
+            separator.clearButton.onClick = { [weak self, weak separator] event in
                 // One step per deliberate click: the second click of a double-click is ignored, and each step re-arms.
-                guard separator?.clearIsArmed == true, (NSApp.currentEvent?.clickCount ?? 1) <= 1 else { return }
+                // VoiceOver's press can come with an event that isn't a click, which has no click count to ask for.
+                let isRepeat = event.type == .leftMouseUp && event.clickCount > 1
+                guard separator?.clearIsArmed == true, !isRepeat else { return }
                 separator?.rearmClear()
                 self?.previewClear(false)
                 self?.delegate?.listClearTabs()
@@ -1575,7 +1607,7 @@ final class SidebarListView: NSView {
             }
             row.onRename = { [weak self] name in self?.delegate?.listRenameFolder(id, to: name) }
             row.hoverChanged = { [weak self, weak row] hovering in
-                guard let self, let row, !(self.iconOnly && row.superview === self) else { return }
+                guard let self, let row, !(self.iconOnly && !self.showsTitles && row.superview === self) else { return }
                 self.delegate?.listHoverFolder(hovering && !row.isOpen && self.drag == nil ? id : nil, row: row)
             }
             // Through the same menu path as a tab or pinned page, so a right-click on a picked folder opens the
@@ -2175,6 +2207,7 @@ final class SidebarListView: NSView {
     #if DEBUG
     /// The rows the list holds, top to bottom, laid out or not.
     var debugItems: [SidebarItem] { items }
+    func debugFrame(of item: SidebarItem) -> NSRect? { shownFrames[item] }
     /// How many times the whole list was rebuilt.
     private(set) var debugReloads = 0
     /// Rows that have a view now.
@@ -2351,7 +2384,14 @@ final class SidebarListView: NSView {
     /// The pinned section folded or opened from its header.
     var onFold: (() -> Void)?
 
-    private func toggleCollapsed() {
+    /// Whether the space has pinned tabs to fold away, and whether they are; nil with none.
+    var pinsFolded: Bool? {
+        guard let manager, SidebarView.showsSavedPages(isPrivate: manager.isPrivate), !Library.shared.bookmarks(in: manager.currentSpaceID).isEmpty else { return nil }
+        return Self.isCollapsed(manager.currentSpaceID)
+    }
+
+    /// Folds the pinned tabs away or shows them, from the space's name or, without it, the sidebar's own menu.
+    func toggleCollapsed() {
         guard let manager, SidebarView.showsSavedPages(isPrivate: manager.isPrivate),
               !Library.shared.bookmarks(in: manager.currentSpaceID).isEmpty else { return }
         Self.setCollapsed(manager.currentSpaceID, !Self.isCollapsed(manager.currentSpaceID))
@@ -2379,6 +2419,9 @@ final class SidebarListView: NSView {
 
     /// The folder's row, if visible.
     func row(forFolder id: UUID) -> NSView? { madeRow(.folder(id)) }
+
+    /// The New Tab row; nil while the list doesn't show it.
+    var newTabRow: NSView? { madeRow(.newTab) }
 
     private func observeHover(_ row: TabRowView, _ item: SidebarItem) {
         row.hoverChanged = { [weak self, weak row] hovering in
@@ -3805,7 +3848,8 @@ final class SidebarListView: NSView {
 
         // Onto another window's favorites grid: that window makes it a favorite where its bar showed.
         if let target = drag.externalFavorite, drag.item.canBeFavorite,
-           target.listDropOnFavorites(drag.together.filter(\.canBeFavorite), dragged: drag.item) == true {
+           target.listDropOnFavorites(drag.together.filter(\.canBeFavorite), dragged: drag.item,
+                                      from: window?.windowController as? BrowserWindowController) {
             target.listDragOverFavorites(at: nil, carrying: nil)
             return nil
         }
@@ -3868,9 +3912,9 @@ final class SidebarListView: NSView {
             return controller.listMovePinnedSetToWindow(picked, from: source)
         }
         if case .bookmark(let id) = drag.item, let externalList = external,
-           let (controller, list) = Self.list(at: mouse), list === externalList, controller.tabManager !== manager,
-           let landed = delegate?.listMovePinnedToWindow(id, controller: controller, to: drag.externalDrop, at: mouse) {
-            return landed
+           let (controller, list) = Self.list(at: mouse), list === externalList, controller.tabManager !== manager {
+            // Nil while that window asks first: nothing below may move the page meanwhile.
+            return delegate?.listMovePinnedToWindow(id, controller: controller, to: drag.externalDrop, at: mouse)
         }
 
         // Onto another window's page, tabs go into that window; somewhere that isn't any Zigzag window, the item opens

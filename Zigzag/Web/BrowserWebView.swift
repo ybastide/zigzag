@@ -4,6 +4,53 @@ import WebKit
 /// Our WKWebView. Only adds what the browser frame needs: context menu tweaks and swipes.
 final class BrowserWebView: WKWebView {
     weak var owner: Tab?
+
+    weak var linkPopup: LinkPreviewHost?
+
+    /// A Look Up inside any preview navigates its live tab. An ordinary Mini still hosts a first popover.
+    func linkPreview(for url: URL, anchor: NSRect) -> LinkPreviewAction? {
+        guard allowsLinkPreview, let owner, owner.webView === self, let window, linkPopup == nil,
+              let cleanup = WebKitPrivateAPI.linkPreviewCleanup(in: self) else { return nil }
+        let style = LinkPreviewPresentation.selected()
+        guard style != .off else { return nil }
+        let browser = WindowManager.shared.controller(for: window)
+        let mini = MiniWindowController.showing(window)
+        let mode: LinkPreviewPresentation
+        if let mini {
+            guard mini.tab === owner, !mini.isLeavingDock else { return nil }
+            mode = .popover
+        } else {
+            guard browser?.inPageMini.canPreview(from: owner) == true else { return nil }
+            mode = style
+        }
+        let source = self.url
+        return LinkPreviewAction(clearIndicator: cleanup) { [weak self, weak owner, weak browser, weak mini, weak window] in
+            guard let self, let owner, let window, self.window === window, self.url == source,
+                  self.owner === owner, owner.webView === self, self.linkPopup == nil else { return }
+            if let mini {
+                guard mini.window === window, mini.tab === owner, !mini.isLeavingDock else { return }
+                if mini.previewActivation != nil {
+                    owner.load(url, by: .page)
+                    return
+                }
+            } else {
+                guard browser?.window === window, browser?.inPageMini.canPreview(from: owner) == true else { return }
+            }
+            switch mode {
+            case .popover:
+                let host = LinkPreviewHost(page: self, anchor: anchor)
+                MiniWindowController.openLinkPopup(url, from: owner, in: browser ?? mini?.source, host: host)
+            case .inPageMini:
+                browser?.inPageMini.openPreview(url, from: owner)
+            case .standaloneMini:
+                guard let browser else { return }
+                let preview = MiniWindowController.open(fromPage: url, configuration: nil, opener: owner, in: browser)
+                preview.previewActivation = mode.activation()
+            case .off: break
+            }
+        }
+    }
+
     /// Where the page's right-click menu last opened, in this view.
     private var menuPoint: NSPoint?
     /// The user scrolled the page: a section following an element stops moving the page under them (#784).
@@ -185,7 +232,7 @@ final class BrowserWebView: WKWebView {
         if window != nil { Self.debugLastMoveIn = ContinuousClock.now - start }
         #endif
         // Its tab went to the back mid-swipe: the swipe can't finish here any more.
-        if window == nil { swipe.leftWindow() }
+        if window == nil { linkPopup?.dismiss(pageGone: true); swipe.leftWindow() }
         // In sight again: the pages one swipe away are drawn ready.
         if window != nil { snapshots.settle() }
         holdsFocusRequests((window as? BrowserWindow)?.fieldHasKeys == true)
@@ -254,9 +301,10 @@ final class BrowserWebView: WKWebView {
 
     override init(frame: NSRect, configuration: WKWebViewConfiguration) {
         _ = Self.interposed
+        _ = WebKitPrivateAPI.linkPreviewInstalled
         super.init(frame: frame, configuration: configuration)
         // A composition doesn't outlive its page.
-        urlObservation = observe(\.url) { webView, _ in MainActor.assumeIsolated { webView.forgetComposition() } }
+        urlObservation = observe(\.url) { webView, _ in MainActor.assumeIsolated { webView.linkPopup?.dismiss(); webView.forgetComposition() } }
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -346,7 +394,7 @@ final class BrowserWebView: WKWebView {
         TouchReport.scroll(event)
         // A sideways swipe to go back or forward is taken here; everything else scrolls the page.
         if TouchSwipeRecognizer.claims(event) || swipe.handle(event) { return }
-        owner?.scrolledSinceSave = true
+        owner?.scrolled()
         onUserScroll?()
         // Pictured where it stops, so a swipe back to it shows it as you left it, even after an address change.
         owner?.refreshPictureAfterScroll()
@@ -390,7 +438,8 @@ final class BrowserWebView: WKWebView {
     // Keys (space, arrows, Page Down) and clicks (the scroll bar, a link to a heading) move the page too: the next
     // session save encodes where it is now (WindowManager).
     override func keyDown(with event: NSEvent) {
-        owner?.scrolledSinceSave = true
+        owner?.scrolled()
+        owner?.givePlaybackBack()
         pressedAt = Date()
         super.keyDown(with: event)
     }
@@ -399,7 +448,8 @@ final class BrowserWebView: WKWebView {
     private(set) var pressedAt: Date?
 
     override func mouseDown(with event: NSEvent) {
-        owner?.scrolledSinceSave = true
+        owner?.scrolled()
+        owner?.givePlaybackBack()
         pressedAt = Date()
         // A page that moves itself may leave on this click: pictured first, as WebKit gets the click after.
         if owner?.movesItself == true { owner?.keepPictureForSwipes(unlessWithin: SwipeSnapshots.retake) }
@@ -409,6 +459,8 @@ final class BrowserWebView: WKWebView {
     }
 
     override func rightMouseDown(with event: NSEvent) {
+        // A video's menu has a Play too.
+        owner?.givePlaybackBack()
         readSelectionForMenu()
         super.rightMouseDown(with: event)
     }
@@ -450,10 +502,26 @@ final class BrowserWebView: WKWebView {
         super.mouseUp(with: event)
     }
 
+    /// What Back does in this page, as its tab and host decide.
+    var backAction: BackAction { owner?.backAction ?? (canGoBack ? .history : .none) }
+
     /// Three-finger swipes, for Macs set to swipe between pages that way: these come as swipe events, not scrolls.
     override func swipe(with event: NSEvent) {
         // In a split, the page swiped is the one that goes, and the one you're in from now on (#170).
-        if event.deltaX > 0, let owner, owner.canGoBackOrReturn { owner.host?.tabWantsFocus(owner); owner.goBack(); return }
+        if event.deltaX > 0, let owner {
+            switch owner.backAction {
+            case .closeMini:
+                Haptics.snap()
+                owner.goBack()
+                return
+            case .history, .returnToOpener:
+                owner.host?.tabWantsFocus(owner)
+                owner.goBack()
+                return
+            case .none:
+                break
+            }
+        }
         if event.deltaX < 0, canGoForward {
             if let owner { owner.host?.tabWantsFocus(owner); owner.goForward() } else { goForward() }
             return
@@ -590,17 +658,25 @@ final class BrowserWebView: WKWebView {
     @objc private func bookmarkMenuLink(_ sender: NSMenuItem) {
         guard let owner, !owner.isPrivate, WindowManager.shared.controller(for: window) != nil,
               let original = sender.representedObject as? NSMenuItem, let action = original.action else { return }
-        BrowserWebView.pendingBookmark = (Source(value: self), Date().addingTimeInterval(3))
+        BrowserWebView.pendingBookmark = (Source(value: self), owner.lastHoveredLink, Date().addingTimeInterval(3))
         NSApp.sendAction(action, to: original.target, from: original)
     }
 
-    private static var pendingBookmark: (source: Source, until: Date)?
+    private typealias HoveredLink = (url: URL, text: String)
+    private static var pendingBookmark: (source: Source, hovered: HoveredLink?, until: Date)?
 
-    /// Whether this page's request for a new web view is Bookmark Link…'s, used up.
-    static func takePendingBookmark(for webView: WKWebView?) -> Bool {
-        guard let mark = pendingBookmark, let webView, mark.source.value === webView, Date() < mark.until else { return false }
+    /// Whether this page's request for a new web view, to `url`, is Bookmark Link…'s, used up: the link's text, or nil
+    /// if it isn't.
+    static func takePendingBookmark(for webView: WKWebView?, to url: URL?) -> String? {
+        guard let mark = pendingBookmark, let webView, mark.source.value === webView, Date() < mark.until else { return nil }
         pendingBookmark = nil
-        return true
+        return linkText(mark.hovered, of: url)
+    }
+
+    /// The hovered link's text on one line; empty when WebKit named another link.
+    private static func linkText(_ hovered: HoveredLink?, of url: URL?) -> String {
+        guard let hovered, hovered.url == url else { return "" }
+        return hovered.text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 
     /// Pin Link chosen in the page's menu: the link the menu was opened on, pinned without opening it, named after its
@@ -609,18 +685,35 @@ final class BrowserWebView: WKWebView {
     @objc private func saveMenuLinkToPins(_ sender: NSMenuItem) {
         guard let owner, !owner.isPrivate, WindowManager.shared.controller(for: window) != nil,
               let original = sender.representedObject as? NSMenuItem, let action = original.action else { return }
-        BrowserWebView.pendingPin = (Source(value: self), BrowserWindowController.shiftHeld, Date().addingTimeInterval(3))
+        BrowserWebView.pendingPin = (Source(value: self), BrowserWindowController.shiftHeld, owner.lastHoveredLink, Date().addingTimeInterval(3))
         NSApp.sendAction(action, to: original.target, from: original)
     }
 
     /// Pin Link's link, on its way from WebKit as a request for a new web view: `shiftHeld` asks where.
-    private static var pendingPin: (source: Source, shiftHeld: Bool, until: Date)?
+    private static var pendingPin: (source: Source, shiftHeld: Bool, hovered: HoveredLink?, until: Date)?
 
-    /// Whether this page's request for a new web view is Pin Link's, used up: ⇧ held or not, or nil if it isn't.
-    static func takePendingPin(for webView: WKWebView?) -> Bool? {
+    /// Whether this page's request for a new web view, to `url`, is Pin Link's, used up: ⇧ held or not and the link's
+    /// text, or nil if it isn't.
+    static func takePendingPin(for webView: WKWebView?, to url: URL?) -> (shiftHeld: Bool, text: String)? {
         guard let pin = pendingPin, let webView, pin.source.value === webView, Date() < pin.until else { return nil }
         pendingPin = nil
-        return pin.shiftHeld
+        return (pin.shiftHeld, linkText(pin.hovered, of: url))
+    }
+
+    /// Whether this page's request for a new web view is a choice in its menu, still to be taken: an Open Link item's,
+    /// Pin Link's or Bookmark Link…'s.
+    static func hasPendingMenuChoice(for webView: WKWebView) -> Bool {
+        if pendingDisposition(for: webView) != nil { return true }
+        if let pin = pendingPin, pin.source.value === webView, Date() < pin.until { return true }
+        if let mark = pendingBookmark, mark.source.value === webView, Date() < mark.until { return true }
+        return false
+    }
+
+    /// The choice led nowhere: the page's next request isn't it.
+    static func forgetMenuChoice(for webView: WKWebView) {
+        _ = takePendingDisposition(for: webView)
+        _ = takePendingPin(for: webView, to: nil)
+        _ = takePendingBookmark(for: webView, to: nil)
     }
 
     /// Selected text that's a web address but not a link ("example.com" in a post) gets Open and Open in New Tab at
@@ -654,9 +747,10 @@ final class BrowserWebView: WKWebView {
         return Self.lookUpTitle(lookUp.title, names: text) ? text : nil
     }
 
-    /// Matches Look Up “example.com” or a truncated “A long sel…”.
+    /// Matches Look Up “example.com” or a truncated “A long sel…”, in the quote marks of any of the app's languages.
     nonisolated static func lookUpTitle(_ title: String, names text: String) -> Bool {
-        guard let open = title.firstIndex(of: "“"), let close = title.lastIndex(of: "”"), open < close else { return false }
+        guard let open = title.firstIndex(where: { "“„«「‘'".contains($0) }),
+              let close = title.lastIndex(where: { "”“»」’'".contains($0) }), open < close else { return false }
         let named = String(title[title.index(after: open)..<close]).trimmingCharacters(in: .whitespacesAndNewlines)
         let squeezed = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
         if named == squeezed || named == text { return true }

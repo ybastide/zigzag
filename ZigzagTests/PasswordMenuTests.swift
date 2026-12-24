@@ -19,8 +19,10 @@ struct PasswordMenuTests {
         var kinds: [String] = []
         var focuses: [[String: Any]] = []
         var moves: [[String: Any]] = []
+        var frame: WKFrameInfo?
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
             guard let body = message.body as? [String: Any], let kind = body["kind"] as? String else { return }
+            frame = message.frameInfo
             kinds.append(kind)
             if kind == "focus" { focuses.append(body) }
             if kind == "move" { moves.append(body) }
@@ -284,6 +286,49 @@ struct PasswordMenuTests {
         #expect(!Autofill.enterMayFill(focusedByUser: false, menuOnScreen: false))
     }
 
+    /// The menu stays while a page arrives in a tab behind, and goes as one arrives in its own (#1057).
+    @Test func aPageArrivingBehindLeavesTheMenuOpen() async throws {
+        // A name field's menu needs no saved passwords read.
+        let server = try LocalPageServer { _, path in
+            .html(path == "/form" ? "<!doctype html><title>form</title><input id='u' autocomplete='name'>" : "<!doctype html><title>other</title>")
+        }
+        let site = try await server.start()
+        defer { server.stop() }
+        let before = Library.shared.snapshot
+        defer { Library.shared.restore(before) }
+        let space = Library.shared.spaces[0].id
+        let manager = TabManager(spaceID: space)
+        defer { manager.invalidate() }
+        let front = Tab(url: site.appendingPathComponent("form"), title: "Front", spaceID: space)
+        let behind = Tab(url: site.appendingPathComponent("behind"), title: "Behind", spaceID: space)
+        manager.adopt([front, behind], in: space)
+        manager.select(front)
+        let controller = BrowserWindowController(tabManager: manager, frame: NSRect(x: 100, y: 100, width: 900, height: 600))
+        WindowManager.shared.debugController = controller
+        defer {
+            Autofill.shared.hide()
+            WindowManager.shared.debugController = nil
+            controller.window?.close()
+        }
+        func until(_ condition: () -> Bool) async throws -> Bool {
+            for _ in 0..<250 where !condition() { try await Task.sleep(for: .milliseconds(20)) }
+            return condition()
+        }
+        #expect(try await until { front.webView?.title == "form" && front.webView?.isLoading == false && front.pageShows })
+        let page = try #require(front.webView)
+        let (x, y) = try await spot("#u", in: page)
+        try await click(page, x: x, y: y)
+        #expect(try await until { Autofill.shared.isShowing })
+
+        _ = behind.ensureWebView()
+        #expect(try await until { behind.webView?.title == "other" && behind.webView?.isLoading == false })
+        #expect(Autofill.shared.isShowing, "closed by a page in another tab")
+
+        front.load(site.appendingPathComponent("next"))
+        #expect(try await until { page.title == "other" })
+        #expect(!Autofill.shared.isShowing, "still open over the next page")
+    }
+
     /// A menu in an offscreen window isn't visible.
     @Test func aMenuInAHiddenWindowIsNotOnScreen() throws {
         let menu = AutofillMenu(items: [.generate], origin: try #require(Origin(URL(string: "https://example.com"))))
@@ -292,6 +337,123 @@ struct PasswordMenuTests {
         window.contentView?.addSubview(menu)
         menu.frame = NSRect(x: 10, y: 10, width: 300, height: menu.contentHeight)
         #expect(!menu.isOnScreen)
+    }
+
+    // MARK: The menu's window
+
+    private func until(_ seconds: Double = 5, _ condition: () -> Bool) async -> Bool {
+        for _ in 0..<Int(seconds / 0.02) {
+            if condition() { return true }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        return condition()
+    }
+
+    /// Runs `body` with the address of a page of `html`, served on this Mac.
+    private func withPage(_ html: String, _ body: (URL) async throws -> Void) async throws {
+        let server = try LocalPageServer { _, _ in .html("<!doctype html><title>page</title>" + html) }
+        let site = try await server.start()
+        defer { server.stop() }
+        let before = Library.shared.snapshot
+        defer { Library.shared.restore(before) }
+        try await body(site)
+    }
+
+    /// An installed app's window on `url`.
+    private func openApp(_ url: URL) throws -> WebAppWindowController {
+        let space = Library.shared.spaces[0].id
+        let id = String(UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "").prefix(16))
+        WebAppWindowController.show(WebApp(id: id, name: "Page", url: url, profileID: Library.shared.profileID(ofSpace: space), spaceID: space,
+                                           bundlePath: "/nonexistent/Page.app", created: Date()))
+        return try #require(WebAppWindowController.controller(for: id))
+    }
+
+    private func loaded(_ tab: Tab) async throws -> BrowserWebView {
+        #expect(await until { tab.webView?.isLoading == false && tab.webView?.title == "page" })
+        return try #require(tab.webView)
+    }
+
+    private func menuIsUp(in host: PromptHost) -> Bool {
+        host.promptOverlay.subviews.contains { ($0 as? AutofillMenu)?.dismissing == false }
+    }
+
+    /// A field for your own details, whose menu looks up no saved login.
+    private let details = "<form><input id='n' name='name' autocomplete='name'></form>"
+
+    private func clickDetails(_ webView: WKWebView) async throws {
+        let (x, y) = try await spot("#n", in: webView)
+        try await click(webView, x: x, y: y)
+    }
+
+    @Test func aFieldInAnInstalledAppGetsTheMenu() async throws {
+        try await withPage(details) { url in
+            let app = try openApp(url)
+            defer { app.window?.close() }
+            let webView = try await loaded(app.tab)
+            #expect(Autofill.isInFront(webView))
+            try await clickDetails(webView)
+            #expect(await until { menuIsUp(in: app) })
+        }
+    }
+
+    /// Whether the page hands its arrow keys, Return and Esc to a menu.
+    private func givesUpKeys(_ webView: WKWebView) async throws -> Bool {
+        try await webView.callAsyncJavaScript("return window.__zigzagSuggesting === true", arguments: [:], in: nil, contentWorld: .defaultClient) as? Bool == true
+    }
+
+    /// The first page's arrow keys and Esc stayed dead once the menu had moved to another window.
+    @Test func theMenuMovingToAnotherWindowGivesTheFirstPageItsKeysBack() async throws {
+        try await withPage(details) { url in
+            let app = try openApp(url)
+            defer { app.window?.close() }
+            let mini = MiniWindowController.open(url: url)
+            defer { mini.window?.close() }
+            let first = try await loaded(app.tab), second = try await loaded(mini.tab)
+            try await clickDetails(first)
+            #expect(await until { menuIsUp(in: app) })
+            #expect(try await givesUpKeys(first))
+            try await clickDetails(second)
+            #expect(await until { menuIsUp(in: mini) })
+            #expect(!menuIsUp(in: app))
+            #expect(try await !givesUpKeys(first))
+            #expect(try await givesUpKeys(second))
+        }
+    }
+
+    /// The page's own frame, as its messages name it.
+    private func mainFrame(of webView: WKWebView) async throws -> WKFrameInfo {
+        let heard = Heard()
+        webView.configuration.userContentController.add(heard, contentWorld: .defaultClient, name: "passwordMenuTests")
+        _ = try await webView.callAsyncJavaScript("webkit.messageHandlers.passwordMenuTests.postMessage({ kind: 'frame' }); return 1", arguments: [:],
+                                                  in: nil, contentWorld: .defaultClient)
+        #expect(await until { heard.frame != nil })
+        return try #require(heard.frame)
+    }
+
+    private func toast(in host: PromptHost) -> String? {
+        host.promptOverlay.subviews.lazy.compactMap { $0 as? ToastView }.first { !$0.dismissing }?.label.stringValue
+    }
+
+    /// Zigzag Mini and installed apps only beeped, or said nothing of a strong password that wasn't saved.
+    @Test func whatAFillHasToSayShowsInZigzagMiniAndInstalledApps() async throws {
+        try await withPage("<form><input id='u' name='email' autocomplete='username'><input id='p' type='password'></form>") { url in
+            let app = try openApp(url)
+            defer { app.window?.close() }
+            let mini = MiniWindowController.open(url: url)
+            defer { mini.window?.close() }
+            let windows: [(PromptHost, Tab)] = [(app, app.tab), (mini, mini.tab)]
+            for (host, tab) in windows {
+                let webView = try await loaded(tab)
+                let frame = try await mainFrame(of: webView)
+                let here = try #require(Origin(webView.url)), elsewhere = try #require(Origin(URL(string: "https://other.example")))
+                Autofill.shared.fillFromSystem(username: SecretString("sam"), password: SecretString("fake-pass"), into: (webView, frame, elsewhere))
+                #expect(toast(in: host) == "This page changed before Lacet could fill it. Click the field again.")
+                Autofill.shared.fillFromSystem(username: SecretString(""), password: SecretString("fake-pass"), into: (webView, frame, here))
+                #expect(await until { toast(in: host) == "Only the password was filled. Type your username." })
+                Autofill.tellGenerated(saved: false, on: here, in: webView)
+                #expect(toast(in: host) == "Couldn’t save the new password. Copy it before you leave this page.")
+            }
+        }
     }
 
     // MARK: Filling
@@ -466,6 +628,15 @@ struct PasswordMenuTests {
         #expect(!menu.debugHighlight.shown)
         #expect(!menu.debugRowsFilled)
         _ = window
+    }
+
+    /// Rows are inset as in every drawn menu, so the highlight's corners run with the panel's.
+    @Test func rowsAreInsetAsInOtherMenus() throws {
+        let menu = AutofillMenu(items: [.generate], origin: try #require(Origin(URL(string: "https://example.com"))))
+        menu.frame = NSRect(x: 0, y: 0, width: 320, height: menu.contentHeight)
+        menu.layoutSubtreeIfNeeded()
+        let inset = Tokens.Metric.panelInset
+        #expect(menu.debugRowFrame(0) == menu.bounds.insetBy(dx: inset, dy: inset))
     }
 
     /// With the pointer resting on a row, the arrow keys move the highlight on from it, and Return fills the row lit.

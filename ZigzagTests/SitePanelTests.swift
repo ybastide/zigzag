@@ -136,6 +136,17 @@ struct SitePanelLayoutTests {
         }
     }
 
+    /// A site without an icon has a globe as large as other sites' icons, so it starts where the rows do.
+    @Test func theGlobeFillsTheIconsPlace() throws {
+        try withStores {
+            let panel = try panel()
+            defer { panel.close() }
+            let icon = try #require(PanelPolishShots.all(panel).compactMap { $0 as? FaviconView }.first)
+            let ink = Tokens.Symbol.inkSize("globe", size: icon.globeSize)
+            #expect(abs(ink.width - icon.frame.width) <= 1, "globe \(ink.width), icon \(icon.frame.width)")
+        }
+    }
+
     @Test func theRareChoicesAreOnTheirOwnPage() throws {
         try withStores {
             let panel = try panel()
@@ -217,6 +228,26 @@ struct SitePanelLayoutTests {
             #expect(!(panel.debugState["rows"] as? [String] ?? []).contains { $0.hasPrefix(notifications) })
             #expect((panel.debugState["permissions"] as? [String] ?? []).contains { $0.hasPrefix(notifications + ":") })
             #expect(panel.debugState["permissionsValue"] as? String == PermissionChoice.summary([.allow]))
+        }
+    }
+
+    /// Reset Permissions acts on every row over it, so it stands apart from them.
+    @Test func resetStandsApartFromThePermissions() throws {
+        try withStores {
+            let origin = try #require(SiteOrigin.of(url))
+            SitePermissions.noteAsked(.notifications, origin: origin, isPrivate: false, profile: Profile.defaultID)
+            SitePermissions.setChoice(.allow, for: .notifications, origin: origin, profile: Profile.defaultID)
+            let panel = try panel()
+            defer { panel.close() }
+            panel.debugPage("permissions")
+            panel.layoutSubtreeIfNeeded()
+            @MainActor func frame(_ view: NSView) -> NSRect { view.convert(view.bounds, to: panel) }
+            let shown = PanelPolishShots.all(panel).filter { !$0.isHiddenOrHasHiddenAncestor }
+            let rows = shown.compactMap { $0 as? PanelRow }.map { frame($0) }
+            let reset = try #require(shown.compactMap { $0 as? PanelLinkRow }.first { $0.debugTitle == "Reset Permissions" })
+            try #require(rows.count >= 2)
+            #expect(abs(rows[1].minY - rows[0].maxY) <= 0.5)
+            #expect(abs(frame(reset).minY - rows[rows.count - 1].maxY - Tokens.Space.x6) <= 0.5, "\(rows), Reset Permissions \(frame(reset))")
         }
     }
 

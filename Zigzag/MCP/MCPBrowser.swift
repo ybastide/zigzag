@@ -164,7 +164,7 @@ enum MCPBrowser {
                     // A click often starts a page load: given a moment to begin, then waited for.
                     await waitForLoad(tab, from: before, grace: 0.6)
                     var result = json(object).object ?? [:]
-                    if AgentControl.shared.takeRefusedChooser(tab.id) { result["file_chooser"] = .string(MCPUploadText.chooserRefused) }
+                    noteRefused(in: tab, on: &result)
                     result["tab"] = info(tab, in: found.controller)
                     return .data(.object(result))
                 }
@@ -180,7 +180,9 @@ enum MCPBrowser {
                     return .pageError(error.message)
                 case .success(let object):
                     if submit { await waitForLoad(tab, from: before, grace: 0.6) }
-                    return .data(json(object))
+                    var result = json(object).object ?? [:]
+                    noteRefused(in: tab, on: &result)
+                    return .data(.object(result))
                 }
             }
         case .scroll(_, let dy, let target):
@@ -214,7 +216,7 @@ enum MCPBrowser {
                 var result: [String: JSON] = ["pressed": .string(press.name)]
                 result["target"] = target["focused"].flatMap { json($0) } ?? .null
                 result["focused"] = after
-                if AgentControl.shared.takeRefusedChooser(tab.id) { result["file_chooser"] = .string(MCPUploadText.chooserRefused) }
+                noteRefused(in: tab, on: &result)
                 result["tab"] = info(tab, in: found.controller)
                 return .data(.object(result))
             }
@@ -224,10 +226,16 @@ enum MCPBrowser {
         }
     }
 
+    /// What the page asked for while the tool acted and Zigzag refused: a file panel, a tab past the app's limits.
+    private static func noteRefused(in tab: Tab, on result: inout [String: JSON]) {
+        if AgentControl.shared.takeRefusedChooser(tab.id) { result["file_chooser"] = .string(MCPUploadText.chooserRefused) }
+        if let reason = AgentControl.shared.takeRefusedTab(tab.id) { result["new_tab"] = .string(reason) }
+    }
+
     /// upload_file: the files checked, the page's file input or drop zone found, the person asked (once per site
     /// if they say so), and only then the files read and handed to the page.
     private static func upload(_ paths: [String], to target: MCPTarget?, in found: Found, client: MCPClient, since generation: Int) async -> MCPToolResult {
-        let tab = found.tab
+        let tab = found.tab, start = Date()
         let files: [MCPUploadFiles.File]
         switch await Task.detached(priority: .userInitiated, operation: { MCPUploadFiles.check(paths) }).value {
         case .failure(let error): return .error(error.message)
@@ -246,13 +254,17 @@ enum MCPBrowser {
                 return .error("That page has no site to upload to.")
             }
             let site = host.withoutWWW
-            switch await MCPUpload.ask(client: client, origin: origin, site: site, files: files, tab: tab, in: found.controller) {
-            case .declined: return .error(MCPUploadText.declined(site: site))
-            case .unanswered: return .error(MCPUploadText.unanswered(site: site))
-            case .allowed: break
+            let wait = MCPUploadFiles.answerTime(since: start)
+            let answer = await MCPUpload.ask(client: client, origin: origin, site: site, files: files, tab: tab, in: found.controller, wait: wait) {
+                refusal(for: tab, webView: webView, since: generation) == nil
             }
             // Answered after a wait: still allowed, on a page a tool may use?
             if let refusal = refusal(for: tab, webView: webView, since: generation) { return .error(MCPSafety.message(refusal)) }
+            switch answer {
+            case .declined: return .error(MCPUploadText.declined(site: site))
+            case .unanswered: return .error(MCPUploadText.unanswered(site: site, after: wait))
+            case .allowed: break
+            }
             switch await MCPUploadFiles.read(files) {
             case .failure(let error): return .error(error.message)
             case .success(let data):
@@ -260,6 +272,8 @@ enum MCPBrowser {
                 args["origin"] = origin
                 args["files"] = data.map(\.args)
             }
+            // Stopped or taken back while the files were read.
+            if let refusal = refusal(for: tab, webView: webView, since: generation) { return .error(MCPSafety.message(refusal)) }
             switch await MCPPageScript.run("upload", args, in: webView) {
             case .failure(let error): return error.message == "moved" ? .error(MCPUploadText.siteChanged) : .pageError(error.message)
             case .success(let object):
@@ -406,10 +420,7 @@ enum MCPBrowser {
     private static func openTab(_ url: URL, background: Bool, client: MCPClient) async -> MCPToolResult {
         // Only tabs you give them: a few of their own at most, never in front of you.
         let wasGivenOnly = givenOnly
-        if wasGivenOnly {
-            if AgentControl.shared.openedByApps.count >= MCPTools.openedCap { return .error(MCPSafety.tooManyTabs) }
-            if !AgentControl.shared.opens.open() { return .error(MCPSafety.tooManyNewTabs) }
-        }
+        if wasGivenOnly, let refusal = AgentControl.shared.countNewTab() { return .error(refusal) }
         // While AI apps work in the background, in their own window, never one of yours.
         let controller: BrowserWindowController
         if Headless.isActive {
@@ -506,13 +517,13 @@ enum MCPBrowser {
         return told
     }
 
-    /// A page's words for one line: no control characters, at most 200.
-    nonisolated static func plain(_ text: String) -> String {
+    /// A page's words for one line: no control characters, at most `limit`.
+    nonisolated static func plain(_ text: String, to limit: Int = 200) -> String {
         let seen = String(String.UnicodeScalarView(text.unicodeScalars.map { scalar in
             scalar.properties.generalCategory == .control || scalar.properties.generalCategory == .lineSeparator
                 || scalar.properties.generalCategory == .paragraphSeparator ? " " : scalar
         }.filter { $0.properties.generalCategory != .format && !$0.properties.isDefaultIgnorableCodePoint }))
-        return MCPSnapshot.clipped(seen.split(whereSeparator: \.isWhitespace).joined(separator: " "))
+        return MCPSnapshot.clipped(seen.split(whereSeparator: \.isWhitespace).joined(separator: " "), to: limit)
     }
 
     /// Why a tool can't go on with the tab's page now, after a wait: checked again each time one ends.

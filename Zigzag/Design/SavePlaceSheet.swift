@@ -26,8 +26,8 @@ enum SavePlaceSheet {
 
         /// The folders the folder menu offers, in its order: nil is the top of Pinned.
         var folderIDs: [UUID?] = []
-        /// The row the new folder's field sits in, shown only once New Folder… is chosen.
-        let newFolderRow = 2
+        /// The folder menu's row, and the new folder's field under it, shown only once New Folder… is chosen.
+        let folderRow = 1, newFolderRow = 2
         var form: FormSheet?
 
         func refreshFolders(_ folderID: UUID?) {
@@ -47,9 +47,9 @@ enum SavePlaceSheet {
         refreshFolders(last.folderID)
 
         var rows = [
+            FormSheet.Row(label: String(localized: "Name", comment: "Label of the name field in the sheet that saves a page to a place: what the saved page is called."), view: name),
             FormSheet.Row(label: String(localized: "Folder", comment: "Label of the folder menu in the sheet that saves a page to a place."), view: folderChoice),
-            FormSheet.Row(label: nil, view: name),
-            FormSheet.Row(label: nil, view: newFolder, isHidden: true),
+            FormSheet.Row(label: "", view: newFolder, isHidden: true),
         ]
         // A group pins as a folder in the space; Favorites take pages and split views, not folders.
         if case .group = kind {} else { rows.append(FormSheet.Row(label: InEverySpace.title, view: everySpace)) }
@@ -83,7 +83,7 @@ enum SavePlaceSheet {
             form?.revalidate()
         }
         everySpace.onChange = { on in
-            form?.setHidden(on, forRow: 0)
+            form?.setHidden(on, forRow: folderRow)
             form?.setHidden(on, forRow: newFolderRow)
             form?.layoutSubtreeIfNeeded()
             form?.revalidate()
@@ -98,13 +98,13 @@ extension SavePlaceSheet {
         switch kind {
         case .page:
             (String(localized: "Pin Page", comment: "Title of the sheet that pins the page you're on, with where in the space it goes and its name."),
-             String(localized: "The page is pinned in \(space). Add to Favorites shows it in all of the profile’s spaces instead.", comment: "Under the title of the sheet that pins a page: the space it's pinned in, which the sheet doesn't let you change, and what Add to Favorites means. The placeholder is the space's name."))
+             String(localized: "Pins the page in \(space). Add to Favorites shows it in all of the profile’s spaces instead.", comment: "Under the title of the sheet that pins a page: the space it's pinned in, which the sheet doesn't let you change, and what Add to Favorites means. The placeholder is the space's name."))
         case .split:
             (String(localized: "Pin Split View", comment: "Title of the sheet that pins the split view you're in, with where in the space it goes and its name."),
-             String(localized: "The split view is pinned in \(space). Add to Favorites shows it in all of the profile’s spaces instead.", comment: "Under the title of the sheet that pins a split view: the space it's pinned in, which the sheet doesn't let you change, and what Add to Favorites means. The placeholder is the space's name."))
+             String(localized: "Pins the split view in \(space). Add to Favorites shows it in all of the profile’s spaces instead.", comment: "Under the title of the sheet that pins a split view: the space it's pinned in, which the sheet doesn't let you change, and what Add to Favorites means. The placeholder is the space's name."))
         case .group:
             (String(localized: "Pin Group", comment: "Title of the sheet that pins the tab group you're in as a folder, with where in the space it goes and its name."),
-             String(localized: "The group is pinned in \(space) as a folder, with all of its tabs.", comment: "Under the title of the sheet that pins a tab group: the space it's pinned in as a folder, which the sheet doesn't let you change. The placeholder is the space's name."))
+             String(localized: "Pins the group in \(space) as a folder, with all of its tabs.", comment: "Under the title of the sheet that pins a tab group: the space it's pinned in as a folder, which the sheet doesn't let you change. The placeholder is the space's name."))
         }
     }
 }

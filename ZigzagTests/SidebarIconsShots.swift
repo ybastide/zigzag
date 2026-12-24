@@ -146,7 +146,7 @@ struct SidebarIconsShots {
                 #expect(gaps == [g, g, Tokens.Sidebar.foldedBreak, g, Tokens.Sidebar.foldedBreak, g, g, g], "\(name): gaps \(gaps)")
                 if sidebar.holdsAddress {
                     // The tiles start under the lights, there or not.
-                    let lights = Tokens.Sidebar.lightsCenter - sidebar.trafficLightSide / 2 + sidebar.trafficLightsStack
+                    let lights = sidebar.trafficLightCenterY - sidebar.trafficLightSide / 2 + sidebar.trafficLightsStack
                     #expect(column[0].minY - lights == Tokens.Sidebar.foldedHeadGap, "\(name): lights to tiles")
                 }
                 // The space you're in on a tile like the others.
@@ -688,6 +688,23 @@ struct SidebarIconsShots {
                 _ = try shot("state-folded-\(look)")
                 out(root)
                 _ = try shot("state-folded-out-\(look)")
+                controller.sidebar.list.debugHover(true)
+                pump(0.4)
+                _ = try shot("state-folded-out-clear-\(look)")
+                _ = controller.sidebar.list.debugClearHover(true)
+                _ = try shot("state-folded-out-clear-hover-\(look)")
+                _ = controller.sidebar.list.debugClearHover(false)
+                // No pinned page: the hairline is the list's first row, right under the favorites.
+                for pin in Library.shared.spaces[0].bookmarks { Library.shared.removeBookmark(pin.id) }
+                pump(0.4)
+                controller.sidebar.list.debugHover(true)
+                pump(0.4)
+                _ = try shot("state-folded-out-clear-unpinned-\(look)")
+                _ = controller.sidebar.list.debugClearHover(true)
+                _ = try shot("state-folded-out-clear-unpinned-hover-\(look)")
+                _ = controller.sidebar.list.debugClearHover(false)
+                controller.sidebar.list.debugHover(false)
+                pump(0.4)
                 #expect(root.isSidebarFloatingVisible && root.isFolded)
                 // Where the column stands, on the window's own ground: no glass of its own.
                 #expect(root.sidebarContainer.frame == NSRect(x: 0, y: 0, width: root.sidebarWidth, height: root.bounds.height))

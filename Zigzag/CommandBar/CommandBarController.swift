@@ -17,12 +17,13 @@ enum CommandBarTiming {
 #endif
 
 /// One result row: an icon, the title, quiet detail after it, and on the chosen row what Return does, with its key.
+/// An open tab among other results says it chosen or not (`namesAction`), so it's told apart from a page to open.
 /// The chosen row is a soft wash of the space's accent, so you always see where Return goes.
 final class CommandRowView: InteractiveView {
     private let icon = FaviconView()
     private let symbolView = NSImageView()
     private let title = Label("", font: Tokens.Font.row(), color: Tokens.Color.textPrimary)
-    private let detail = Label("", font: Tokens.Font.body(), color: Tokens.Color.textTertiary)
+    private let detail = Label("", font: Tokens.Font.body(), color: Tokens.Color.textSecondary)
     /// The sidebar's row size, for suggestions under the sidebar's address.
     var isCompact = false {
         didSet {
@@ -35,9 +36,12 @@ final class CommandRowView: InteractiveView {
     }
     private let action = Label("", font: Tokens.Font.small(), color: Tokens.Color.textSecondary)
     private let returnKey = KeyCap(symbol: "return")
+    private var namesAction = false
     private var titleRuns: [OmniboxText.Run] = []
 
     private var themeToken: SignalToken?
+    var onPointerMoved: (() -> Void)?
+    private var moveTracking: NSTrackingArea?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -53,7 +57,8 @@ final class CommandRowView: InteractiveView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func configure(_ result: CommandResult) {
+    func configure(_ result: CommandResult, namesAction: Bool = false) {
+        self.namesAction = namesAction
         titleRuns = result.titleRuns
         title.stringValue = result.title
         styleTitle(ink: title.textColor ?? Tokens.Color.textPrimary)
@@ -79,6 +84,21 @@ final class CommandRowView: InteractiveView {
         stateDidChange(animated: false)
     }
 
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let moveTracking { removeTrackingArea(moveTracking) }
+        // The edge panel's bar answers the pointer with another app in front.
+        let active: NSTrackingArea.Options = tracksHoverWhileInactive ? .activeAlways : .activeInActiveApp
+        let area = NSTrackingArea(rect: .zero, options: [.mouseMoved, active, .inVisibleRect], owner: self)
+        addTrackingArea(area)
+        moveTracking = area
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        super.mouseMoved(with: event)
+        onPointerMoved?()
+    }
+
     /// Where a row's title starts, from the row's edge: the field's text lines up with it.
     static let titleX = CardRow.inset * 2 + Tokens.Metric.favicon
 
@@ -89,8 +109,8 @@ final class CommandRowView: InteractiveView {
         icon.frame = NSRect(x: inset, y: (bounds.height - side) / 2, width: side, height: side)
         symbolView.frame = icon.frame
         let hasAction = !action.stringValue.isEmpty
-        action.isHidden = !(isSelected && hasAction)
-        returnKey.isHidden = action.isHidden
+        action.isHidden = !(hasAction && (isSelected || namesAction))
+        returnKey.isHidden = !(hasAction && isSelected)
         var right = bounds.width - inset
         // Every row with an action reserves its width, so titles don't shrink as the selection moves.
         if hasAction {
@@ -102,7 +122,9 @@ final class CommandRowView: InteractiveView {
         }
         let x = Self.titleX - Label.inset
         let available = right - x
-        let titleWidth = min(title.textWidth, detail.stringValue.isEmpty ? available : available * 0.62)
+        // A long title takes the room a short detail leaves, and the larger share beside a long one.
+        let titleRoom = detail.stringValue.isEmpty ? available : max(available * 0.62, available - Tokens.Space.x2 - detail.textWidth)
+        let titleWidth = min(title.textWidth, titleRoom)
         title.frame = NSRect(x: x, y: title.centeredY(in: bounds.height), width: max(0, titleWidth), height: title.lineHeight)
         // On the title's baseline, though a size smaller.
         let lift = (title.font?.ascender ?? 0) - (detail.font?.ascender ?? 0)
@@ -117,6 +139,7 @@ final class CommandRowView: InteractiveView {
         let fill: NSColor? = isSelected ? theme.accent.withAlphaComponent(alpha) : nil
         layer?.set(backgroundColor: fill.map { cgColor($0) }, animated: false)
         styleTitle(ink: isSelected ? theme.rowInk : Tokens.Color.textPrimary)
+        action.textColor = isSelected ? Tokens.Color.textSecondary : Tokens.Color.textTertiary
         needsLayout = true
     }
 
@@ -228,6 +251,10 @@ final class CommandBarController: NSObject, NSTextFieldDelegate {
     private let history = HistoryLookup(store: Profiles.shared.default.history)
     /// What was typed when the inline completion was last asked of History, while the answer is still coming.
     private var completionAsked: String?
+    /// A Return pressed before History said what the text completes to, until it does or `returnWait` is up.
+    private var heldReturn: (modifiers: NSEvent.ModifierFlags, limit: DispatchWorkItem)?
+    /// The longest a Return waits; tests give History longer.
+    static var returnWait: TimeInterval = 0.15
     /// The links just pasted as a list, and the field's text they made: any change to it and they're only text.
     private var linkList: (text: String, links: [LinkList.Link])?
     /// What a paste is putting in the field, line breaks and all, until the field says it changed.
@@ -252,7 +279,11 @@ final class CommandBarController: NSObject, NSTextFieldDelegate {
     private(set) var isVisible = false
     /// Opened for an empty window's first page.
     private(set) var isForEmptyWindow = false
-    private var mouseAtOpen = NSPoint.zero
+    /// Where the pointer was as the bar opened and as the rows were last placed: until it moves, no row under it is picked.
+    private var pointerAtOpen: NSPoint?
+    private var pointerAtRest: NSPoint?
+    /// The row that came under the resting pointer, picked once the pointer moves on it.
+    private weak var rowAtRest: CommandRowView?
     /// Searching one site: its chip sits in front of the field, and Return searches there.
     private var scope: SiteSearch?
     private var shrinkWork: DispatchWorkItem?
@@ -310,7 +341,10 @@ final class CommandBarController: NSObject, NSTextFieldDelegate {
         panel.onBarePress = { [weak self] event in self?.barePress(event) }
         scrim.onClick = { [weak self] in self?.dismiss() }
         history.onPages = { [weak self] in self?.mergeArrived(source: "history") }
-        history.onSites = { [weak self] in self?.completionArrived() }
+        history.onSites = { [weak self] in
+            self?.completionArrived()
+            self?.releaseReturn()
+        }
     }
 
     /// What the field's menu offers after Paste for the copied `text`.
@@ -369,7 +403,6 @@ final class CommandBarController: NSObject, NSTextFieldDelegate {
         self.mode = mode
         fetcher.isPrivate = host.commandBarIsPrivate
         fetcher.profile = host.commandBarProfile.id
-        mouseAtOpen = NSEvent.mouseLocation
         let opening = !isVisible
         if opening { standsOnField = host.commandBarStandsOnField && !isAnchored }
         if !isVisible {
@@ -418,6 +451,7 @@ final class CommandBarController: NSObject, NSTextFieldDelegate {
         }
         unsent = nil
         fill = nil
+        dropReturn()
         typed = field.stringValue
         // A site search hint from the last time the bar was open never carries over.
         refreshHint()
@@ -425,6 +459,9 @@ final class CommandBarController: NSObject, NSTextFieldDelegate {
         replacedCompletion = nil
         suggestions = []
         refreshResults(animated: false, source: "show")
+        pointerAtOpen = pointerAtRest
+        // The rows are the last time's, and the one the pointer was on can still be lit.
+        rowAtRest = nil
         panel.frame = panelFrame()
         // Arrives once; asked again while open (⌘T twice), it simply stays. From a key (⌘T, ⌘L, the thing you do
         // most) it's simply there; clicked open, it grows out of the page's top, or fades in place over the address
@@ -442,16 +479,20 @@ final class CommandBarController: NSObject, NSTextFieldDelegate {
     func dismiss(restoringFocus: Bool = true) {
         guard isVisible, let host else { return }
         isVisible = false
+        dropReturn()
         splitTab = nil
         // Kept only for the new tab bar; opening something clears it (`activate`). In a keyword, with the keyword.
         unsent = mode == .newTab && !typed.isEmpty ? (keyword.map { "\($0.keyword) \(typed)" } ?? typed, Date()) : nil
         endKeyword()
         if let typingMonitor { EventMonitors.remove(typingMonitor) }
         typingMonitor = nil
+        // Closed mid-press, a row may never hear the release.
+        rows.forEach { $0.isPressed = false }
         fetcher.cancel()
         scrim.hide()
         dragStart = nil
         guides.show(x: nil, y: nil)
+        coverAddress()
         // Esc or Return: gone at once, as it came.
         panel.dismiss(instantly: isAnchored || standsOnField || Tokens.Motion.isFromKey) { [weak self, weak host] in
             // Shown again while it was leaving: it's still here.
@@ -489,6 +530,20 @@ final class CommandBarController: NSObject, NSTextFieldDelegate {
     }
 
     private var anchorView: NSView? { host?.commandBarAnchor(asked: anchor.flatMap { $0.window != nil ? $0 : nil }) }
+
+    /// The address out of sight behind the bar.
+    private weak var coveredAddress: NSView?
+
+    /// With suggestions the bar's corners are rounder than the address's it stands on, which would show outside them.
+    private func coverAddress() {
+        let address = isVisible && isAnchored && !results.isEmpty ? anchorView : nil
+        guard address !== coveredAddress else { return }
+        Tokens.Motion.withoutAnimation {
+            coveredAddress?.alphaValue = 1
+            address?.alphaValue = 0
+        }
+        coveredAddress = address
+    }
 
     /// The split pane's strip whose address the bar opens over.
     private var paneStrip: PaneHeaderView? { anchorView?.superview as? PaneHeaderView }
@@ -533,7 +588,7 @@ final class CommandBarController: NSObject, NSTextFieldDelegate {
             let start = host.commandBarCentersOnAnchor ? round(address.midX - wide / 2) : address.minX
             // A field that itself reaches nearer the edge keeps its place.
             let margin = min(Tokens.Space.x4, max(0, bounds.maxX - address.maxX))
-            let x = max(Tokens.Space.x2, min(start, bounds.maxX - margin - wide))
+            let x = max(min(Tokens.Space.x2, max(0, address.minX)), min(start, bounds.maxX - margin - wide))
             return NSRect(x: x, y: address.minY, width: wide, height: fieldHeight + listHeight)
         }
         if host.commandBarIsMovable {
@@ -729,9 +784,10 @@ final class CommandBarController: NSObject, NSTextFieldDelegate {
     private func layoutPanel() {
         let b = panel.bounds
         // Over the address with nothing below it, it keeps the field's corners; with suggestions, the panel's.
-        let fitted = fitsAnchor
-        // In a slim strip, the strip's own corners, as its other fields and buttons have.
-        panel.radius = isAnchored && results.isEmpty ? (fitted ? Tokens.Radius.control : Tokens.Sidebar.addressRadius) : Tokens.Radius.panel
+        // In a slim strip or the bar above the page, a button's corners, as the field there has.
+        let small = isAnchored && (fitsAnchor || anchorView is PaneAddressView)
+        panel.radius = isAnchored && results.isEmpty ? (small ? Tokens.Radius.control : Tokens.Sidebar.addressRadius) : Tokens.Radius.panel
+        coverAddress()
         let fieldHeight = self.fieldHeight
         let inset = Self.listInset
         // The glass lines up with the rows under it: its middle over their icons, the text where their titles start.
@@ -793,14 +849,16 @@ final class CommandBarController: NSObject, NSTextFieldDelegate {
 
     /// Something read in the background arrived (History's pages, web suggestions) and joins the list. A row you've
     /// moved to stays the one picked; when it would go, the list waits for your next letter instead, so the selection
-    /// never jumps under you and Return does what's showing.
+    /// never jumps under you and Return does what's showing. So too while a row is pressed: letting go opens that row.
     private func mergeArrived(source: String) {
-        guard isVisible, let fresh = currentResults(source: source) else { return }
+        guard isVisible, !isRowPressed, let fresh = currentResults(source: source) else { return }
         guard selectedIndex != 0, results.indices.contains(selectedIndex) else { display(fresh, animated: true); return }
         guard let index = fresh.firstIndex(of: results[selectedIndex]) else { return }
         display(fresh, animated: true)
         select(index)
     }
+
+    private var isRowPressed: Bool { rows.contains(where: \.isPressed) }
 
     /// The rows for what's typed now, from what's at hand: History's part as far as it's been read.
     private func currentResults(source: String) -> [CommandResult]? {
@@ -896,6 +954,7 @@ final class CommandBarController: NSObject, NSTextFieldDelegate {
     private func display(_ fresh: [CommandResult], animated: Bool) {
         results = fresh
         shownFit = rowsThatFit
+        pointerAtRest = panel.window.map { InteractiveView.pointer(in: $0) }
         while rows.count < results.count {
             let row = CommandRowView()
             row.onClick = { [weak self, weak row] event in
@@ -903,16 +962,21 @@ final class CommandBarController: NSObject, NSTextFieldDelegate {
                 self.activate(self.results[index], modifiers: event.modifierFlags)
             }
             row.hoverChanged = { [weak self, weak row] hovering in
-                // Only a mouse that actually moved picks a row; a resting cursor must not steal the selection.
-                guard let self, let row, hovering, NSEvent.mouseLocation != self.mouseAtOpen,
-                      let index = self.rows.firstIndex(where: { $0 === row }) else { return }
-                self.select(index)
+                guard let self, let row, hovering else { return }
+                self.pointerIsOn(row, entered: true)
+            }
+            row.onPointerMoved = { [weak self, weak row] in
+                guard let self, let row else { return }
+                self.pointerIsOn(row, entered: false)
             }
             rows.append(row)
             panel.addSubview(row)
         }
         while rows.count > results.count { rows.removeLast().removeFromSuperview() }
-        for (row, result) in zip(rows, results) { row.isCompact = isAnchored; row.configure(result) }
+        // Before anything's typed they're all open tabs: saying so on each would tell nothing apart. New Split View
+        // brings one beside the page rather than switching to it.
+        let namesOpenPages = mode != .split && results.contains { !$0.isOpenPage }
+        for (row, result) in zip(rows, results) { row.isCompact = isAnchored; row.configure(result, namesAction: namesOpenPages && result.isOpenPage) }
         selectedIndex = min(selectedIndex, max(0, results.count - 1))
         if !results.isEmpty { selectedIndex = 0 }
         updateSelection()
@@ -938,6 +1002,19 @@ final class CommandBarController: NSObject, NSTextFieldDelegate {
         panel.needsLayout = true
     }
 
+    /// Only a pointer that actually moved picks a row; a resting one must not steal the selection.
+    private func pointerIsOn(_ row: CommandRowView, entered: Bool) {
+        guard heldReturn == nil, let window = row.window, let index = rows.firstIndex(where: { $0 === row }) else { return }
+        let pointer = InteractiveView.pointer(in: window)
+        if entered, pointer == pointerAtRest {
+            // Where the bar opened, a finger slipping after ⌘T doesn't take Return from the first row.
+            rowAtRest = pointer == pointerAtOpen ? nil : row
+        } else if entered || (row === rowAtRest && pointer != pointerAtRest) {
+            rowAtRest = nil
+            select(index)
+        }
+    }
+
     private func select(_ index: Int) {
         guard results.indices.contains(index) else { return }
         selectedIndex = index
@@ -947,6 +1024,8 @@ final class CommandBarController: NSObject, NSTextFieldDelegate {
     /// Moves the selection by one row, wrapping around at either end.
     func step(_ delta: Int) {
         guard !results.isEmpty else { return }
+        rowAtRest = nil
+        dropReturn()
         select((selectedIndex + delta + results.count) % results.count)
         fillSelected()
         // Focus stays in the field, so VoiceOver hears which row the arrows landed on.
@@ -1036,6 +1115,7 @@ final class CommandBarController: NSObject, NSTextFieldDelegate {
         let named = site?.name ?? next?.name
         let entering = named != nil && !isScoped, leaving = named == nil && isScoped
         let before = field.frame
+        dropReturn()
         scope = site
         if next != keyword {
             endKeyword()
@@ -1202,6 +1282,7 @@ final class CommandBarController: NSObject, NSTextFieldDelegate {
 
     func controlTextDidChange(_ obj: Notification) {
         guard let editor = field.currentEditor() as? NSTextView else { return }
+        dropReturn()
         // Typing on a filled suggestion goes on from it, as if it had been typed.
         if let fill {
             typed = fill.text
@@ -1290,13 +1371,11 @@ final class CommandBarController: NSObject, NSTextFieldDelegate {
     }
 
     /// History's sites arrived for what you typed: the completion they give fills in now, as if it had come at once,
-    /// unless you've moved on since (the caret moved, a row picked with the arrows; another letter asks afresh).
+    /// unless you've moved on since (the caret moved, a row picked with the arrows or pressed; another letter asks afresh).
     private func completionArrived() {
-        guard isVisible, let asked = completionAsked, asked == typed, !isScoped, mode != .history, selectedIndex == 0,
-              let editor = field.currentEditor() as? NSTextView, !editor.hasMarkedText() else { return }
-        let atEnd = field.stringValue == typed && editor.selectedRange == NSRange(location: (typed as NSString).length, length: 0)
-        guard atEnd || completionIsSelected(editor) else { return }
+        let editor = isRowPressed ? nil : completingEditor
         completionAsked = nil
+        guard let editor else { return }
         let next = InlineCompletion.next(previous: completion, found: foundCompletion(for: typed, source: "completion"), typed: typed)
         guard next != completion else { return }
         takeBackCompletion()
@@ -1304,6 +1383,19 @@ final class CommandBarController: NSObject, NSTextFieldDelegate {
         fillCompletion(editor)
         refreshHint()
         refreshResults(animated: true, source: "completion")
+    }
+
+    /// The field's editor, while the completion asked of History can still fill in.
+    private var completingEditor: NSTextView? {
+        guard isVisible, let asked = completionAsked, asked == typed, !isScoped, mode != .history, selectedIndex == 0,
+              let editor = field.currentEditor() as? NSTextView, !editor.hasMarkedText(), caretIsAfterTyped(editor) else { return nil }
+        return editor
+    }
+
+    /// The caret is where typing left it: at the end, or before the completion selected after what you typed.
+    private func caretIsAfterTyped(_ editor: NSTextView) -> Bool {
+        completionIsSelected(editor)
+            || (field.stringValue == typed && editor.selectedRange == NSRange(location: (typed as NSString).length, length: 0))
     }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
@@ -1390,6 +1482,8 @@ final class CommandBarController: NSObject, NSTextFieldDelegate {
         editor.replaceCharacters(in: NSRange(location: end, length: (field.stringValue as NSString).length - end), with: "")
         editor.selectedRange = NSRange(location: end, length: 0)
         completion = nil
+        // Taken back, it stays away when an answer still coming arrives.
+        completionAsked = nil
         refreshHint()
         return true
     }
@@ -1419,6 +1513,37 @@ final class CommandBarController: NSObject, NSTextFieldDelegate {
     }
 
     private func commit(modifiers: NSEvent.ModifierFlags) {
+        guard heldReturn == nil else { return }
+        // The search is first only until History says which site the text completes to.
+        if completingEditor != nil, case .search? = results.first?.kind {
+            holdReturn(modifiers)
+        } else {
+            openSelected(modifiers: modifiers)
+        }
+    }
+
+    private func holdReturn(_ modifiers: NSEvent.ModifierFlags) {
+        let limit = DispatchWorkItem { [weak self] in
+            MainActor.assumeIsolated { self?.releaseReturn() }
+        }
+        heldReturn = (modifiers, limit)
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.returnWait, execute: limit)
+    }
+
+    /// Another letter, an arrow, Esc or a click since: the Return no longer stands.
+    private func dropReturn() {
+        heldReturn?.limit.cancel()
+        heldReturn = nil
+    }
+
+    private func releaseReturn() {
+        guard let held = heldReturn else { return }
+        dropReturn()
+        guard !isRowPressed, let editor = field.currentEditor() as? NSTextView, caretIsAfterTyped(editor) else { return }
+        Tokens.Motion.asFromKey { openSelected(modifiers: held.modifiers) }
+    }
+
+    private func openSelected(modifiers: NSEvent.ModifierFlags) {
         if results.indices.contains(selectedIndex) {
             guard results[selectedIndex].isActionable else { return }
             activate(results[selectedIndex], modifiers: modifiers)
@@ -1626,6 +1751,12 @@ extension CommandBarController {
     func debugActivate(_ result: CommandResult) { activate(result, modifiers: []) }
 
     var debugFetcher: SuggestionFetcher { fetcher }
+
+    /// Suggestions arriving a moment after the last letter, as the engine's do.
+    func debugSuggest(_ list: [String]) {
+        suggestions = list
+        mergeArrived(source: "suggestions")
+    }
 
     /// `barrows <path>`: the chip, what's typed, the hint and each row.
     var debugState: [String: Any] {

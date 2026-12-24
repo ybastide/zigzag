@@ -79,7 +79,11 @@ extension BrowserWindowController {
         isInPageChange = false
         let after = (library: Library.shared.snapshot, tabs: tabManager.arrangement)
         guard before.library != after.library || !before.tabs.isSame(as: after.tabs) else { return }
-        if puttingBack { registerPutBack(name, before: before, after: after, change); return }
+        if puttingBack { registerPutBack(name, before: before, after: after, change) } else { registerPageUndo(name, before: before, after: after, change) }
+    }
+
+    private func registerPageUndo(_ name: String, before: (library: Library.Snapshot, tabs: TabManager.Arrangement),
+                                  after: (library: Library.Snapshot, tabs: TabManager.Arrangement), _ change: @escaping () -> Void) {
         sidebarUndo.registerUndo(withTarget: self) { controller in
             guard controller.libraryUnchanged(since: after.library), controller.tabsUnchanged(since: after.tabs) else { return }
             Library.shared.restore(before.library)
@@ -88,7 +92,15 @@ extension BrowserWindowController {
             let restored = (library: Library.shared.snapshot, tabs: controller.tabManager.arrangement)
             controller.sidebarUndo.registerUndo(withTarget: controller) { controller in
                 guard controller.libraryUnchanged(since: restored.library), controller.tabsUnchanged(since: restored.tabs) else { return }
-                controller.pageChange(name, change)
+                // `change` holds the tabs it was made with: with one closed and back as another, what it did is put back.
+                guard !controller.tabManager.canRepeat(from: before.tabs, to: after.tabs) else {
+                    controller.tabManager.forgetUndone(from: before.tabs, to: after.tabs)
+                    controller.pageChange(name, change)
+                    return
+                }
+                Library.shared.restore(after.library)
+                controller.tabManager.redo(after.tabs, undoing: restored.tabs)
+                controller.registerPageUndo(name, before: before, after: (Library.shared.snapshot, after.tabs), change)
             }
             controller.sidebarUndo.setActionName(name)
         }
@@ -106,6 +118,7 @@ extension BrowserWindowController {
             let restored = controller.tabManager.arrangement
             controller.sidebarUndo.registerUndo(withTarget: controller) { controller in
                 guard !movedTabs || controller.tabsUnchanged(since: restored) else { return }
+                if movedTabs { controller.tabManager.forgetUndone(from: before.tabs, to: after.tabs) }
                 controller.pageChange(name, puttingBack: true, change)
             }
             controller.sidebarUndo.setActionName(name)
@@ -161,8 +174,12 @@ extension BrowserWindowController {
     /// Asks before loaded pages go to a space on another profile (`confirmProfileCrossing`), then runs `change`. Every
     /// move, join and pull-out of an item asks here, once: a step of a bigger change was asked for with it.
     func askCrossing(_ pages: [Tab], to space: UUID?, then change: @escaping () -> Void) {
-        guard let space, !isInPageChange else { change(); return }
-        confirmProfileCrossing(pages, to: space, then: change)
+        guard let space, !isInPageChange, !isCrossingAnswered else { change(); return }
+        confirmProfileCrossing(pages, to: space) { [weak self] in
+            self?.isCrossingAnswered = true
+            change()
+            self?.isCrossingAnswered = false
+        }
     }
 
     /// A pinned page beside `tab`; not loaded yet, it opens as part of the change, so ⌘Z puts it back unloaded.
@@ -310,7 +327,7 @@ extension BrowserWindowController {
         onStateChange?()
         let id = tab.id
         sidebarUndo.registerUndo(withTarget: self) { controller in
-            guard let tab = controller.tabManager.tab(with: id) else { return }
+            guard let tab = controller.tabManager.tabNow(id) else { return }
             controller.setIconWithUndo(before, for: tab)
         }
         sidebarUndo.setActionName(Self.changeIconName)
@@ -522,19 +539,54 @@ extension BrowserWindowController {
     func removeFavoriteWithUndo(_ id: UUID) {
         // A split favorite goes as one: both its pages.
         let ids = Library.shared.pinnedSplit(containing: id).map(\.ids) ?? [id]
-        pageChange(String(localized: "Remove from Favorites", comment: "Undo action name, shown in the Edit menu as Undo Remove from Favorites.")) { [tabManager] in
-            for id in ids { if let live = tabManager.bookmarkTab(for: id) { tabManager.close(live) } }
-            Library.shared.removeBookmarks(ids)
+        askToLeave(ids.compactMap(tabManager.bookmarkTab(for:))) { [weak self] in
+            guard let self else { return }
+            pageChange(String(localized: "Remove from Favorites", comment: "Undo action name, shown in the Edit menu as Undo Remove from Favorites.")) { [tabManager] in
+                for id in ids { if let live = tabManager.bookmarkTab(for: id) { tabManager.close(live) } }
+                Library.shared.removeBookmarks(ids)
+            }
         }
     }
 
     // MARK: Tabs
 
-    /// Closes several tabs; ⌘Z reopens them all, each where it was, with the tab you were on selected again.
+    /// Asks the pages about to close, one after another (`Tab.askToLeave`), then runs `proceed`: at once when none asks,
+    /// never once you stay on one. A page that asks comes to the front, so you're back where you were before `proceed`.
+    func askToLeave(_ pages: [Tab], then proceed: @escaping () -> Void) {
+        let space = tabManager.currentSpaceID, page = tabManager.selectedTab, wasKey = window?.isKeyWindow == true
+        let questions = PageDialogs.leaveQuestions
+        Tab.askToLeave(pages) { [weak self] leaves in
+            guard leaves, let self, !self.windowClosed else { return }
+            // None asked, so none came to the front: if you're elsewhere by now, you went there.
+            guard PageDialogs.leaveQuestions != questions else { proceed(); return }
+            // A page another window shows (#162) asked there, and that window came forward for it.
+            if wasKey, window?.isKeyWindow != true, pages.contains(where: { $0.host !== self }) { window?.makeKeyAndOrderFront(nil) }
+            tabManager.switchToSpace(space)
+            if let page {
+                // It may have moved to another window while a page asked.
+                if tabManager.selectedTab !== page, tabManager.tab(with: page.id) === page { tabManager.select(page, claiming: false) }
+            } else if tabManager.selectedTab != nil {
+                tabManager.clearSelection()
+            }
+            proceed()
+        }
+    }
+
+    /// Closes several tabs; ⌘Z reopens them all, each where it was, with the tab you were on selected again. Pages with
+    /// changes they may lose ask first, unless `asking` is false (they already did); Stay on one keeps them all.
     /// `leavingSpaceEmpty`: if no tabs are left, the space shows empty instead of a pinned page from earlier.
-    func closeManyWithUndo(_ tabs: [Tab], leavingSpaceEmpty: Bool = false) {
+    /// `done` runs once they've closed.
+    func closeManyWithUndo(_ tabs: [Tab], leavingSpaceEmpty: Bool = false, asking: Bool = true, then done: (() -> Void)? = nil) {
+        if asking {
+            askToLeave(tabs) { [weak self] in
+                self?.closeManyWithUndo(tabs, leavingSpaceEmpty: leavingSpaceEmpty, asking: false, then: done)
+            }
+            return
+        }
+        // One may have closed or moved to another window while another asked.
+        let closing = tabs.filter { tabManager.tab(with: $0.id) === $0 }
         let selectedID = tabManager.selectedTab?.id
-        let ids = leavingSpaceEmpty ? tabManager.closeLeavingSpaceEmpty(tabs) : tabManager.close(tabs)
+        let ids = leavingSpaceEmpty ? tabManager.closeLeavingSpaceEmpty(closing) : tabManager.close(closing)
         guard !ids.isEmpty else { return }
         sidebarUndo.registerUndo(withTarget: self) { controller in
             // By id, so a tab reopened meanwhile with ⇧⌘T doesn't make this bring back an unrelated one.
@@ -548,10 +600,13 @@ extension BrowserWindowController {
                 }
             }
             if let selected { controller.tabManager.select(selected) }
-            controller.sidebarUndo.registerUndo(withTarget: controller) { $0.closeManyWithUndo(reopened) }
+            controller.sidebarUndo.registerUndo(withTarget: controller) { controller in
+                controller.closeManyWithUndo(reopened.compactMap { controller.tabManager.tabNow($0.id) })
+            }
             controller.sidebarUndo.setActionName(String(localized: "Close Tabs", comment: "Undo action name, shown in the Edit menu as Undo Close Tabs."))
         }
         sidebarUndo.setActionName(String(localized: "Close Tabs", comment: "Undo action name, shown in the Edit menu as Undo Close Tabs."))
+        done?()
     }
 
     // MARK: Spaces

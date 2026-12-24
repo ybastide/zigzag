@@ -1001,7 +1001,7 @@ enum DebugBridge {
             case "autohide": BrowserRootView.addressBarPlace = .autohide
             default: BrowserRootView.addressBarPlace = .off
             }
-        // sidebarside right|left: Settings › Appearance › Sidebar position.
+        // sidebarside right|left: Settings › Sidebar › Sidebar position.
         case "sidebarside": BrowserRootView.sidebarOnRight = arg == "right"
         // sideframes: where the sidebar, the page and the traffic lights are, in the debug log.
         case "sideframes":
@@ -4738,7 +4738,7 @@ enum PerfBench {
             configuration.websiteDataStore = with.contains("store") ? profile.store : .nonPersistent()
             configuration.applicationNameForUserAgent = WebKitSetup.applicationNameForUserAgent
             FeatureFlags.apply(to: configuration.preferences)
-            if ContentBlocker.isEnabled, let list = ContentBlocker.activeList { configuration.userContentController.add(list) }
+            if ContentBlocker.isEnabled { ContentBlocker.activeLists.forEach { configuration.userContentController.add($0) } }
             if #available(macOS 15.4, *), with.contains("ext") { configuration.webExtensionController = profile.extensions.controller }
             if with.contains("dev") { configuration.preferences.setValue(true, forKey: "developerExtrasEnabled") }
             // WebKit's own pace, near 60 fps on a faster display: Safari's default and other WebKit browsers'.

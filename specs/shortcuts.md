@@ -62,6 +62,20 @@
   Test: CommandBarFillTests.onlySearchSuggestionsFill
 - Typing on a filled suggestion → goes on from it, and the suggestions follow the new words.
   Test: CommandBarFillTests.typingOnAFillGoesOnFromItAndAsksAgain
+- Results coming up in the command bar under a pointer that isn't moving → what you typed stays chosen for Return; moving the pointer onto a row picks it.
+  Test: CommandBarFillTests.aRowUnderARestingPointerIsPickedOnlyOnceItMoves
+  Test: CommandBarFillTests.thePointerWhereTheBarOpenedPicksNothing
+  Test: CommandBarFillTests.aBarOpenedAgainForgetsTheRowThatCameUnderThePointer
+- Return right after the last letter, before History has said which site it completes to → it waits up to 0.15 seconds for the answer and opens that site; with nothing to complete, or no answer by then, it searches. Another letter, an arrow key, Esc or a click before then takes the Return back.
+  Test: CommandBarFillTests.returnBeforeHistoryAnswersOpensTheSite
+  Test: CommandBarFillTests.returnBeforeHistoryAnswersSearchesWhenNothingCompletes
+  Test: CommandBarFillTests.returnWaitsOnlyAMomentForHistory
+  Test: CommandBarFillTests.returnNeverWaitsWithNothingToWaitFor
+  Test: CommandBarFillTests.returnNeverWaitsForAnAnswerAlreadyIn
+  Test: CommandBarFillTests.aWaitingReturnIsDroppedByWhatYouDoNext
+- Results still arriving while a row in the command bar is pressed → they wait for your next letter, and letting go opens the row you pressed.
+  Test: CommandBarFillTests.suggestionsArrivingMidPressLeaveThePressedRowInPlace
+  Test: CommandBarFillTests.aCompletionArrivingMidPressLeavesThePressedRowInPlace
 - ⌘R → reload. ⇧⌘R → reload ignoring the cache.
   Test: DeveloperToolTests.shiftCommandRReloadsIgnoringTheCache
 - ⌥⌘R → Reader on or off; on a loading page it waits, and ⌥⌘R again on that tab cancels the wait.
@@ -81,6 +95,9 @@
   Test: ReaderToggleTests.theFindBarTakesEscBeforeReader
 - ⌘G / ⇧⌘G → next or previous match, opening the find bar if it's closed.
   Test: FindCountTests.findNextWithTheBarClosedStepsOnce
+- Finding in a PDF that's still loading → no count yet; once it's here, the bar finds in it by itself.
+  Test: FindCountTests.findingInAPDFStillLoadingWaitsForIt
+  Test: FindCountTests.thePageUnderAPDFIsntCounted
 - ⌘D → Pin Tab: pins the page to the end of the space's pinned pages without asking.
   Test: MenuShortcutsTests.commandDPinsAtTheEndOfPinnedWithoutAsking
 - ⇧⌘D → Pin Tab to Folder: always asks which folder of the space and what name.
@@ -123,6 +140,35 @@
   Test: SettingsLazyBuildTests.shortcutsAreABoxForEachMenu
 - Find a setting with a shortcut's name → its menu's box opens to it.
   Test: SettingsLazyBuildTests.findASettingOpensTheMenuAShortcutIsIn
+
+## Forms and questions
+- ⌘C, ⌘V, ⌘X, ⌘A or ⌘Z in a form's field → they edit the text, on a keyboard without Latin letters too (Russian, Greek, Hebrew).
+  Test: FormSheetTests.typingAndEditingReachTheField
+  Test: FormSheetTests.editingKeysWorkOnALayoutWithoutLatinLetters
+- ⌘ with an arrow, with ⇧ too, or ⌘Delete in a form's field → moves the cursor, selects or clears to the line's start, as in any field.
+  Test: FormSheetTests.commandArrowsMoveTheCursorInAField
+- Tab in a form's field, one that shares its row too (a page size's width and height) → the next field.
+  Test: FormSheetTests.tabLeavesANestedFieldBeingTypedIn
+- With Full Keyboard Access, Tab in a form → goes round its fields, its controls and all its buttons, Edit Site's Delete and Reset to Default too.
+  Test: FormSheetTests.tabReachesEveryButton
+- With Full Keyboard Access, Return on a button Tab reached in a form → presses it, but never one that deletes: that takes Space or a click. In a field or on a switch, Return confirms the form.
+  Test: FormSheetTests.returnPressesTheFocusedButton
+  Test: FormSheetTests.returnNeverPressesAFocusedDelete
+  Test: FormSheetTests.returnOnASwitchConfirms
+- A form or a question over Settings, and the keyboard in the new tab bar, the sidebar or the page beside it → keys go there; back in Settings, or after a click on the sheet or around it, they're the sheet's.
+  Test: MenuShortcutsTests.sheetsOverSettingsLeaveTheNewTabBarItsKeys
+  Test: MenuShortcutsTests.aClickOnASheetOverSettingsBringsTheKeyboardBack
+- A form or a question over Settings, and the keyboard nowhere (after a rename in the sidebar) → the keys are the sheet's.
+  Test: MenuShortcutsTests.sheetsOverSettingsHaveTheKeysAfterARename
+- Zigzag asking before it quits, over a form, the sheet that adds an extension, Capture, Downloads, Site Controls or the Zigzag Minis list → Return and Esc answer the question; what's under it stays as it was.
+  Test: QuitDownloadsTests.theQuitSheetHasTheKeysOverOtherSheets
+  Test: QuitDownloadsTests.theQuitSheetTakesEscBeforeThePanelUnderIt
+  Test: MenuShortcutsTests.aQuestionOverCaptureHasTheKeys
+- Quit's shortcut with a form or a question up, whichever keys it has and on a keyboard without Latin letters too → quits as anywhere else; again while Zigzag asks before quitting → yes.
+  Test: MenuShortcutsTests.theQuitKeyOnALayoutWithoutLatinLetters
+  Test: DialogPasswordFixesTests.theQuitKeyGetsPastTheSheetOnALayoutWithoutLatinLetters
+  Test: QuitDownloadsTests.theQuitKeyAgainQuits
+  Test: QuitDownloadsTests.aChangedQuitKeyAgainQuits
 
 ## Menus
 - Settings or the getting-started guide naming a shortcut (New Tab, Next Tab and Previous Tab, Zigzag Mini's Open in) → the keys it has now; changed in Settings › Shortcuts, the words follow; without keys, the words leave them out.
