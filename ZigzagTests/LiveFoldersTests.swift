@@ -375,6 +375,41 @@ struct LiveFoldersTests {
         }
     }
 
+    @Test func aGitHubListWithAnAccessTokenIsFetchedEveryFiveMinutes() async throws {
+        try await withFolder(.gitHub(.pullRequests, user: "octocat")) { live, folder, _ in
+            let clock = Date(timeIntervalSince1970: 3_000_000)
+            live.now = { clock }
+            Server.answer(Self.search, .init(headers: ["ETag": "W/\"gh\""], body: Self.noResults))
+            live.gitHubToken = { nil }
+            await live.refresh(folder.id)
+            #expect(live.state(folder.id).next == clock.addingTimeInterval(30 * 60))
+
+            live.gitHubToken = { "made-up-token" }
+            await live.refresh(folder.id)
+            #expect(live.state(folder.id).next == clock.addingTimeInterval(5 * 60))
+            Server.answer(Self.search, .init(status: 304))
+            await live.refresh(folder.id)
+            #expect(live.state(folder.id).checked == clock)
+            #expect(live.state(folder.id).next == clock.addingTimeInterval(5 * 60))
+
+            live.isLowPower = { true }
+            await live.refresh(folder.id)
+            #expect(live.state(folder.id).next == clock.addingTimeInterval(60 * 60))
+        }
+    }
+
+    @Test func aFeedKeepsItsHalfHourWhateverTheAccessToken() async throws {
+        let feed = "https://example.com/feed.xml"
+        try await withFolder(.feed(URL(string: feed)!)) { live, folder, _ in
+            let clock = Date(timeIntervalSince1970: 3_000_000)
+            live.now = { clock }
+            live.gitHubToken = { "made-up-token" }
+            Server.answer(feed, .init(body: Self.rss([("a", "One")])))
+            await live.refresh(folder.id)
+            #expect(live.state(folder.id).next == clock.addingTimeInterval(30 * 60))
+        }
+    }
+
     @Test func theAccessTokenIsKeptWithoutItsSpacesAndForgotten() {
         defer { GitHubToken.set(nil) }
         #expect(GitHubToken.token() == nil)

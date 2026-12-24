@@ -238,6 +238,8 @@
   Test: LiveFoldersTests.newPagesAreUnreadOnceAndStayReadWhenTheyComeBack
 - Feeds are fetched every half hour in the background, at most hourly in Low Power Mode, and later and later after failures; each fetch asks only for what changed.
   Test: LiveFoldersTests.fetchesEveryHalfHourAndBacksOffAfterFailures
+- A GitHub list with an access token → fetched every 5 minutes, still at most hourly in Low Power Mode; without one it keeps the half hour, as a feed does whatever the token.
+  Test: LiveFoldersTests.aGitHubListWithAnAccessTokenIsFetchedEveryFiveMinutes
 - A feed that hasn't changed → nothing in the pins changes, so ⌘Z still undoes what you did last.
   Test: LiveFoldersTests.fetchesAgainOnlyForWhatChanged
 - A fetch that fails → no alert; the folder's menu says Couldn’t Refresh with the reason and Try Again.
@@ -269,7 +271,7 @@
   Test: SidebarRowMenuTests.anOpenLiveFoldersMenuFollowsItsFetch
 - While a live folder fetches → the chip on its icon's corner shows a turning ring in place of the feed mark, standing still with Reduce Motion, and the feed mark again the moment the fetch ends, done or failed; nothing turns while it's idle.
   Test: SidebarRowMenuTests.aLiveFoldersRowSpinsOnlyWhileItFetches
-- The New and Edit Live Folder sheet → the source first (address, or username then list), then name and count, each control as wide as the fields; a note under them says what the folder shows and that it checks every 30 minutes, hourly in Low Power Mode; an empty name shows the name it will get; a username GitHub can't have is marked and keeps the button off.
+- The New and Edit Live Folder sheet → the source first (address, or username then list), then name and count, each control as wide as the fields; a note under them says what the folder shows and that it checks every 30 minutes (5 for a GitHub list with an access token), hourly in Low Power Mode; an empty name shows the name it will get; a username GitHub can't have is marked and keeps the button off.
   Test: SidebarRowMenuTests.theLiveFolderSheetSaysWhatItShowsAndHowOften
 - The New and Edit Live Folder sheet's icon → the folder's own, as its sidebar row shows it (a chosen icon, else its site's), the feed mark while a new one has no source yet; clicking it opens the grid Change Icon… opens, and the icon picked there is kept on Save or Add.
   Test: SidebarRowMenuTests.theLiveFolderSheetsIconIsTheFoldersAndChangesIt

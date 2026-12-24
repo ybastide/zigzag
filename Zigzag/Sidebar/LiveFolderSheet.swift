@@ -70,13 +70,13 @@ enum LiveFolderSheet {
     }
 
     /// How often it checks, from `LiveSchedule`.
-    static var scheduleNote: String {
-        String(localized: "Checks every \(Int(LiveSchedule.interval / 60)) minutes, or hourly in Low Power Mode.", comment: "Under the fields of the New Live Folder sheet: how often a live folder fetches its feed or list. The number is minutes (30).")
+    static func scheduleNote(every interval: TimeInterval = LiveSchedule.interval) -> String {
+        String(localized: "Checks every \(Int(interval / 60)) minutes, or hourly in Low Power Mode.", comment: "Under the fields of the New Live Folder sheet: how often a live folder fetches its feed or list. The number is minutes (30, or 5 for a GitHub list with an access token).")
     }
 
     /// What it shows, then how often it checks.
-    static func withSchedule(_ note: String) -> String {
-        String(localized: "\(note) \(scheduleNote)", comment: "Joins two sentences, one after the other. Leave out the space if your language doesn't put one between sentences.")
+    static func withSchedule(_ note: String, every interval: TimeInterval = LiveSchedule.interval) -> String {
+        String(localized: "\(note) \(scheduleNote(every: interval))", comment: "Joins two sentences, one after the other. Leave out the space if your language doesn't put one between sentences.")
     }
 
     /// `editing`: the live folder to change; nil makes one, inside `parent` when given. `host`: where the sheet opens,
@@ -289,8 +289,9 @@ enum LiveFolderSheet {
             var problem = false
             let fromFeed = String(localized: "New pages from the feed, newest first.", comment: "Under the fields of the New Live Folder sheet, for a feed.")
             if isGitHub {
-                text = LiveFolderSheet.withSchedule(LiveFolderSheet.listNote(lists[list.selectedIndex], user: GitHubList.isUsername(login) ? login : nil,
-                                                                             withToken: !typedToken.isEmpty))
+                let chosen = lists[list.selectedIndex]
+                text = LiveFolderSheet.withSchedule(LiveFolderSheet.listNote(chosen, user: GitHubList.isUsername(login) ? login : nil, withToken: !typedToken.isEmpty),
+                                                    every: LiveSchedule.interval(for: .gitHub(chosen, user: login), withToken: !typedToken.isEmpty))
             } else if let lookup, lookup.url == typedAddress {
                 switch lookup.result {
                 case .found(_, let title)?:

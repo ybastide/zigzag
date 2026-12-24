@@ -1042,10 +1042,10 @@ struct SidebarRowMenuTests {
             sheet.layoutSubtreeIfNeeded()
             let token = try tokenField(sheet)
             #expect(!token.isHidden && token.stringValue.isEmpty)
-            #expect(note(sheet)?.hasPrefix("Open pull requests octocat opened in public repositories, newest activity first.") == true)
+            #expect(note(sheet) == "Open pull requests octocat opened in public repositories, newest activity first. Checks every 30 minutes, or hourly in Low Power Mode.")
             token.stringValue = " made-up-token "
             sheet.revalidate()
-            #expect(note(sheet)?.hasPrefix("Open pull requests octocat opened in repositories your access token can read, newest activity first.") == true)
+            #expect(note(sheet) == "Open pull requests octocat opened in repositories your access token can read, newest activity first. Checks every 5 minutes, or hourly in Low Power Mode.")
             sheet.debugAnswer(true)
             #expect(GitHubToken.token() == "made-up-token")
 

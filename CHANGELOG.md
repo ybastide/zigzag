@@ -7,6 +7,7 @@ Every release of Zigzag, newest first. The app shows the notes for the version y
 
 ### New
 - A GitHub live folder can now show pull requests and issues in private repositories: its sheet (New Live Folder… or Edit…) has an Access Token field for a GitHub personal access token. One token serves every GitHub live folder. It's kept in your Keychain on this Mac only, never synced, and sent only to GitHub. Before, GitHub live folders showed public repositories only.
+- A GitHub live folder with an access token now updates every 5 minutes. Before, every live folder updated every 30 minutes; feeds and GitHub live folders without a token still do, and Low Power Mode still keeps every one to hourly.
 - A page of a live folder that isn't loaded now has a button to take it out of the folder: click a page's × once to unload it, and again to remove it. A page you removed stays out when the folder next updates.
 - This fork is now called Lacet and has its own icon, as Zigzag's trademark policy asks of forks. Its settings and data are in a folder of their own, apart from Zigzag's.
 

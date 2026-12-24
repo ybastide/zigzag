@@ -122,13 +122,19 @@ nonisolated enum LiveProblem: Codable, Equatable, Sendable {
 nonisolated enum LiveSchedule {
     /// Every half hour.
     static let interval: TimeInterval = 30 * 60
+    /// A GitHub list asked with an access token: every 5 minutes.
+    static let signedInInterval: TimeInterval = 5 * 60
     /// In Low Power Mode, no more often than hourly.
     static let lowPowerInterval: TimeInterval = 60 * 60
     /// After a failure: 5 minutes, then twice as long each time, up to 6 hours.
     static let firstRetry: TimeInterval = 5 * 60
     static let longestRetry: TimeInterval = 6 * 60 * 60
 
-    static func next(after now: Date, failures: Int, lowPower: Bool, retryAfter: TimeInterval? = nil) -> Date {
+    static func interval(for source: LiveSource, withToken: Bool) -> TimeInterval {
+        source.gitHub != nil && withToken ? signedInInterval : interval
+    }
+
+    static func next(after now: Date, failures: Int, lowPower: Bool, interval: TimeInterval = interval, retryAfter: TimeInterval? = nil) -> Date {
         var wait = failures <= 0 ? interval : min(firstRetry * pow(2, Double(min(failures, 20) - 1)), longestRetry)
         if lowPower { wait = max(wait, lowPowerInterval) }
         if let retryAfter, retryAfter > 0 { wait = max(wait, min(retryAfter, 24 * 60 * 60)) }
@@ -340,7 +346,7 @@ nonisolated enum LiveRefresh {
     }
 }
 
-/// Keeps live folders filled: each one's source fetched in the background every half hour (`LiveSchedule`), and its
+/// Keeps live folders filled: each one's source fetched in the background on its schedule (`LiveSchedule`), and its
 /// unread pages. The folders and their pages are in the library, saved with the other pins; what changes with every
 /// fetch or click (unread pages, validators, failures) is kept here, in its own file, so it never stands in the way
 /// of undoing a change to the pins.
@@ -383,7 +389,7 @@ final class LiveFolders {
         states = JSONStore.load([UUID: State].self, from: file) ?? [:]
     }
 
-    /// Starts the half-hourly fetches, and one now for any folder that's due.
+    /// Starts the scheduled fetches, and one now for any folder that's due.
     func start() {
         guard timer == nil else { return }
         let known = Set(library.liveFolders.map(\.id))
@@ -509,12 +515,16 @@ final class LiveFolders {
         guard let live = library.folder(folderID)?.live else { return }
         var state = self.state(folderID)
         let now = now()
+        func onSchedule() -> Date {
+            let interval = LiveSchedule.interval(for: live.source, withToken: live.source.gitHub != nil && gitHubToken() != nil)
+            return LiveSchedule.next(after: now, failures: 0, lowPower: isLowPower(), interval: interval)
+        }
         switch outcome {
         case .unchanged:
             state.failures = 0
             state.problem = nil
             state.checked = now
-            state.next = LiveSchedule.next(after: now, failures: 0, lowPower: isLowPower())
+            state.next = onSchedule()
         case .entries(let entries, let title, let feed, let validators):
             let gone = Set(state.dismissed ?? [])
             let kept = Array(entries.filter { !gone.contains($0.key) }.prefix(live.limit))
@@ -525,7 +535,7 @@ final class LiveFolders {
             state.failures = 0
             state.problem = nil
             state.checked = now
-            state.next = LiveSchedule.next(after: now, failures: 0, lowPower: isLowPower())
+            state.next = onSchedule()
         case .failed(let problem, let wait):
             state.failures += 1
             state.problem = problem

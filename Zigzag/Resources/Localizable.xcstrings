@@ -11589,7 +11589,7 @@
       }
     },
     "Checks every %lld minutes, or hourly in Low Power Mode." : {
-      "comment" : "Under the fields of the New Live Folder sheet: how often a live folder fetches its feed or list. The number is minutes (30).",
+      "comment" : "Under the fields of the New Live Folder sheet: how often a live folder fetches its feed or list. The number is minutes (30, or 5 for a GitHub list with an access token).",
       "localizations" : {
         "de" : {
           "variations" : {
