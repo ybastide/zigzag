@@ -5,6 +5,8 @@ Estas são as notas de versão do Zigzag em português do Brasil, traduzidas do 
 ## [Unreleased]
 
 ### Novo
+- Uma pasta dinâmica do GitHub agora pode mostrar pull requests e issues de repositórios privados: a janela dela (Nova pasta dinâmica… ou Editar…) tem um campo Token de acesso para um token de acesso pessoal do GitHub. Um único token serve para todas as pastas dinâmicas do GitHub. Ele fica guardado nas suas Chaves, só neste Mac, nunca é sincronizado e é enviado apenas ao GitHub. Antes, as pastas dinâmicas do GitHub mostravam apenas repositórios públicos.
+- Uma pasta dinâmica do GitHub com token de acesso agora é atualizada a cada 5 minutos. Antes, todas as pastas dinâmicas eram atualizadas a cada 30 minutos; os feeds e as pastas dinâmicas do GitHub sem token continuam assim, e o Modo de Pouca Energia continua limitando todas a uma vez por hora.
 - Uma página de uma pasta dinâmica que não está carregada agora tem um botão para tirá-la da pasta: clique uma vez no × de uma página para descarregá-la e outra vez para removê-la. Uma página que você removeu continua fora na próxima atualização da pasta.
 - Este fork agora se chama Lacet e tem seu próprio ícone, como a política de marcas do Zigzag pede aos forks. Os ajustes e os dados ficam em uma pasta própria, separados dos do Zigzag.
 

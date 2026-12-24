@@ -2071,6 +2071,89 @@
         }
       }
     },
+    "A GitHub personal access token. It’s kept in your Keychain on this Mac only and sent only to GitHub." : {
+      "comment" : "Tooltip of the GitHub access token field in the New Live Folder sheet.",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ein persönliches Zugriffstoken von GitHub. Es wird nur auf diesem Mac in deinem Schlüsselbund gesichert und nur an GitHub gesendet."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Un token de acceso personal de GitHub. Se guarda en tu llavero, solo en este Mac, y solo se envía a GitHub."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Un jeton d’accès personnel GitHub. Il est conservé dans votre trousseau, sur ce Mac uniquement, et n’est envoyé qu’à GitHub."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Un token di accesso personale di GitHub. È conservato nel Portachiavi, solo su questo Mac, e viene inviato solo a GitHub."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "GitHubの個人用アクセストークンです。このMacのキーチェーンにだけ保存され、GitHubにのみ送信されます。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "GitHub 개인용 액세스 토큰입니다. 이 Mac의 키체인에만 보관되며 GitHub에만 전송됩니다."
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Een persoonlijk toegangstoken van GitHub. Het wordt alleen op deze Mac in je sleutelhanger bewaard en alleen naar GitHub gestuurd."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Osobisty token dostępu GitHub. Jest przechowywany w pęku kluczy tylko na tym Macu i wysyłany tylko do GitHub."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Um token de acesso pessoal do GitHub. Ele fica guardado nas suas Chaves, só neste Mac, e é enviado apenas ao GitHub."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Персональный токен доступа GitHub. Он хранится в вашей связке ключей только на этом Mac и отправляется только в GitHub."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bir GitHub kişisel erişim belirteci. Yalnızca bu Mac’teki Anahtar Zinciri’nizde saklanır ve yalnızca GitHub’a gönderilir."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "GitHub 个人访问令牌。仅存储在这台 Mac 的钥匙串中，且只会发送给 GitHub。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "GitHub 個人存取權杖。只會儲存在這台 Mac 的鑰匙圈中，且只會傳送給 GitHub。"
+          }
+        }
+      }
+    },
     "A screenshot or a video (.mov or .mp4) can be dragged into the email or the GitHub page, and the report the same way." : {
       "comment" : "Last line of the Report a Problem sheet.",
       "localizations" : {
@@ -9501,6 +9584,89 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "選擇「寬」時，網址列會填滿網頁上方按鈕之間的空間。"
+          }
+        }
+      }
+    },
+    "Your Keychain refused the change. GitHub live folders keep using the token saved before, if there was one." : {
+      "comment" : "Message of the notice when the Keychain refuses to keep or to forget the GitHub access token, as asked in the live folder sheet.",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Dein Schlüsselbund hat die Änderung abgelehnt. GitHub-Live-Ordner verwenden weiterhin das zuvor gesicherte Token, falls es eines gab."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tu llavero rechazó el cambio. Las carpetas dinámicas de GitHub siguen usando el token guardado antes, si lo había."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Votre trousseau a refusé la modification. Les dossiers dynamiques GitHub continuent d’utiliser le jeton enregistré auparavant, s’il y en avait un."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Il Portachiavi ha rifiutato la modifica. Le cartelle live di GitHub continuano a usare il token salvato in precedenza, se ce n’era uno."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "キーチェーンが変更を拒否しました。GitHubのライブフォルダは、以前に保存されたトークンがあれば引き続きそれを使います。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "키체인이 변경을 거부했습니다. GitHub 라이브 폴더는 이전에 저장된 토큰이 있으면 계속 그 토큰을 사용합니다."
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Je sleutelhanger heeft de wijziging geweigerd. GitHub-livemappen blijven het eerder bewaarde token gebruiken, als dat er was."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pęk kluczy odrzucił zmianę. Foldery na żywo GitHub nadal używają wcześniej zachowanego tokenu, jeśli taki był."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Suas Chaves recusaram a alteração. As pastas dinâmicas do GitHub continuam usando o token salvo antes, se havia um."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Связка ключей отклонила изменение. Живые папки GitHub продолжают использовать ранее сохранённый токен, если он был."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Anahtar Zinciri’niz değişikliği reddetti. GitHub canlı klasörleri, varsa daha önce kaydedilen belirteci kullanmayı sürdürür."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "钥匙串拒绝了此更改。GitHub 实时文件夹会继续使用之前存储的令牌（如果有）。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "鑰匙圈拒絕了此變更。GitHub 即時資料夾會繼續使用先前儲存的權杖（如果有）。"
           }
         }
       }
@@ -20636,6 +20802,89 @@
         }
       }
     },
+    "GitHub refused the access token." : {
+      "comment" : "Why a live folder of GitHub pull requests or issues couldn't refresh, in its menu in the sidebar: the access token kept for GitHub is wrong, expired or revoked.",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "GitHub hat das Zugriffstoken abgelehnt."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "GitHub rechazó el token de acceso."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "GitHub a refusé le jeton d’accès."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "GitHub ha rifiutato il token di accesso."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "GitHubがアクセストークンを拒否しました。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "GitHub에서 액세스 토큰을 거부했습니다."
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "GitHub heeft het toegangstoken geweigerd."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "GitHub odrzucił token dostępu."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "O GitHub recusou o token de acesso."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "GitHub отклонил токен доступа."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "GitHub, erişim belirtecini reddetti."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "GitHub 拒绝了访问令牌。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "GitHub 拒絕了存取權杖。"
+          }
+        }
+      }
+    },
     "GitHub usernames have only letters, numbers and single hyphens." : {
       "comment" : "Tooltip on the username field of the New Live Folder sheet when what's typed can't be a GitHub username, so its button can't be pressed.",
       "localizations" : {
@@ -22545,6 +22794,89 @@
         }
       }
     },
+    "Open issues assigned to %@ in repositories your access token can read, newest activity first." : {
+      "comment" : "Under the fields of the New Live Folder sheet, for the Issues Assigned list, when a GitHub access token is typed. The placeholder is a GitHub username.",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Offene Issues, die %@ in Repositorys zugewiesen sind, die dein Zugriffstoken lesen kann, neueste Aktivität zuerst."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Incidencias abiertas asignadas a %@ en repositorios que tu token de acceso puede leer, con la actividad más reciente primero."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tickets ouverts assignés à %@ dans les dépôts que votre jeton d’accès peut lire, activité la plus récente en premier."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Issue aperte assegnate a %@ nei repository che il tuo token di accesso può leggere, prima le più recenti."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "アクセストークンで読み取れるリポジトリで%@に割り当てられたオープンなIssueを、最近のアクティビティ順に表示します。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "액세스 토큰으로 읽을 수 있는 저장소에서 %@에게 할당된 열린 이슈를 최근 활동순으로 표시합니다."
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open issues die aan %@ zijn toegewezen in repositories die je toegangstoken kan lezen, met de nieuwste activiteit bovenaan."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Otwarte zgłoszenia przypisane do %@ w repozytoriach, które może odczytać Twój token dostępu, od ostatnio aktywnych."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Issues abertas atribuídas a %@ em repositórios que seu token de acesso pode ler, com atividade mais recente primeiro."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Открытые задачи в репозиториях, которые может читать ваш токен доступа; исполнитель: %@. Сначала недавно обновлённые."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Erişim belirtecinizin okuyabildiği depolarda şu kullanıcıya atanan açık sorunlar, en son etkinlik üstte: %@."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "访问令牌可读取的仓库中分配给 %@ 的未关闭议题，最近有动态的排在前面。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "存取權杖可讀取的儲存庫中指派給 %@ 的未關閉議題，最近有動態的排在前面。"
+          }
+        }
+      }
+    },
     "Open issues in public repositories %@ owns, newest activity first." : {
       "comment" : "Under the fields of the New Live Folder sheet, for the Issues in Owned Repositories list. The placeholder is a GitHub username.",
       "localizations" : {
@@ -22624,6 +22956,89 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@ 擁有的公開儲存庫中未關閉的議題，最近有動態的排在前面。"
+          }
+        }
+      }
+    },
+    "Open issues in repositories %@ owns that your access token can read, newest activity first." : {
+      "comment" : "Under the fields of the New Live Folder sheet, for the Issues in Owned Repositories list, when a GitHub access token is typed. The placeholder is a GitHub username.",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Offene Issues in Repositorys von %@, die dein Zugriffstoken lesen kann, neueste Aktivität zuerst."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Incidencias abiertas en repositorios de %@ que tu token de acceso puede leer, con la actividad más reciente primero."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Tickets ouverts dans les dépôts appartenant à %@ que votre jeton d’accès peut lire, activité la plus récente en premier."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Issue aperte nei repository di %@ che il tuo token di accesso può leggere, prima le più recenti."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@が所有し、アクセストークンで読み取れるリポジトリのオープンなIssueを、最近のアクティビティ順に表示します。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@이(가) 소유한 저장소 중 액세스 토큰으로 읽을 수 있는 저장소의 열린 이슈를 최근 활동순으로 표시합니다."
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open issues in repositories van %@ die je toegangstoken kan lezen, met de nieuwste activiteit bovenaan."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Otwarte zgłoszenia w repozytoriach należących do %@, które może odczytać Twój token dostępu, od ostatnio aktywnych."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Issues abertas em repositórios pertencentes a %@ que seu token de acesso pode ler, com atividade mais recente primeiro."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Открытые задачи в репозиториях, которые может читать ваш токен доступа; владелец репозитория: %@. Сначала недавно обновлённые."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Şu kullanıcının sahip olduğu ve erişim belirtecinizin okuyabildiği depolardaki açık sorunlar, en son etkinlik üstte: %@."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ 拥有且访问令牌可读取的仓库中未关闭的议题，最近有动态的排在前面。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ 擁有且存取權杖可讀取的儲存庫中未關閉的議題，最近有動態的排在前面。"
           }
         }
       }
@@ -22711,6 +23126,89 @@
         }
       }
     },
+    "Open pull requests %@ is asked to review in repositories your access token can read, newest activity first." : {
+      "comment" : "Under the fields of the New Live Folder sheet, for the Review Requests list, when a GitHub access token is typed. The placeholder is a GitHub username.",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Offene Pull-Requests, bei denen ein Review von %@ angefragt ist, in Repositorys, die dein Zugriffstoken lesen kann, neueste Aktivität zuerst."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pull requests abiertas que %@ debe revisar en repositorios que tu token de acceso puede leer, con la actividad más reciente primero."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pull requests ouvertes dont la révision est demandée à %@ dans les dépôts que votre jeton d’accès peut lire, activité la plus récente en premier."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pull request aperte per cui a %@ è stata chiesta una revisione nei repository che il tuo token di accesso può leggere, prima le più recenti."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "アクセストークンで読み取れるリポジトリで%@にレビューが依頼されたオープンなプルリクエストを、最近のアクティビティ順に表示します。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "액세스 토큰으로 읽을 수 있는 저장소에서 %@에게 검토가 요청된 열린 풀 리퀘스트를 최근 활동순으로 표시합니다."
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open pull requests die %@ moet beoordelen in repositories die je toegangstoken kan lezen, met de nieuwste activiteit bovenaan."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Otwarte pull requesty do sprawdzenia przez %@ w repozytoriach, które może odczytać Twój token dostępu, od ostatnio aktywnych."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pull requests abertos cuja revisão foi pedida a %@ em repositórios que seu token de acesso pode ler, com atividade mais recente primeiro."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Открытые пул-реквесты в репозиториях, которые может читать ваш токен доступа; ревьюер: %@. Сначала недавно обновлённые."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Erişim belirtecinizin okuyabildiği depolarda şu kullanıcıdan inceleme istenen açık çekme istekleri, en son etkinlik üstte: %@."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "访问令牌可读取的仓库中请 %@ 审查的未关闭拉取请求，最近有动态的排在前面。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "存取權杖可讀取的儲存庫中請 %@ 審查的未關閉提取要求，最近有動態的排在前面。"
+          }
+        }
+      }
+    },
     "Open pull requests %@ opened in public repositories, newest activity first." : {
       "comment" : "Under the fields of the New Live Folder sheet, for the Pull Requests Opened list. The placeholder is a GitHub username.",
       "localizations" : {
@@ -22794,6 +23292,89 @@
         }
       }
     },
+    "Open pull requests %@ opened in repositories your access token can read, newest activity first." : {
+      "comment" : "Under the fields of the New Live Folder sheet, for the Pull Requests Opened list, when a GitHub access token is typed. The placeholder is a GitHub username.",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Offene Pull-Requests von %@ in Repositorys, die dein Zugriffstoken lesen kann, neueste Aktivität zuerst."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pull requests abiertas por %@ en repositorios que tu token de acceso puede leer, con la actividad más reciente primero."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pull requests ouvertes par %@ dans les dépôts que votre jeton d’accès peut lire, activité la plus récente en premier."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pull request aperte da %@ nei repository che il tuo token di accesso può leggere, prima le più recenti."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "アクセストークンで読み取れるリポジトリで%@が作成したオープンなプルリクエストを、最近のアクティビティ順に表示します。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "액세스 토큰으로 읽을 수 있는 저장소에서 %@이(가) 생성한 열린 풀 리퀘스트를 최근 활동순으로 표시합니다."
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open pull requests die %@ heeft geopend in repositories die je toegangstoken kan lezen, met de nieuwste activiteit bovenaan."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Otwarte pull requesty utworzone przez %@ w repozytoriach, które może odczytać Twój token dostępu, od ostatnio aktywnych."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pull requests abertos por %@ em repositórios que seu token de acesso pode ler, com atividade mais recente primeiro."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Открытые пул-реквесты в репозиториях, которые может читать ваш токен доступа; автор: %@. Сначала недавно обновлённые."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Erişim belirtecinizin okuyabildiği depolarda şu kullanıcının açtığı açık çekme istekleri, en son etkinlik üstte: %@."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ 在访问令牌可读取的仓库中发起的未关闭拉取请求，最近有动态的排在前面。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ 在存取權杖可讀取的儲存庫中發起的未關閉提取要求，最近有動態的排在前面。"
+          }
+        }
+      }
+    },
     "Open pull requests in public repositories %@ owns, newest activity first." : {
       "comment" : "Under the fields of the New Live Folder sheet, for the Pull Requests in Owned Repositories list. The placeholder is a GitHub username.",
       "localizations" : {
@@ -22873,6 +23454,89 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%@ 擁有的公開儲存庫中未關閉的提取要求，最近有動態的排在前面。"
+          }
+        }
+      }
+    },
+    "Open pull requests in repositories %@ owns that your access token can read, newest activity first." : {
+      "comment" : "Under the fields of the New Live Folder sheet, for the Pull Requests in Owned Repositories list, when a GitHub access token is typed. The placeholder is a GitHub username.",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Offene Pull-Requests in Repositorys von %@, die dein Zugriffstoken lesen kann, neueste Aktivität zuerst."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pull requests abiertas en repositorios de %@ que tu token de acceso puede leer, con la actividad más reciente primero."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pull requests ouvertes dans les dépôts appartenant à %@ que votre jeton d’accès peut lire, activité la plus récente en premier."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pull request aperte nei repository di %@ che il tuo token di accesso può leggere, prima le più recenti."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@が所有し、アクセストークンで読み取れるリポジトリのオープンなプルリクエストを、最近のアクティビティ順に表示します。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@이(가) 소유한 저장소 중 액세스 토큰으로 읽을 수 있는 저장소의 열린 풀 리퀘스트를 최근 활동순으로 표시합니다."
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Open pull requests in repositories van %@ die je toegangstoken kan lezen, met de nieuwste activiteit bovenaan."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Otwarte pull requesty w repozytoriach należących do %@, które może odczytać Twój token dostępu, od ostatnio aktywnych."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pull requests abertos em repositórios pertencentes a %@ que seu token de acesso pode ler, com atividade mais recente primeiro."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Открытые пул-реквесты в репозиториях, которые может читать ваш токен доступа; владелец репозитория: %@. Сначала недавно обновлённые."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Şu kullanıcının sahip olduğu ve erişim belirtecinizin okuyabildiği depolardaki açık çekme istekleri, en son etkinlik üstte: %@."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ 拥有且访问令牌可读取的仓库中未关闭的拉取请求，最近有动态的排在前面。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ 擁有且存取權杖可讀取的儲存庫中未關閉的提取要求，最近有動態的排在前面。"
           }
         }
       }
@@ -28074,6 +28738,89 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "供 AI App 在背景使用。"
+          }
+        }
+      }
+    },
+    "For private repositories" : {
+      "comment" : "Placeholder of the GitHub access token field in the New Live Folder sheet: it can be left empty. Keep it short: the field is narrow.",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Für private Repositorys"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Para repositorios privados"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pour les dépôts privés"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Per i repository privati"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "非公開リポジトリ用"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "비공개 저장소용"
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Voor privérepositories"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Repozytoria prywatne"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Para repositórios privados"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Приватные репозитории"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Özel depolar için"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "用于私有仓库"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "用於私人儲存庫"
           }
         }
       }
@@ -90083,6 +90830,89 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "以下延伸功能無法新增："
+          }
+        }
+      }
+    },
+    "Couldn’t change the access token" : {
+      "comment" : "Title of the notice when the Keychain refuses to keep or to forget the GitHub access token, as asked in the live folder sheet.",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Das Zugriffstoken konnte nicht geändert werden"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se pudo cambiar el token de acceso"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible de modifier le jeton d’accès"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossibile modificare il token di accesso"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "アクセストークンを変更できませんでした"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "액세스 토큰을 변경할 수 없음"
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Kan het toegangstoken niet wijzigen"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nie udało się zmienić tokenu dostępu"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não foi possível alterar o token de acesso"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Не удалось изменить токен доступа"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Erişim belirteci değiştirilemedi"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未能更改访问令牌"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法更改存取權杖"
           }
         }
       }
@@ -218714,6 +219544,89 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "還剩大約 1 小時"
+          }
+        }
+      }
+    },
+    "Access Token" : {
+      "comment" : "Label of the GitHub access token field in the New Live Folder sheet.",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Zugriffstoken"
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Token de acceso"
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Jeton d’accès"
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Token di accesso"
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "アクセストークン"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "액세스 토큰"
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Toegangstoken"
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Token dostępu"
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Token de acesso"
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Токен доступа"
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Erişim belirteci"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "访问令牌"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "存取權杖"
           }
         }
       }

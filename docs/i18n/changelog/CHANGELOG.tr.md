@@ -5,6 +5,8 @@ Bunlar Zigzag’in CHANGELOG.md’den çevrilen Türkçe sürüm notlarıdır. U
 ## [Unreleased]
 
 ### Yeni Özellikler
+- Bir GitHub canlı klasörü artık özel depolardaki çekme isteklerini ve sorunları da gösterebilir: sayfasında (Yeni Canlı Klasör… veya Düzenle…) GitHub kişisel erişim belirteci için bir Erişim belirteci alanı var. Tek bir belirteç bütün GitHub canlı klasörleri için kullanılır. Yalnızca bu Mac’teki Anahtar Zinciri’nizde saklanır, hiçbir zaman eşzamanlanmaz ve yalnızca GitHub’a gönderilir. Önceden GitHub canlı klasörleri yalnızca herkese açık depoları gösteriyordu.
+- Erişim belirteci olan bir GitHub canlı klasörü artık 5 dakikada bir güncellenir. Önceden her canlı klasör 30 dakikada bir güncelleniyordu; akışlar ve belirteci olmayan GitHub canlı klasörleri hâlâ öyle güncellenir, Düşük Güç Modu da hepsini hâlâ saatte bire indirir.
 - Bir canlı klasörün yüklenmemiş sayfasında artık onu klasörden çıkaran bir düğme var: bir sayfanın × düğmesini bir kez tıklayarak sayfayı bellekten çıkarın, bir kez daha tıklayarak kaldırın. Kaldırdığınız sayfa, klasör bir sonraki güncellendiğinde geri gelmez.
 - Bu çatal artık Lacet adını taşıyor ve kendi simgesine sahip; Zigzag’in marka politikası çatallardan bunu istiyor. Ayarlar ve veriler, Zigzag’inkilerden ayrı, kendi klasöründe tutulur.
 

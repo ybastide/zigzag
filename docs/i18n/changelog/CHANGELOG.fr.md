@@ -5,6 +5,8 @@ Voici les notes de version de Zigzag en français, traduites de CHANGELOG.md. L�
 ## [Unreleased]
 
 ### Nouveautés
+- Un dossier dynamique GitHub peut maintenant afficher les pull requests et les tickets des dépôts privés : sa feuille (Nouveau dossier dynamique… ou Modifier…) a un champ Jeton d’accès pour un jeton d’accès personnel GitHub. Un seul jeton sert à tous les dossiers dynamiques GitHub. Il est conservé dans votre trousseau, sur ce Mac uniquement, jamais synchronisé, et n’est envoyé qu’à GitHub. Auparavant, les dossiers dynamiques GitHub n’affichaient que les dépôts publics.
+- Un dossier dynamique GitHub avec un jeton d’accès se met maintenant à jour toutes les 5 minutes. Auparavant, tous les dossiers dynamiques se mettaient à jour toutes les 30 minutes ; c’est toujours le cas des flux et des dossiers dynamiques GitHub sans jeton, et le mode Économie d’énergie les limite toujours tous à une fois par heure.
 - Une page d’un dossier dynamique qui n’est pas chargée a maintenant un bouton pour la retirer du dossier : cliquez une fois sur le × d’une page pour la décharger, et une seconde fois pour la retirer. Une page que vous avez retirée reste absente à la prochaine mise à jour du dossier.
 - Ce fork s’appelle désormais Lacet et a sa propre icône, comme la politique de marque de Zigzag le demande aux forks. Ses réglages et ses données sont dans leur propre dossier, séparés de ceux de Zigzag.
 

@@ -5,6 +5,8 @@ Estas son las notas de versión de Zigzag en español, traducidas de CHANGELOG.m
 ## [Unreleased]
 
 ### Nuevo
+- Una carpeta dinámica de GitHub ahora puede mostrar pull requests e incidencias de repositorios privados: su hoja (Nueva carpeta dinámica… o Editar…) tiene un campo Token de acceso para un token de acceso personal de GitHub. Un solo token sirve para todas las carpetas dinámicas de GitHub. Se guarda en tu llavero, solo en este Mac, nunca se sincroniza y solo se envía a GitHub. Antes, las carpetas dinámicas de GitHub solo mostraban repositorios públicos.
+- Una carpeta dinámica de GitHub con token de acceso se actualiza ahora cada 5 minutos. Antes, todas las carpetas dinámicas se actualizaban cada 30 minutos; los feeds y las carpetas dinámicas de GitHub sin token siguen haciéndolo, y el modo de bajo consumo sigue limitándolas todas a una vez por hora.
 - Una página de una carpeta dinámica que no está cargada tiene ahora un botón para sacarla de la carpeta: haz clic una vez en la × de una página para liberarla y otra vez para eliminarla. Una página que has eliminado sigue fuera cuando la carpeta se actualiza de nuevo.
 - Esta bifurcación ahora se llama Lacet y tiene su propio icono, como pide a las bifurcaciones la política de marcas de Zigzag. Guarda sus ajustes y datos en una carpeta propia, aparte de los de Zigzag.
 

@@ -5,6 +5,8 @@ To informacje o wersjach Zigzag po polsku, przetłumaczone z CHANGELOG.md. Aplik
 ## [Unreleased]
 
 ### Nowe
+- Folder na żywo GitHub może teraz pokazywać pull requesty i zgłoszenia z repozytoriów prywatnych: jego arkusz (Nowy folder na żywo… lub Edytuj…) ma pole Token dostępu na osobisty token dostępu GitHub. Jeden token służy wszystkim folderom na żywo GitHub. Jest przechowywany w pęku kluczy tylko na tym Macu, nigdy nie jest synchronizowany i jest wysyłany tylko do GitHub. Wcześniej foldery na żywo GitHub pokazywały tylko repozytoria publiczne.
+- Folder na żywo GitHub z tokenem dostępu aktualizuje się teraz co 5 minut. Wcześniej każdy folder na żywo aktualizował się co 30 minut; kanały i foldery na żywo GitHub bez tokenu nadal tak działają, a tryb niskiego zużycia energii nadal ogranicza wszystkie do jednego razu na godzinę.
 - Niewczytana strona folderu na żywo ma teraz przycisk, który usuwa ją z folderu: kliknij × strony raz, aby ją zwolnić, i jeszcze raz, aby ją usunąć. Usunięta strona nie wraca przy następnej aktualizacji folderu.
 - Ten fork nazywa się teraz Lacet i ma własną ikonę, czego polityka znaków towarowych Zigzag wymaga od forków. Ustawienia i dane są w osobnym folderze, oddzielnie od danych Zigzag.
 
