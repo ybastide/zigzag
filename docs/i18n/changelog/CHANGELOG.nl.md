@@ -5,6 +5,8 @@ Dit zijn de release notes van Zigzag in het Nederlands, vertaald uit CHANGELOG.m
 ## [Unreleased]
 
 ### Nieuw
+- Een GitHub-livemap kan nu ook pull requests en issues in privérepositories tonen: het venster (Nieuwe livemap… of Wijzig…) heeft een veld Toegangstoken voor een persoonlijk toegangstoken van GitHub. Eén token geldt voor alle GitHub-livemappen. Het wordt alleen op deze Mac in je sleutelhanger bewaard, nooit gesynchroniseerd en alleen naar GitHub gestuurd. Voorheen toonden GitHub-livemappen alleen openbare repositories.
+- Een GitHub-livemap met een toegangstoken wordt nu elke 5 minuten bijgewerkt. Voorheen werd elke livemap elke 30 minuten bijgewerkt; voor feeds en GitHub-livemappen zonder token blijft dat zo, en in de energiebesparingsmodus worden alle livemappen nog steeds maar één keer per uur bijgewerkt.
 - Een pagina van een livemap die niet is geladen, heeft nu een knop om haar uit de map te halen: klik één keer op de × van een pagina om haar uit het geheugen te halen, en nog een keer om haar te verwijderen. Een pagina die je hebt verwijderd, blijft weg wanneer de map de volgende keer wordt bijgewerkt.
 - Deze fork heet nu Lacet en heeft een eigen symbool, zoals het merkenbeleid van Zigzag van forks vraagt. Instellingen en gegevens staan in een eigen map, los van die van Zigzag.
 

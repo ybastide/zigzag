@@ -5,6 +5,8 @@ Queste sono le note di rilascio di Zigzag in italiano, tradotte da CHANGELOG.md.
 ## [Unreleased]
 
 ### Novità
+- Una cartella live di GitHub ora può mostrare pull request e issue dei repository privati: la sua finestra (Nuova cartella live… o Modifica…) ha un campo Token di accesso per un token di accesso personale di GitHub. Un solo token vale per tutte le cartelle live di GitHub. È conservato nel Portachiavi, solo su questo Mac, non viene mai sincronizzato e viene inviato solo a GitHub. Prima, le cartelle live di GitHub mostravano solo i repository pubblici.
+- Una cartella live di GitHub con un token di accesso ora si aggiorna ogni 5 minuti. Prima, ogni cartella live si aggiornava ogni 30 minuti; i feed e le cartelle live di GitHub senza token lo fanno ancora, e la modalità Risparmio energetico le limita ancora tutte a una volta all’ora.
 - Una pagina di una cartella live che non è caricata ha ora un pulsante per toglierla dalla cartella: fai clic una volta sulla × di una pagina per liberarla e un’altra volta per rimuoverla. Una pagina che hai rimosso resta fuori al successivo aggiornamento della cartella.
 - Questo fork ora si chiama Lacet e ha una propria icona, come la politica sui marchi di Zigzag chiede ai fork. Impostazioni e dati stanno in una cartella propria, separati da quelli di Zigzag.
 
