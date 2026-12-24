@@ -10,13 +10,13 @@ struct FreezeReportTests {
     private let app = MainThreadStack.appImage
 
     @Test func swiftNamesComeOutShort() {
-        #expect(MainThreadStack.shortName("Lacet.BrowserWindowController.showPages(animated: Swift.Bool) -> ()") == "BrowserWindowController.showPages")
-        #expect(MainThreadStack.shortName("static Lacet.DarkPages.attach(to: __C.WKWebView) -> ()") == "DarkPages.attach")
-        #expect(MainThreadStack.shortName("partial apply for closure #26 (Lacet.TabManager.Change) -> () in Lacet.BrowserWindowController.init(tabManager: Lacet.TabManager) -> Lacet.BrowserWindowController")
+        #expect(MainThreadStack.shortName("Zigzag.BrowserWindowController.showPages(animated: Swift.Bool) -> ()") == "BrowserWindowController.showPages") // rebrand:keep
+        #expect(MainThreadStack.shortName("static Zigzag.DarkPages.attach(to: __C.WKWebView) -> ()") == "DarkPages.attach") // rebrand:keep
+        #expect(MainThreadStack.shortName("partial apply for closure #26 (Zigzag.TabManager.Change) -> () in Zigzag.BrowserWindowController.init(tabManager: Zigzag.TabManager) -> Zigzag.BrowserWindowController") // rebrand:keep
                 == "BrowserWindowController.init")
-        #expect(MainThreadStack.shortName("function signature specialization <Arg[1] = Dead> of static Lacet.DarkPages.(isOurs in _3C1A2B)(__C.WKUserScript) -> Swift.Bool")
+        #expect(MainThreadStack.shortName("function signature specialization <Arg[1] = Dead> of static Zigzag.DarkPages.(isOurs in _3C1A2B)(__C.WKUserScript) -> Swift.Bool") // rebrand:keep
                 == "DarkPages.isOurs")
-        #expect(MainThreadStack.shortName("generic specialization <Swift.Array<Swift.Int>> of Lacet.TabTree.levels(Swift.Array<Lacet.TabTree.Node>) -> Swift.Dictionary<Foundation.UUID, Swift.Int>") == "TabTree.levels")
+        #expect(MainThreadStack.shortName("generic specialization <Swift.Array<Swift.Int>> of Zigzag.TabTree.levels(Swift.Array<Zigzag.TabTree.Node>) -> Swift.Dictionary<Foundation.UUID, Swift.Int>") == "TabTree.levels") // rebrand:keep
     }
 
     @Test func otherNamesKeepWhatTheySay() {

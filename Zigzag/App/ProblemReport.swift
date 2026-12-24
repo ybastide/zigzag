@@ -290,7 +290,7 @@ enum ProblemReport {
         let named = lately.prefix(20).joined(separator: ", ") + (lately.count > 20 ? " and \(lately.count - 20) more" : "")
         let count = "\(sites.count) site\(sites.count == 1 ? "" : "s")"
         return ["Dark pages \(dark.rawValue)", "Address bar \(place)", "Swipe between pages \(swipes ? "on" : "off")",
-                "Held near 60 fps: \(sites.isEmpty ? "none" : lately.isEmpty ? count : "\(count), since Zigzag opened \(named)")"]
+                "Held near 60 fps: \(sites.isEmpty ? "none" : lately.isEmpty ? count : "\(count), since Lacet opened \(named)")"]
     }
 
     /// Where clicks and keys go, as Report a Problem opened (#993): the windows that take them and what could hold

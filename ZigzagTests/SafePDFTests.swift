@@ -1208,7 +1208,7 @@ import WebKit
     /// helper does all of it. The one exception is the full-page screenshot, which reads the PDF WebKit itself makes
     /// of the page, never a site's.
     @Test func theAppHasNoPDFReaderOfItsOwn() throws {
-        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Lacet")
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Zigzag") // rebrand:keep
         let files = try #require(FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)?.compactMap { $0 as? URL }.filter { $0.pathExtension == "swift" })
         #expect(files.count > 50)
         let readers = [#"import PDFKit"#, #"\bPDFDocument\b"#, #"\bPDFView\b"#, #"\bPDFPage\b"#, #"\bCGPDFDocument"#, #"\bNSPDFImageRep\b"#, #"\bCGPDFPage"#]

@@ -5,7 +5,7 @@ import Testing
 /// These read the app's own source, so a new button or menu item that slips gets caught here rather than by a friend.
 struct CapitalizationTests {
     private static let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-        .appendingPathComponent("Lacet")
+        .appendingPathComponent("Zigzag") // rebrand:keep
 
     private static var sources: [(path: String, lines: [String])] {
         let files = FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil)?.compactMap { $0 as? URL } ?? []

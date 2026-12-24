@@ -375,7 +375,7 @@ struct ExtensionScriptTests {
         """)
         context.evaluateScript("__flush()")
         #expect(context.evaluateScript("__seen.map((s) => JSON.stringify(s)).sort().join(' ')").toString()
-                == #"["fixed",1,null] ["incognito",0,"You do not have permission to access incognito preferences."] ["pac",0,"pac_script needs pacScript.data, or a pacScript.url Zigzag can fetch (http, https or data)"] ["rejected","Zigzag can't detect proxies on its own: use \"system\" for the Mac's network settings"]"#)
+                == #"["fixed",1,null] ["incognito",0,"You do not have permission to access incognito preferences."] ["pac",0,"pac_script needs pacScript.data, or a pacScript.url Lacet can fetch (http, https or data)"] ["rejected","Lacet can't detect proxies on its own: use \"system\" for the Mac's network settings"]"#)
         #expect(context.evaluateScript("chrome.runtime.lastError === undefined").toBool())
     }
 
@@ -553,7 +553,7 @@ struct ExtensionScriptTests {
         );
         """)
         #expect(context.evaluateScript("__error.name").toString() == "Error")
-        #expect(context.evaluateScript("__error.message").toString() == "chrome.history.getVisits isn't available in Lacet")
+        #expect(context.evaluateScript("__error.message").toString() == "chrome.history.getVisits isn't available in Zigzag") // rebrand:keep
         #expect(context.evaluateScript("__error.isError").toBool())
         // The promise form never sets lastError.
         #expect(context.evaluateScript("__during === undefined && chrome.runtime.lastError === undefined").toBool())
@@ -1762,7 +1762,7 @@ struct ExtensionScriptTests {
         #expect(v3.evaluateScript("typeof chrome.runtime.getContexts").toString() == "function")
         // Where only the surface ran, the member rejects rather than doing nothing.
         v3.evaluateScript("var __error = null; chrome.runtime.getContexts({}).catch((e) => { __error = e.message; });")
-        #expect(v3.evaluateScript("__error").toString() == "chrome.runtime.getContexts isn't available in Lacet")
+        #expect(v3.evaluateScript("__error").toString() == "chrome.runtime.getContexts isn't available in Zigzag") // rebrand:keep
     }
 
     /// MV3 has no background page: Chrome's error, not WebKit's null, via promise or callback; `runtime.lastError` only during the callback.

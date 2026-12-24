@@ -1550,7 +1550,7 @@ nonisolated final class HoldWatch: @unchecked Sendable {
             counts.sorted { $0.value > $1.value }.prefix(25).map { "  \($0.value) \($0.key)" }.joined(separator: "\n")
         }
         let holdList = holds.prefix(40).map { "\(Int($0.2 * 1000))" }.joined(separator: " ")
-        return (longest, holds, "\(stacks.count) looks, \(idle) idle\nholds ms: \(holdList)\nZigzag functions, all looks:\n\(list(all))\n"
+        return (longest, holds, "\(stacks.count) looks, \(idle) idle\nholds ms: \(holdList)\nLacet functions, all looks:\n\(list(all))\n"
                 + "Lacet functions, during holds:\n\(list(inHolds))\ninnermost frames during holds:\n\(list(top))\nstacks in holds:\n"
                 + shown.joined(separator: "\n  --\n"))
     }
