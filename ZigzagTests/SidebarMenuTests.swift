@@ -1023,6 +1023,8 @@ struct SidebarRowMenuTests {
     }
 
     @Test func theLiveFolderSheetKeepsAnAccessTokenForGitHubAndForgetsAnEmptiedOne() throws {
+        // Only ever the memory vault's: on the Keychain this would forget the token you use.
+        try #require(PasswordStore.testVaultLabel == "Zigzag Test memory")
         let live = LiveFolders.shared
         let fetcher = live.fetcher
         defer { live.fetcher = fetcher; LiveFoldersTests.Server.reset(); GitHubToken.set(nil) }
@@ -1063,6 +1065,34 @@ struct SidebarRowMenuTests {
             defer { fresh.close() }
             fresh.layoutSubtreeIfNeeded()
             #expect(try tokenField(fresh).isHidden)
+        }
+    }
+
+    @Test func theLiveFolderSheetSaysWhenTheKeychainRefusesTheAccessToken() throws {
+        try #require(PasswordStore.testVaultLabel == "Zigzag Test memory")
+        let live = LiveFolders.shared
+        let fetcher = live.fetcher
+        defer { live.fetcher = fetcher; LiveFoldersTests.Server.reset(); GitHubToken.refusesInMemory = false; GitHubToken.set(nil) }
+        let config = LiveFetcher.configuration(userAgent: "Lacet tests")
+        config.protocolClasses = [LiveFoldersTests.Server.self]
+        live.fetcher = LiveFetcher(configuration: config)
+        GitHubToken.set("old-token")
+        try inWindow(["A"]) { controller, _, space in
+            let folder = try #require(Library.shared.addLiveFolder(named: "Mine", source: .gitHub(.pullRequests, user: "octocat"), limit: 10,
+                                                                   namedByFeed: false, in: space))
+            func all<T: NSView>(_ kind: T.Type, in view: NSView) -> [T] { view.subviews.flatMap { (($0 as? T).map { [$0] } ?? []) + all(kind, in: $0) } }
+            let host = try #require(controller.window?.contentView)
+            func notices() -> [ConfirmSheet] { all(ConfirmSheet.self, in: host) }
+            controller.editLiveFolder(folder.id)
+            let sheet = try #require(LiveFolderSheet.current)
+            try #require(all(FilledField.self, in: sheet).first { $0.field is NSSecureTextField }).stringValue = "made-up-token"
+            GitHubToken.refusesInMemory = true
+            #expect(notices().isEmpty)
+            sheet.debugAnswer(true)
+            #expect(GitHubToken.token() == "old-token")
+            let notice = try #require(notices().last)
+            #expect(all(NSTextField.self, in: notice).contains { $0.stringValue == "Couldn’t change the access token" })
+            notice.debugConfirm()
         }
     }
 

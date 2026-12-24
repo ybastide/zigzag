@@ -260,6 +260,14 @@
   Test: LiveFoldersTests.aRefusedAccessTokenIsSaidInTheMenu
 - Saving another access token, or none → every GitHub folder is fetched afresh at once, and keeps its dots.
   Test: LiveFoldersTests.changingTheAccessTokenAsksGitHubAfreshAndKeepsTheDots
+- A GitHub folder deleted before the access token changed, then put back by undo → fetched afresh too, not with what it kept from the old token.
+  Test: LiveFoldersTests.aFolderPutBackAfterTheAccessTokenChangedIsAskedAfresh
+- An access token changed while a GitHub folder is fetching → what was asked with the old one is dropped, and the folder is fetched again with the new one.
+  Test: LiveFoldersTests.anAccessTokenChangedDuringAFetchAsksAgainWithTheNewOne
+- An access token and the folder's list both changed while it is fetching → the new list is fetched at once with the new token.
+  Test: LiveFoldersTests.anAccessTokenAndListChangedDuringAFetchAreAskedTogether
+- A change of access token the Keychain refuses → a notice says it couldn't be changed, and the token kept before stays.
+  Test: SidebarRowMenuTests.theLiveFolderSheetSaysWhenTheKeychainRefusesTheAccessToken
 - A live folder's page's menu → the one any pinned page in a folder has, made from what the page can do: Mark as Read or Mark as Unread, Copy Link, Bookmark Page…, Add to Favorites and Open in Split View, and once its page is loaded Reload Page, Suspend Page, Duplicate Tab, Mute Tab and Unload Page. Nothing renames, files, moves or removes it: its feed does.
   Test: ItemConsistencyTests.aFeedsPageHasTheItemsMenu
   Test: SidebarRowMenuTests.aLiveFoldersMenuReadsRefreshesEditsAndDeletes

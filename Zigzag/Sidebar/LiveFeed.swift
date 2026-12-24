@@ -425,8 +425,8 @@ nonisolated enum FeedDiscovery {
     }
 }
 
-/// The GitHub lists a live folder can follow, for a GitHub username, through GitHub's public search: open items in
-/// public repositories, newest activity first. No sign-in, so nothing private shows.
+/// The GitHub lists a live folder can follow, for a GitHub username, through GitHub's search: open items, newest
+/// activity first, in public repositories and, with an access token (`GitHubToken`), the private ones it can read.
 nonisolated enum GitHubList: String, Codable, CaseIterable, Sendable {
     case pullRequests, issues, reviewRequests, repositoryIssues, repositoryPullRequests
 
@@ -487,6 +487,8 @@ nonisolated enum GitHubToken {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var memory: String?
     private static var inMemory: Bool { PasswordStore.testVaultLabel == "Zigzag Test memory" }
+    /// Makes the memory vault refuse, as the Keychain can.
+    nonisolated(unsafe) static var refusesInMemory = false
     #endif
 
     static func token() -> String? {
@@ -506,7 +508,11 @@ nonisolated enum GitHubToken {
     static func set(_ token: String?) -> Bool {
         let token = token.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.flatMap { $0.isEmpty ? nil : $0 }
         #if DEBUG
-        if inMemory { lock.withLock { memory = token }; return true }
+        if inMemory {
+            if refusesInMemory { return false }
+            lock.withLock { memory = token }
+            return true
+        }
         #endif
         guard let token else {
             let status = SecItemDelete(query as CFDictionary)

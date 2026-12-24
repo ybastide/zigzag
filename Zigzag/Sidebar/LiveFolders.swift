@@ -378,6 +378,7 @@ final class LiveFolders {
     var gitHubToken: () -> String? = { GitHubToken.token() }
     private(set) var isOnline = true
     private var running: Set<UUID> = []
+    private var tokenChanges = 0
     private var timer: Timer?
     private var monitor: NWPathMonitor?
     private let saveDebouncer = Debouncer(delay: 1, maxWait: 5)
@@ -484,12 +485,14 @@ final class LiveFolders {
 
     /// Another access token, or none any more: every GitHub folder is fetched afresh now, and keeps its dots.
     func gitHubTokenChanged() {
-        for folder in library.liveFolders where folder.live?.source.gitHub != nil {
-            guard var state = states[folder.id] else { continue }
+        tokenChanges += 1
+        // A deleted folder's state too: undo can put the folder back.
+        let feeds = Set(library.liveFolders.filter { $0.live?.source.gitHub == nil }.map(\.id))
+        for (id, var state) in states where !feeds.contains(id) {
             state.validators = .init()
             state.failures = 0
             state.next = nil
-            states[folder.id] = state
+            states[id] = state
         }
         save()
         changed.send()
@@ -501,13 +504,17 @@ final class LiveFolders {
         guard let live = library.folder(folderID)?.live, live.source.isComplete, running.insert(folderID).inserted else { return }
         changed.send()
         let before = state(folderID)
+        let asked = tokenChanges
         let space = library.spaces.first { $0.folders?.contains { $0.id == folderID } == true }?.id
         let outcome = await LiveRefresh.run(live.source, validators: before.validators, limit: live.limit,
                                             fetcher: fetcher(for: space.map(library.profileID(ofSpace:))),
                                             gitHubToken: live.source.gitHub == nil ? nil : gitHubToken(), now: now())
         running.remove(folderID)
-        // Edited or deleted while it was fetching: what came is for a source it no longer has.
-        guard let current = library.folder(folderID)?.live, current.source == live.source else { changed.send(); return }
+        guard let current = library.folder(folderID)?.live else { changed.send(); return }
+        // The access token changed while it was fetching: what came was asked with the old one.
+        if current.source.gitHub != nil, asked != tokenChanges { await refresh(folderID); return }
+        // Edited while it was fetching: what came is for a source it no longer has.
+        guard current.source == live.source else { changed.send(); return }
         apply(outcome, to: folderID)
     }
 

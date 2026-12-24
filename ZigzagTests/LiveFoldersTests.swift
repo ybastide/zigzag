@@ -375,6 +375,73 @@ struct LiveFoldersTests {
         }
     }
 
+    @Test func aFolderPutBackAfterTheAccessTokenChangedIsAskedAfresh() async throws {
+        try await withFolder(.gitHub(.pullRequests, user: "octocat")) { live, folder, _ in
+            Server.answer(Self.search, .init(headers: ["ETag": "W/\"gh\""], body: Self.noResults))
+            live.gitHubToken = { "old-token" }
+            await live.refresh(folder.id)
+            #expect(live.state(folder.id).validators.etag == "W/\"gh\"")
+
+            let kept = Library.shared.snapshot
+            Library.shared.removeFolder(folder.id)
+            live.gitHubToken = { nil }
+            live.gitHubTokenChanged()
+            Library.shared.restore(kept)
+            live.refreshDue()
+            #expect(await until { Server.requests.count == 2 && !live.isRefreshing(folder.id) })
+            let asked = try #require(Server.requests.last)
+            #expect(asked.value(forHTTPHeaderField: "If-None-Match") == nil)
+            #expect(asked.value(forHTTPHeaderField: "Authorization") == nil)
+        }
+    }
+
+    @Test func anAccessTokenChangedDuringAFetchAsksAgainWithTheNewOne() async throws {
+        try await withFolder(.gitHub(.pullRequests, user: "octocat")) { live, folder, _ in
+            Server.answer(Self.search, .init(headers: ["ETag": "W/\"gh\""], body: Data("""
+            {"items": [{"html_url": "https://github.com/a/b/pull/7", "title": "Make it faster", "updated_at": "2026-11-02T00:00:00Z"}]}
+            """.utf8)))
+            let gate = DispatchSemaphore(value: 0)
+            Server.gate = gate
+            live.gitHubToken = { "old-token" }
+            live.refreshNow(folder.id)
+            #expect(await until { live.isRefreshing(folder.id) })
+
+            live.gitHubToken = { "new-token" }
+            live.gitHubTokenChanged()
+            gate.signal()
+            #expect(await until { Server.requests.count == 1 })
+            Server.answer(Self.search, .init(status: 500))
+            gate.signal()
+            #expect(await until { Server.requests.count == 2 && !live.isRefreshing(folder.id) })
+            #expect(Server.requests.map { $0.value(forHTTPHeaderField: "Authorization") } == ["Bearer old-token", "Bearer new-token"])
+            #expect(Server.requests.last?.value(forHTTPHeaderField: "If-None-Match") == nil)
+            #expect(titles(folder.id) == [])
+            #expect(live.unreadCount(folder.id) == 0)
+        }
+    }
+
+    @Test func anAccessTokenAndListChangedDuringAFetchAreAskedTogether() async throws {
+        try await withFolder(.gitHub(.pullRequests, user: "octocat")) { live, folder, _ in
+            let issues = GitHubList.issues.url(for: "octocat", count: 25).absoluteString
+            Server.answer(Self.search, .init(body: Self.noResults))
+            Server.answer(issues, .init(body: Self.noResults))
+            let gate = DispatchSemaphore(value: 0)
+            Server.gate = gate
+            live.gitHubToken = { "old-token" }
+            live.refreshNow(folder.id)
+            #expect(await until { live.isRefreshing(folder.id) })
+
+            live.gitHubToken = { "new-token" }
+            live.gitHubTokenChanged()
+            Library.shared.updateLiveFolder(folder.id, name: "Feed", namedByFeed: false, source: .gitHub(.issues, user: "octocat"), limit: 25)
+            gate.signal()
+            gate.signal()
+            #expect(await until { Server.requests.count == 2 && !live.isRefreshing(folder.id) })
+            #expect(Server.requests.last?.url?.absoluteString == issues)
+            #expect(Server.requests.last?.value(forHTTPHeaderField: "Authorization") == "Bearer new-token")
+        }
+    }
+
     @Test func aGitHubListWithAnAccessTokenIsFetchedEveryFiveMinutes() async throws {
         try await withFolder(.gitHub(.pullRequests, user: "octocat")) { live, folder, _ in
             let clock = Date(timeIntervalSince1970: 3_000_000)
@@ -410,7 +477,9 @@ struct LiveFoldersTests {
         }
     }
 
-    @Test func theAccessTokenIsKeptWithoutItsSpacesAndForgotten() {
+    @Test func theAccessTokenIsKeptWithoutItsSpacesAndForgotten() throws {
+        // Only ever the memory vault's: on the Keychain this would forget the token you use.
+        try #require(PasswordStore.testVaultLabel == "Zigzag Test memory")
         defer { GitHubToken.set(nil) }
         #expect(GitHubToken.token() == nil)
         #expect(GitHubToken.set("  made-up-token\n"))

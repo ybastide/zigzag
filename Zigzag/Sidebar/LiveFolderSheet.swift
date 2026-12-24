@@ -90,9 +90,9 @@ enum LiveFolderSheet {
                                    symbol: symbol, rows: form.rows,
                                    confirmTitle: form.existing == nil ? String(localized: "Add", comment: "Button of the New Live Folder sheet.")
                                                                       : String(localized: "Save", comment: "Button of the Edit Live Folder sheet."),
-                                   canConfirm: { form.canConfirm() }) { [weak controller] confirmed in
+                                   canConfirm: { form.canConfirm() }) { [weak controller, weak host] confirmed in
             guard confirmed, let controller else { return }
-            form.commit(in: controller, parent: parent)
+            form.commit(in: controller, parent: parent, host: host)
         }
         form.sheet = sheet
         sheet.header.makePictureClickable(toolTip: SidebarMenus.changeIconTitle) { [weak form] in form?.chooseIcon() }
@@ -117,7 +117,7 @@ enum LiveFolderSheet {
         let list = DropdownButton()
         let user = FilledField(placeholder: String(localized: "GitHub username", comment: "Placeholder of the username field in the New Live Folder sheet."))
         /// One for every GitHub folder, kept in the Keychain (`GitHubToken`), never with the folder.
-        let token = FilledField(placeholder: String(localized: "Optional, for private repositories", comment: "Placeholder of the GitHub access token field in the New Live Folder sheet: it can be left empty."), secure: true)
+        let token = FilledField(placeholder: String(localized: "For private repositories", comment: "Placeholder of the GitHub access token field in the New Live Folder sheet: it can be left empty. Keep it short: the field is narrow."), secure: true)
         private let keptToken = GitHubToken.token() ?? ""
         let name = FilledField(placeholder: String(localized: "Name", comment: "Placeholder of the name field in the New Live Folder sheet."))
         let count = DropdownButton()
@@ -308,11 +308,15 @@ enum LiveFolderSheet {
             sheet?.needsLayout = true
         }
 
-        func commit(in controller: BrowserWindowController, parent: UUID?) {
+        func commit(in controller: BrowserWindowController, parent: UUID?, host: NSView?) {
             guard let chosen = source else { return }
             if isGitHub, typedToken != keptToken {
-                GitHubToken.set(typedToken)
-                LiveFolders.shared.gitHubTokenChanged()
+                if GitHubToken.set(typedToken) {
+                    LiveFolders.shared.gitHubTokenChanged()
+                } else if let host {
+                    ConfirmSheet.notice(in: host, title: String(localized: "Couldn’t change the access token", comment: "Title of the notice when the Keychain refuses to keep or to forget the GitHub access token, as asked in the live folder sheet."),
+                                        message: String(localized: "Your Keychain refused the change. GitHub live folders keep using the token saved before, if there was one.", comment: "Message of the notice when the Keychain refuses to keep or to forget the GitHub access token, as asked in the live folder sheet."))
+                }
             }
             let typed = name.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
             let limit = LiveFolder.limits[count.selectedIndex]
