@@ -73,7 +73,7 @@ import Testing
         #expect(shown.urls == [report])
         #expect(report == ProblemReport.file)
         let text = try String(contentsOf: report, encoding: .utf8)
-        #expect(text.contains("Input, when the report was asked for\nZigzag in front: yes\nKey window: Lacet Mini, shown but clear\n"))
+        #expect(text.contains("Input, when the report was asked for\nLacet in front: yes\nKey window: Lacet Mini, shown but clear\n"))
         #expect(text.contains("What happened recently"))
     }
 }

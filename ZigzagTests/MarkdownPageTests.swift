@@ -47,7 +47,7 @@ struct MarkdownPageTests {
     }
 
     @Test func headingsGetGitHubAnchorsAndNeverTakeTheSourceAnchor() {
-        let body = html("## Install it!\n\n## Install it!\n\n## Lacet source\n\n## 安装")
+        let body = html("## Install it!\n\n## Install it!\n\n## Zigzag source\n\n## 安装") // rebrand:keep
         #expect(body.contains(#"<h2 id="install-it">"#))
         #expect(body.contains(#"<h2 id="install-it-1">"#))
         #expect(body.contains(#"<h2 id="zigzag-source-1">"#))

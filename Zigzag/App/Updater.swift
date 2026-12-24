@@ -170,7 +170,7 @@ final class Updater {
         cardFloats = false
         #if DEBUG
         if stagedForDebug {
-            say(String(localized: "Lacet would restart into \(VersionName.display(readiness.staged?.version ?? "")) now.",
+            say(String(localized: "Zigzag would restart into \(VersionName.display(readiness.staged?.version ?? "")) now.",
                        comment: "Debug builds only: toast after Restart on a pretend update. The placeholder is its version."), symbol: "arrow.clockwise")
             return
         }

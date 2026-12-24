@@ -23,7 +23,8 @@ KEEP_ANYWHERE = ["Zigzag Backup", "Zigzag Test", "wiki/Zigzag", "Zigzag - Wikipe
 UPSTREAM = ["LocalizationTests.swift", "StringScriptsTests.swift", "OwnName.swift"]
 # Where the lowercase word is the command or the link a site-as-app opens, not a name inside pages.
 COMMAND = ["MCP/CommandLineTool.swift", "MCP/MCPSetup.swift", "MCP/MCPSocket.swift", "MCP/MCPService.swift", "ZigzagCLI/",
-           "ZigzagTests/MCPSocketTests.swift", "ZigzagTests/CommandLineToolTests.swift", "ZigzagTests/CLI"]
+           "ZigzagTests/MCPSocketTests.swift", "ZigzagTests/MCPSetupTests.swift", "ZigzagTests/CommandLineToolTests.swift",
+           "ZigzagTests/CLI"]
 
 # Latin letters only: in Japanese or Chinese the name stands against other letters with no space between.
 EDGE = "[A-Za-z0-9_]"
@@ -32,7 +33,8 @@ UPPER = re.compile(rf"(?<!{EDGE}){OLD.upper()}(?!{EDGE})")
 LOWER = re.compile(rf"(?<![-./:A-Za-z0-9_]){OLD.lower()}(?![-/:A-Za-z0-9_]|\.[A-Za-z])")
 # A line that ends with this comment keeps upstream's words.
 MARK = "rebrand:keep"
-LITERAL = re.compile(r'"((?:[^"\\]|\\.)*)"')
+# In the code a name may follow "\n": the n is the line break's, not a letter before the name.
+ESCAPE = re.compile(r"(?<!\\)(?:\\\\)*\\[nrt]")
 PLACEHOLDER = re.compile(r"%(\d+\$)?(@|lld|ld|d|f|\.\d+f)")
 
 
@@ -40,19 +42,48 @@ def catalog_keys():
     return {PLACEHOLDER.sub("\0", k) for k in json.loads(CATALOG.read_text(encoding="utf-8"))["strings"]}
 
 
-def as_key(literal):
-    out, i = "", 0
-    while i < len(literal):
-        if literal.startswith("\\(", i):
-            depth, i = 1, i + 2
-            while i < len(literal) and depth:
-                depth += (literal[i] == "(") - (literal[i] == ")")
-                i += 1
-            out += "\0"
+def as_key(pieces):
+    """The catalog key of a literal, from its words and the code of its \\( ) by turns."""
+    return "".join("\0" if i % 2 else p for i, p in enumerate(pieces)).replace('\\"', '"').replace("\\n", "\n")
+
+
+def literal(line, i, swap):
+    """The string literal that opens at line[i], rewritten, and where it ends. swap gets its words and the code of its
+    \\( ) by turns, words first; a literal inside that code has had its own turn by then."""
+    raw = "#" * (i - len(line[:i].rstrip("#")))
+    j, pieces = i + 1, [""]
+    while j < len(line) and not line.startswith('"' + raw, j):
+        if line.startswith("\\" + raw + "(", j):
+            depth, k, code = 1, j + len(raw) + 2, "\\" + raw + "("
+            while k < len(line) and depth:
+                if line[k] == '"':
+                    inner, k = literal(line, k, swap)
+                    code += inner
+                    continue
+                depth += (line[k] == "(") - (line[k] == ")")
+                code += line[k]
+                k += 1
+            pieces += [code, ""]
+            j = k
         else:
-            out += literal[i]
+            step = len(raw) + 2 if line.startswith("\\" + raw, j) else 1
+            pieces[-1] += line[j:j + step]
+            j += step
+    if j >= len(line):
+        return line[i:], len(line)
+    return '"' + swap(pieces, i) + '"', j + 1
+
+
+def each_literal(line, swap):
+    out, i = "", 0
+    while i < len(line):
+        if line[i] == '"':
+            new, i = literal(line, i, swap)
+            out += new
+        else:
+            out += line[i]
             i += 1
-    return out.replace('\\"', '"').replace("\\n", "\n")
+    return out
 
 
 def rewrite_swift(path, text, keys):
@@ -63,12 +94,12 @@ def rewrite_swift(path, text, keys):
 
     def words(s, everything):
         s = s.replace(OLD_ID, NEW_ID).replace(f"{OLD.lower()}-webapp", f"{NEW.lower()}-webapp")
-        s = WORD.sub(NEW, s)
+        s = WORD.sub(NEW, ESCAPE.sub(lambda m: m.group(0) + "\0", s))
         if command:
             s = re.sub(rf"\b{OLD.lower()}\b", NEW.lower(), s)
         elif everything:
             s = LOWER.sub(NEW.lower(), s)
-        return s
+        return s.replace("\0", "")
 
     lines, block = text.split("\n"), False
     for n, line in enumerate(lines):
@@ -83,16 +114,16 @@ def rewrite_swift(path, text, keys):
             continue
         comment = line.find('comment: "')
 
-        def swap(m):
-            s = m.group(1)
-            if (comment != -1 and m.start() > comment) or s in keep or any(k in s for k in KEEP_ANYWHERE):
-                return m.group(0)
+        def swap(pieces, start):
+            s = "".join(pieces)
+            if (comment != -1 and start > comment) or s in keep or any(k in s for k in KEEP_ANYWHERE):
+                return s
             # The app's own words keep upstream's key and are renamed when built; a test expects what the app then says.
-            if as_key(s) in keys:
-                return f'"{words(s, True)}"' if tests else m.group(0)
-            return f'"{words(s, False)}"'
+            if as_key(pieces) in keys and not tests:
+                return s
+            return "".join(p if i % 2 else words(p, as_key(pieces) in keys) for i, p in enumerate(pieces))
 
-        lines[n] = LITERAL.sub(swap, line)
+        lines[n] = each_literal(line, swap)
     return "\n".join(lines).replace(OLD_ID, NEW_ID)
 
 
@@ -132,6 +163,13 @@ def deep(value):
     return value
 
 
+def own_english(catalog, table):
+    """What the English table lacks: a string's English is its key or, under a key that is only a label, the
+    catalog's own English. Without an entry the app says the code's defaultValue, which keeps upstream's name."""
+    english = {k: e.get("localizations", {}).get("en", {}).get("stringUnit", {}).get("value", k) for k, e in catalog.items()}
+    return {k: say(v) for k, v in english.items() if k not in table and say(v) != v}
+
+
 def strings(resources):
     for sdef in sorted(pathlib.Path(resources).glob("*.sdef")):
         old = sdef.read_text(encoding="utf-8")
@@ -143,9 +181,7 @@ def strings(resources):
                                             check=True, capture_output=True).stdout)
         new = deep(old)
         if table.parent.name == "en.lproj" and table.name == "Localizable.strings":
-            for key in json.loads(CATALOG.read_text(encoding="utf-8"))["strings"]:
-                if key not in new and say(key) != key:
-                    new[key] = say(key)
+            new.update(own_english(json.loads(CATALOG.read_text(encoding="utf-8"))["strings"], new))
         if new != old:
             with open(table, "wb") as f:
                 plistlib.dump(new, f, fmt=plistlib.FMT_BINARY)

@@ -645,7 +645,7 @@ struct FileViewerShots {
         """.write(to: markdown, atomically: true, encoding: .utf8)
 
         let json = folder.appendingPathComponent("data.json")
-        try #"{"name": "Zigzag", "version": 1.0, "beta": true, "tags": ["browser", "mac"], "site": "https://zigzagbrowser.com", "owner": {"city": "Shanghai", "since": 2024, "notes": null}}"#
+        try #"{"name": "Lacet", "version": 1.0, "beta": true, "tags": ["browser", "mac"], "site": "https://zigzagbrowser.com", "owner": {"city": "Shanghai", "since": 2024, "notes": null}}"#
             .write(to: json, atomically: true, encoding: .utf8)
 
         let csv = folder.appendingPathComponent("cities.csv")

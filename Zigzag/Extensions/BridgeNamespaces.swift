@@ -2936,7 +2936,7 @@ final class BridgeTabCapture: NSObject, BridgeNamespace, WKScriptMessageHandler 
         let shared = SharedSoundCapture(SoundSource.all(capturing: webView, extensionHost: host), now: SystemAudioTap.now()) { [weak webView] receive in
             let chunks = SharedSoundChunks(send: receive)
             chunks.report = { peak in
-                ExtensionLog.write("tab capture for \(name): WebKit's sound over its first 3 s peaked at \(String(format: "%.2g", peak))\(peak == 0 ? " (silence: macOS may not be letting Zigzag hear it)" : "")")
+                ExtensionLog.write("tab capture for \(name): WebKit's sound over its first 3 s peaked at \(String(format: "%.2g", peak))\(peak == 0 ? " (silence: macOS may not be letting Lacet hear it)" : "")")
             }
             #if DEBUG
             // Silence at the real pace, without macOS's capture, to test everything around it.

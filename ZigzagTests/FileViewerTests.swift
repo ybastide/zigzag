@@ -866,7 +866,7 @@ struct FileViewerTests {
     }
 
     @Test func jsonAndCSVFromALocalServerOpenInTheirViewers() async throws {
-        let json = #"{"name": "Zigzag", "tags": ["browser", "mac"], "site": "https://zigzagbrowser.com", "n": 1.0}"#
+        let json = #"{"name": "Lacet", "tags": ["browser", "mac"], "site": "https://zigzagbrowser.com", "n": 1.0}"#
         let server = try LocalPageServer { _, path in
             switch path {
             case "/api/app": return .init(headers: ["Content-Type": "application/json"], body: Data(json.utf8))
