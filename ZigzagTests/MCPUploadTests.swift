@@ -416,6 +416,7 @@ struct MCPUploadTests {
                 #expect(await until { PermissionPrompt.isShowing(in: controller) })
                 PermissionPrompt.debugAnswer(PermissionAnswer(action: "deny", remember: false), in: controller)
                 #expect(said(await second.value) == MCPUploadText.declined(site: "127.0.0.1"))
+                #expect(!PermissionPrompt.isShowing(in: controller), "an answered card still sliding away counts as up")
             }
             let seen = try await tab.webView?.evaluateJavaScript("seen") as? [String]
             #expect(seen == ["many:2", "many:1"])
