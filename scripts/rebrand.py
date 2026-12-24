@@ -23,7 +23,8 @@ KEEP_ANYWHERE = ["Zigzag Backup", "Zigzag Test", "wiki/Zigzag", "Zigzag - Wikipe
 UPSTREAM = ["LocalizationTests.swift", "StringScriptsTests.swift", "OwnName.swift"]
 # Where the lowercase word is the command or the link a site-as-app opens, not a name inside pages.
 COMMAND = ["MCP/CommandLineTool.swift", "MCP/MCPSetup.swift", "MCP/MCPSocket.swift", "MCP/MCPService.swift", "ZigzagCLI/",
-           "ZigzagTests/MCPSocketTests.swift", "ZigzagTests/CommandLineToolTests.swift", "ZigzagTests/CLI"]
+           "ZigzagTests/MCPSocketTests.swift", "ZigzagTests/MCPSetupTests.swift", "ZigzagTests/CommandLineToolTests.swift",
+           "ZigzagTests/CLI"]
 
 # Latin letters only: in Japanese or Chinese the name stands against other letters with no space between.
 EDGE = "[A-Za-z0-9_]"

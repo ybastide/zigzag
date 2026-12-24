@@ -15,8 +15,8 @@ struct MCPSetupTests {
     @Test func setupIsTheFormMCPAppsTake() throws {
         let text = MCPSetup.configuration(address: address, token: token)
         let servers = try #require(try parsed(text)["mcpServers"] as? [String: Any])
-        #expect(servers.keys.sorted() == ["zigzag"])
-        let server = try #require(servers["zigzag"] as? [String: Any])
+        #expect(servers.keys.sorted() == ["lacet"])
+        let server = try #require(servers["lacet"] as? [String: Any])
         #expect(server["type"] as? String == "http")
         #expect(server["url"] as? String == address)
         #expect(server["headers"] as? [String: String] == ["Authorization": "Bearer \(token)"])
@@ -27,7 +27,7 @@ struct MCPSetupTests {
 
     @Test func setupTakesThePortItIsGiven() throws {
         let text = MCPSetup.configuration(address: "http://127.0.0.1:41000/mcp", token: token)
-        let server = try #require((try parsed(text)["mcpServers"] as? [String: Any])?["zigzag"] as? [String: Any])
+        let server = try #require((try parsed(text)["mcpServers"] as? [String: Any])?["lacet"] as? [String: Any])
         #expect(server["url"] as? String == "http://127.0.0.1:41000/mcp")
     }
 
@@ -35,7 +35,7 @@ struct MCPSetupTests {
         // A key is URL-safe base64, but whatever it holds, the setup stays valid JSON and reads back the same.
         let odd = #"a"b\c"# + "\n\u{1}"
         let text = MCPSetup.configuration(address: address, token: odd)
-        let server = try #require((try parsed(text)["mcpServers"] as? [String: Any])?["zigzag"] as? [String: Any])
+        let server = try #require((try parsed(text)["mcpServers"] as? [String: Any])?["lacet"] as? [String: Any])
         #expect(server["headers"] as? [String: String] == ["Authorization": "Bearer \(odd)"])
         #expect(!text.contains("\n\u{1}"))
     }
@@ -55,7 +55,7 @@ struct MCPSetupTests {
 extension MCPSetupTests {
     /// Copies with the key are marked concealed for clipboard managers; the address alone isn't.
     @MainActor @Test func keyCopiesAreConcealed() {
-        let board = NSPasteboard(name: NSPasteboard.Name("zigzag-test-\(UUID().uuidString)"))
+        let board = NSPasteboard(name: NSPasteboard.Name("lacet-test-\(UUID().uuidString)"))
         defer { board.releaseGlobally() }
         let marker = NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType")
         SettingsView.copy("Authorization: Bearer \(token)", concealed: true, to: board)
@@ -89,7 +89,7 @@ extension MCPSetupTests {
 extension MCPSetupTests {
     /// Copied passwords get concealed markers in the same write and are cleared on quit if nothing was copied since.
     @MainActor @Test func copiedPasswordsAreMarkedAndCleared() {
-        let board = NSPasteboard(name: NSPasteboard.Name("zigzag-test-\(UUID().uuidString)"))
+        let board = NSPasteboard(name: NSPasteboard.Name("lacet-test-\(UUID().uuidString)"))
         defer { board.releaseGlobally() }
         Clipboard.copy("hunter22", concealed: true, to: board)
         #expect(board.string(forType: .string) == "hunter22")
