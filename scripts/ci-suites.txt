@@ -23,6 +23,7 @@ DownloadRuleTests
 ExportTests
 ExtensionBridgeTests
 ExtensionLocalReceiversTests
+ExtensionMenuItemsTests
 ExtensionPermissionRequestTests
 FirefoxDecryptionTests
 HistoryClustersTests
