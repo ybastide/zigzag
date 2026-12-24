@@ -5,6 +5,8 @@ Das sind die Versionshinweise von Zigzag auf Deutsch, übersetzt aus CHANGELOG.m
 ## [Unreleased]
 
 ### Neu
+- Ein GitHub-Live-Ordner kann jetzt auch Pull-Requests und Issues in privaten Repositorys zeigen: Sein Fenster („Neuer Live-Ordner …“ oder „Bearbeiten …“) hat ein Feld „Zugriffstoken“ für ein persönliches Zugriffstoken von GitHub. Ein Token gilt für alle GitHub-Live-Ordner. Es wird nur auf diesem Mac in deinem Schlüsselbund gesichert, nie synchronisiert und nur an GitHub gesendet. Bisher zeigten GitHub-Live-Ordner nur öffentliche Repositorys.
+- Ein GitHub-Live-Ordner mit Zugriffstoken wird jetzt alle 5 Minuten aktualisiert. Bisher wurde jeder Live-Ordner alle 30 Minuten aktualisiert; für Feeds und GitHub-Live-Ordner ohne Token gilt das weiterhin, und im Stromsparmodus werden alle weiterhin nur stündlich aktualisiert.
 - Eine nicht geladene Seite eines Live-Ordners hat jetzt eine Taste, mit der du sie aus dem Ordner nimmst: Klicke einmal auf das × einer Seite, um sie zu entladen, und noch einmal, um sie zu entfernen. Eine entfernte Seite bleibt draußen, wenn der Ordner das nächste Mal aktualisiert wird.
 - Dieser Fork heißt jetzt Lacet und hat ein eigenes Symbol, wie es die Markenrichtlinie von Zigzag für Forks verlangt. Einstellungen und Daten liegen in einem eigenen Ordner, getrennt von denen von Zigzag.
 

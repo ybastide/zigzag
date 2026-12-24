@@ -238,6 +238,8 @@
   Test: LiveFoldersTests.newPagesAreUnreadOnceAndStayReadWhenTheyComeBack
 - Feeds are fetched every half hour in the background, at most hourly in Low Power Mode, and later and later after failures; each fetch asks only for what changed.
   Test: LiveFoldersTests.fetchesEveryHalfHourAndBacksOffAfterFailures
+- A GitHub list with an access token → fetched every 5 minutes, still at most hourly in Low Power Mode; without one it keeps the half hour, as a feed does whatever the token.
+  Test: LiveFoldersTests.aGitHubListWithAnAccessTokenIsFetchedEveryFiveMinutes
 - A feed that hasn't changed → nothing in the pins changes, so ⌘Z still undoes what you did last.
   Test: LiveFoldersTests.fetchesAgainOnlyForWhatChanged
 - A fetch that fails → no alert; the folder's menu says Couldn’t Refresh with the reason and Try Again.
@@ -248,6 +250,24 @@
   Test: SidebarRowMenuTests.aLiveFoldersMenuReadsRefreshesEditsAndDeletes
 - A GitHub list → open pull requests, issues or review requests in public repositories for that username; when GitHub asks to wait, it waits.
   Test: LiveFoldersTests.gitHubListsComeFromItsSearchAndWaitWhenAsked
+- An access token typed in a GitHub live folder's sheet → kept in the Keychain on this Mac only, one for every GitHub folder, and the sheet's note says the list covers the repositories it can read; emptying the field forgets it.
+  Test: SidebarRowMenuTests.theLiveFolderSheetKeepsAnAccessTokenForGitHubAndForgetsAnEmptiedOne
+- A GitHub list with an access token → its search is signed with it, so it also shows the private repositories the token can read.
+  Test: LiveFoldersTests.aGitHubListSignsItsSearchWithTheAccessToken
+- The access token → goes to GitHub's API only: never with a feed's fetch, and not along a redirect to another site.
+  Test: LiveFoldersTests.aRedirectToAnotherSiteLeavesTheAccessTokenBehind
+- An access token GitHub refuses → the folder's menu says so under Couldn’t Refresh.
+  Test: LiveFoldersTests.aRefusedAccessTokenIsSaidInTheMenu
+- Saving another access token, or none → every GitHub folder is fetched afresh at once, and keeps its dots.
+  Test: LiveFoldersTests.changingTheAccessTokenAsksGitHubAfreshAndKeepsTheDots
+- A GitHub folder deleted before the access token changed, then put back by undo → fetched afresh too, not with what it kept from the old token.
+  Test: LiveFoldersTests.aFolderPutBackAfterTheAccessTokenChangedIsAskedAfresh
+- An access token changed while a GitHub folder is fetching → what was asked with the old one is dropped, and the folder is fetched again with the new one.
+  Test: LiveFoldersTests.anAccessTokenChangedDuringAFetchAsksAgainWithTheNewOne
+- An access token and the folder's list both changed while it is fetching → the new list is fetched at once with the new token.
+  Test: LiveFoldersTests.anAccessTokenAndListChangedDuringAFetchAreAskedTogether
+- A change of access token the Keychain refuses → a notice says it couldn't be changed, and the token kept before stays.
+  Test: SidebarRowMenuTests.theLiveFolderSheetSaysWhenTheKeychainRefusesTheAccessToken
 - A live folder's page's menu → the one any pinned page in a folder has, made from what the page can do: Mark as Read or Mark as Unread, Copy Link, Bookmark Page…, Add to Favorites and Open in Split View, and once its page is loaded Reload Page, Suspend Page, Duplicate Tab, Mute Tab and Unload Page. Nothing renames, files, moves or removes it: its feed does.
   Test: ItemConsistencyTests.aFeedsPageHasTheItemsMenu
   Test: SidebarRowMenuTests.aLiveFoldersMenuReadsRefreshesEditsAndDeletes
@@ -259,7 +279,7 @@
   Test: SidebarRowMenuTests.anOpenLiveFoldersMenuFollowsItsFetch
 - While a live folder fetches → the chip on its icon's corner shows a turning ring in place of the feed mark, standing still with Reduce Motion, and the feed mark again the moment the fetch ends, done or failed; nothing turns while it's idle.
   Test: SidebarRowMenuTests.aLiveFoldersRowSpinsOnlyWhileItFetches
-- The New and Edit Live Folder sheet → the source first (address, or username then list), then name and count, each control as wide as the fields; a note under them says what the folder shows and that it checks every 30 minutes, hourly in Low Power Mode; an empty name shows the name it will get; a username GitHub can't have is marked and keeps the button off.
+- The New and Edit Live Folder sheet → the source first (address, or username then list), then name and count, each control as wide as the fields; a note under them says what the folder shows and that it checks every 30 minutes (5 for a GitHub list with an access token), hourly in Low Power Mode; an empty name shows the name it will get; a username GitHub can't have is marked and keeps the button off.
   Test: SidebarRowMenuTests.theLiveFolderSheetSaysWhatItShowsAndHowOften
 - The New and Edit Live Folder sheet's icon → the folder's own, as its sidebar row shows it (a chosen icon, else its site's), the feed mark while a new one has no source yet; clicking it opens the grid Change Icon… opens, and the icon picked there is kept on Save or Add.
   Test: SidebarRowMenuTests.theLiveFolderSheetsIconIsTheFoldersAndChangesIt

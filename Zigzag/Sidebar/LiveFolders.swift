@@ -101,6 +101,7 @@ nonisolated enum LiveProblem: Codable, Equatable, Sendable {
     case unreachable
     case noSuchUser
     case rateLimited
+    case tokenRefused
 
     var message: String {
         switch self {
@@ -112,6 +113,7 @@ nonisolated enum LiveProblem: Codable, Equatable, Sendable {
         case .unreachable: String(localized: "The site can’t be reached.", comment: "Why a live folder couldn't refresh, in its menu in the sidebar, and under the address in the New Live Folder sheet.")
         case .noSuchUser: String(localized: "GitHub doesn’t know this username.", comment: "Why a live folder of GitHub pull requests or issues couldn't refresh, in its menu in the sidebar.")
         case .rateLimited: String(localized: "GitHub asked Zigzag to wait. It tries again later.", comment: "Why a live folder of GitHub pull requests or issues couldn't refresh, in its menu in the sidebar: too many requests.")
+        case .tokenRefused: String(localized: "GitHub refused the access token.", comment: "Why a live folder of GitHub pull requests or issues couldn't refresh, in its menu in the sidebar: the access token kept for GitHub is wrong, expired or revoked.")
         }
     }
 }
@@ -120,13 +122,19 @@ nonisolated enum LiveProblem: Codable, Equatable, Sendable {
 nonisolated enum LiveSchedule {
     /// Every half hour.
     static let interval: TimeInterval = 30 * 60
+    /// A GitHub list asked with an access token: every 5 minutes.
+    static let signedInInterval: TimeInterval = 5 * 60
     /// In Low Power Mode, no more often than hourly.
     static let lowPowerInterval: TimeInterval = 60 * 60
     /// After a failure: 5 minutes, then twice as long each time, up to 6 hours.
     static let firstRetry: TimeInterval = 5 * 60
     static let longestRetry: TimeInterval = 6 * 60 * 60
 
-    static func next(after now: Date, failures: Int, lowPower: Bool, retryAfter: TimeInterval? = nil) -> Date {
+    static func interval(for source: LiveSource, withToken: Bool) -> TimeInterval {
+        source.gitHub != nil && withToken ? signedInInterval : interval
+    }
+
+    static func next(after now: Date, failures: Int, lowPower: Bool, interval: TimeInterval = interval, retryAfter: TimeInterval? = nil) -> Date {
         var wait = failures <= 0 ? interval : min(firstRetry * pow(2, Double(min(failures, 20) - 1)), longestRetry)
         if lowPower { wait = max(wait, lowPowerInterval) }
         if let retryAfter, retryAfter > 0 { wait = max(wait, min(retryAfter, 24 * 60 * 60)) }
@@ -227,6 +235,15 @@ nonisolated final class LiveFetcher: Sendable {
             if over { dataTask.cancel() }
         }
 
+        /// A redirect to another site doesn't take the access token along.
+        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+            var request = request
+            let (from, to) = (task.originalRequest?.url, request.url)
+            if to?.scheme != from?.scheme || to?.host() != from?.host() || to?.port != from?.port { request.setValue(nil, forHTTPHeaderField: "Authorization") }
+            completionHandler(request)
+        }
+
         func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
             let (continuation, result) = lock.withLock { () -> (CheckedContinuation<Result<(HTTPURLResponse, Data), Failure>, Never>?, Result<(HTTPURLResponse, Data), Failure>) in
                 defer { done = nil }
@@ -259,9 +276,12 @@ nonisolated enum LiveRefresh {
     static let feedAccept = "application/rss+xml, application/atom+xml, application/rdf+xml;q=0.9, application/xml;q=0.8, text/xml;q=0.8, */*;q=0.5"
 
     /// Off the main thread: a big feed or page takes a while to read.
-    @concurrent static func run(_ source: LiveSource, validators: Validators, limit: Int, fetcher: LiveFetcher, now: Date = Date()) async -> Outcome {
+    /// `gitHubToken` goes to GitHub's API with a GitHub list, and nowhere else.
+    @concurrent static func run(_ source: LiveSource, validators: Validators, limit: Int, fetcher: LiveFetcher, gitHubToken: String? = nil, now: Date = Date()) async -> Outcome {
         do throws(LiveFetcher.Failure) {
-            if let list = source.gitHub, let user = source.user { return try await gitHub(list, user: user, validators: validators, limit: limit, fetcher: fetcher, now: now) }
+            if let list = source.gitHub, let user = source.user {
+                return try await gitHub(list, user: user, validators: validators, limit: limit, fetcher: fetcher, token: gitHubToken, now: now)
+            }
             guard let address = source.feed ?? source.address else { return .failed(.notAFeed, retryAfter: nil) }
             // The validators belong to the feed, so they go only with it.
             var headers = ["Accept": feedAccept]
@@ -292,13 +312,16 @@ nonisolated enum LiveRefresh {
         }
     }
 
-    private static func gitHub(_ list: GitHubList, user: String, validators: Validators, limit: Int, fetcher: LiveFetcher, now: Date) async throws(LiveFetcher.Failure) -> Outcome {
+    private static func gitHub(_ list: GitHubList, user: String, validators: Validators, limit: Int, fetcher: LiveFetcher, token: String?,
+                               now: Date) async throws(LiveFetcher.Failure) -> Outcome {
         var headers = ["Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"]
         if let etag = validators.etag { headers["If-None-Match"] = etag }
+        if let token { headers["Authorization"] = "Bearer \(token)" }
         let response = try await fetcher.get(list.url(for: user, count: limit), headers: headers)
         if response.status == 304 { return .unchanged }
         // An unknown user fails the search's validation.
         if response.status == 422 { return .failed(.noSuchUser, retryAfter: nil) }
+        if response.status == 401, token != nil { return .failed(.tokenRefused, retryAfter: nil) }
         if let failure = failure(response, now: now) { return failure }
         guard let entries = GitHubList.entries(response.body) else { return .failed(.notAFeed, retryAfter: nil) }
         return .entries(entries, title: nil, feed: nil, validators: Self.validators(of: response))
@@ -323,7 +346,7 @@ nonisolated enum LiveRefresh {
     }
 }
 
-/// Keeps live folders filled: each one's source fetched in the background every half hour (`LiveSchedule`), and its
+/// Keeps live folders filled: each one's source fetched in the background on its schedule (`LiveSchedule`), and its
 /// unread pages. The folders and their pages are in the library, saved with the other pins; what changes with every
 /// fetch or click (unread pages, validators, failures) is kept here, in its own file, so it never stands in the way
 /// of undoing a change to the pins.
@@ -352,8 +375,10 @@ final class LiveFolders {
     /// The time, for tests.
     var now: () -> Date = Date.init
     var isLowPower: () -> Bool = { ProcessInfo.processInfo.isLowPowerModeEnabled }
+    var gitHubToken: () -> String? = { GitHubToken.token() }
     private(set) var isOnline = true
     private var running: Set<UUID> = []
+    private var tokenChanges = 0
     private var timer: Timer?
     private var monitor: NWPathMonitor?
     private let saveDebouncer = Debouncer(delay: 1, maxWait: 5)
@@ -365,7 +390,7 @@ final class LiveFolders {
         states = JSONStore.load([UUID: State].self, from: file) ?? [:]
     }
 
-    /// Starts the half-hourly fetches, and one now for any folder that's due.
+    /// Starts the scheduled fetches, and one now for any folder that's due.
     func start() {
         guard timer == nil else { return }
         let known = Set(library.liveFolders.map(\.id))
@@ -458,17 +483,38 @@ final class LiveFolders {
         changed.send()
     }
 
+    /// Another access token, or none any more: every GitHub folder is fetched afresh now, and keeps its dots.
+    func gitHubTokenChanged() {
+        tokenChanges += 1
+        // A deleted folder's state too: undo can put the folder back.
+        let feeds = Set(library.liveFolders.filter { $0.live?.source.gitHub == nil }.map(\.id))
+        for (id, var state) in states where !feeds.contains(id) {
+            state.validators = .init()
+            state.failures = 0
+            state.next = nil
+            states[id] = state
+        }
+        save()
+        changed.send()
+        refreshDue()
+    }
+
     /// Fetches the folder's source and fills it with what came.
     func refresh(_ folderID: UUID) async {
         guard let live = library.folder(folderID)?.live, live.source.isComplete, running.insert(folderID).inserted else { return }
         changed.send()
         let before = state(folderID)
+        let asked = tokenChanges
         let space = library.spaces.first { $0.folders?.contains { $0.id == folderID } == true }?.id
         let outcome = await LiveRefresh.run(live.source, validators: before.validators, limit: live.limit,
-                                            fetcher: fetcher(for: space.map(library.profileID(ofSpace:))), now: now())
+                                            fetcher: fetcher(for: space.map(library.profileID(ofSpace:))),
+                                            gitHubToken: live.source.gitHub == nil ? nil : gitHubToken(), now: now())
         running.remove(folderID)
-        // Edited or deleted while it was fetching: what came is for a source it no longer has.
-        guard let current = library.folder(folderID)?.live, current.source == live.source else { changed.send(); return }
+        guard let current = library.folder(folderID)?.live else { changed.send(); return }
+        // The access token changed while it was fetching: what came was asked with the old one.
+        if current.source.gitHub != nil, asked != tokenChanges { await refresh(folderID); return }
+        // Edited while it was fetching: what came is for a source it no longer has.
+        guard current.source == live.source else { changed.send(); return }
         apply(outcome, to: folderID)
     }
 
@@ -476,12 +522,16 @@ final class LiveFolders {
         guard let live = library.folder(folderID)?.live else { return }
         var state = self.state(folderID)
         let now = now()
+        func onSchedule() -> Date {
+            let interval = LiveSchedule.interval(for: live.source, withToken: live.source.gitHub != nil && gitHubToken() != nil)
+            return LiveSchedule.next(after: now, failures: 0, lowPower: isLowPower(), interval: interval)
+        }
         switch outcome {
         case .unchanged:
             state.failures = 0
             state.problem = nil
             state.checked = now
-            state.next = LiveSchedule.next(after: now, failures: 0, lowPower: isLowPower())
+            state.next = onSchedule()
         case .entries(let entries, let title, let feed, let validators):
             let gone = Set(state.dismissed ?? [])
             let kept = Array(entries.filter { !gone.contains($0.key) }.prefix(live.limit))
@@ -492,7 +542,7 @@ final class LiveFolders {
             state.failures = 0
             state.problem = nil
             state.checked = now
-            state.next = LiveSchedule.next(after: now, failures: 0, lowPower: isLowPower())
+            state.next = onSchedule()
         case .failed(let problem, let wait):
             state.failures += 1
             state.problem = problem

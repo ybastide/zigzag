@@ -1,7 +1,8 @@
 import AppKit
 
-/// New Live Folder… and a live folder's Edit…: a feed or site address, or a GitHub list for a username, a name, and
-/// how many pages it shows. Typing an address looks for its feed, and the name follows the feed's until you edit it.
+/// New Live Folder… and a live folder's Edit…: a feed or site address, or a GitHub list for a username (with the
+/// access token every GitHub list shares, for private repositories), a name, and how many pages it shows. Typing an
+/// address looks for its feed, and the name follows the feed's until you edit it.
 enum LiveFolderSheet {
     #if DEBUG
     private(set) static weak var current: FormSheet?
@@ -47,9 +48,18 @@ enum LiveFolderSheet {
         String(localized: "Latest \(count)", comment: "Choice of how many pages a live folder shows, in its sheet: the newest 10, 25 or 50.")
     }
 
-    /// What a GitHub list shows, for the sheet's note.
-    static func listNote(_ list: GitHubList, user: String?) -> String {
+    /// What a GitHub list shows, for the sheet's note: public repositories, or with an access token those it can read.
+    static func listNote(_ list: GitHubList, user: String?, withToken: Bool = false) -> String {
         let user = user ?? String(localized: "this user", comment: "Stands in for a GitHub username in the New Live Folder sheet's note until one is typed, as in “Open issues assigned to this user…”.")
+        if withToken {
+            return switch list {
+            case .pullRequests: String(localized: "Open pull requests \(user) opened in repositories your access token can read, newest activity first.", comment: "Under the fields of the New Live Folder sheet, for the Pull Requests Opened list, when a GitHub access token is typed. The placeholder is a GitHub username.")
+            case .issues: String(localized: "Open issues assigned to \(user) in repositories your access token can read, newest activity first.", comment: "Under the fields of the New Live Folder sheet, for the Issues Assigned list, when a GitHub access token is typed. The placeholder is a GitHub username.")
+            case .reviewRequests: String(localized: "Open pull requests \(user) is asked to review in repositories your access token can read, newest activity first.", comment: "Under the fields of the New Live Folder sheet, for the Review Requests list, when a GitHub access token is typed. The placeholder is a GitHub username.")
+            case .repositoryIssues: String(localized: "Open issues in repositories \(user) owns that your access token can read, newest activity first.", comment: "Under the fields of the New Live Folder sheet, for the Issues in Owned Repositories list, when a GitHub access token is typed. The placeholder is a GitHub username.")
+            case .repositoryPullRequests: String(localized: "Open pull requests in repositories \(user) owns that your access token can read, newest activity first.", comment: "Under the fields of the New Live Folder sheet, for the Pull Requests in Owned Repositories list, when a GitHub access token is typed. The placeholder is a GitHub username.")
+            }
+        }
         return switch list {
         case .pullRequests: String(localized: "Open pull requests \(user) opened in public repositories, newest activity first.", comment: "Under the fields of the New Live Folder sheet, for the Pull Requests Opened list. The placeholder is a GitHub username.")
         case .issues: String(localized: "Open issues assigned to \(user) in public repositories, newest activity first.", comment: "Under the fields of the New Live Folder sheet, for the Issues Assigned list. The placeholder is a GitHub username.")
@@ -60,13 +70,13 @@ enum LiveFolderSheet {
     }
 
     /// How often it checks, from `LiveSchedule`.
-    static var scheduleNote: String {
-        String(localized: "Checks every \(Int(LiveSchedule.interval / 60)) minutes, or hourly in Low Power Mode.", comment: "Under the fields of the New Live Folder sheet: how often a live folder fetches its feed or list. The number is minutes (30).")
+    static func scheduleNote(every interval: TimeInterval = LiveSchedule.interval) -> String {
+        String(localized: "Checks every \(Int(interval / 60)) minutes, or hourly in Low Power Mode.", comment: "Under the fields of the New Live Folder sheet: how often a live folder fetches its feed or list. The number is minutes (30, or 5 for a GitHub list with an access token).")
     }
 
     /// What it shows, then how often it checks.
-    static func withSchedule(_ note: String) -> String {
-        String(localized: "\(note) \(scheduleNote)", comment: "Joins two sentences, one after the other. Leave out the space if your language doesn't put one between sentences.")
+    static func withSchedule(_ note: String, every interval: TimeInterval = LiveSchedule.interval) -> String {
+        String(localized: "\(note) \(scheduleNote(every: interval))", comment: "Joins two sentences, one after the other. Leave out the space if your language doesn't put one between sentences.")
     }
 
     /// `editing`: the live folder to change; nil makes one, inside `parent` when given. `host`: where the sheet opens,
@@ -80,9 +90,9 @@ enum LiveFolderSheet {
                                    symbol: symbol, rows: form.rows,
                                    confirmTitle: form.existing == nil ? String(localized: "Add", comment: "Button of the New Live Folder sheet.")
                                                                       : String(localized: "Save", comment: "Button of the Edit Live Folder sheet."),
-                                   canConfirm: { form.canConfirm() }) { [weak controller] confirmed in
+                                   canConfirm: { form.canConfirm() }) { [weak controller, weak host] confirmed in
             guard confirmed, let controller else { return }
-            form.commit(in: controller, parent: parent)
+            form.commit(in: controller, parent: parent, host: host)
         }
         form.sheet = sheet
         sheet.header.makePictureClickable(toolTip: SidebarMenus.changeIconTitle) { [weak form] in form?.chooseIcon() }
@@ -106,6 +116,9 @@ enum LiveFolderSheet {
         let address = FilledField(placeholder: String(localized: "Feed or site address", comment: "Placeholder of the address field in the New Live Folder sheet."))
         let list = DropdownButton()
         let user = FilledField(placeholder: String(localized: "GitHub username", comment: "Placeholder of the username field in the New Live Folder sheet."))
+        /// One for every GitHub folder, kept in the Keychain (`GitHubToken`), never with the folder.
+        let token = FilledField(placeholder: String(localized: "For private repositories", comment: "Placeholder of the GitHub access token field in the New Live Folder sheet: it can be left empty. Keep it short: the field is narrow."), secure: true)
+        private let keptToken = GitHubToken.token() ?? ""
         let name = FilledField(placeholder: String(localized: "Name", comment: "Placeholder of the name field in the New Live Folder sheet."))
         let count = DropdownButton()
         let note = NSTextField.dialogText("", font: Tokens.Font.detail())
@@ -129,6 +142,8 @@ enum LiveFolderSheet {
             list.options = lists.map { DropdownButton.Option(title: LiveFolderSheet.listTitle($0)) }
             list.selectedIndex = live?.source.gitHub.flatMap(lists.firstIndex(of:)) ?? 0
             user.stringValue = live?.source.user ?? ""
+            token.stringValue = keptToken
+            token.toolTip = String(localized: "A GitHub personal access token. It’s kept in your Keychain on this Mac only and sent only to GitHub.", comment: "Tooltip of the GitHub access token field in the New Live Folder sheet.")
             // Named after the feed: left empty, so it keeps following the feed's name.
             name.stringValue = folder.map { live?.namedByFeed == true ? "" : $0.name } ?? ""
             count.options = LiveFolder.limits.map { DropdownButton.Option(title: LiveFolderSheet.limitTitle($0)) }
@@ -143,6 +158,7 @@ enum LiveFolderSheet {
              .init(label: String(localized: "Address", comment: "Label of the address field in the New Live Folder sheet."), view: address, isHidden: isGitHub),
              .init(label: String(localized: "Username", comment: "Label of the GitHub username field in the New Live Folder sheet."), view: user, isHidden: !isGitHub),
              .init(label: String(localized: "List", comment: "Label of the GitHub list menu in the New Live Folder sheet."), view: list, isHidden: !isGitHub, fills: true),
+             .init(label: String(localized: "Access Token", comment: "Label of the GitHub access token field in the New Live Folder sheet."), view: token, isHidden: !isGitHub),
              .init(label: String(localized: "Name", comment: "Label of the name field in the New Live Folder sheet."), view: name),
              .init(label: String(localized: "Show", comment: "Label of the menu in the New Live Folder sheet that picks how many pages it shows."), view: count, fills: true),
              .init(label: nil, view: note, height: 0)]
@@ -152,6 +168,7 @@ enum LiveFolderSheet {
             sheet?.setHidden(isGitHub, forRow: 1)
             sheet?.setHidden(!isGitHub, forRow: 2)
             sheet?.setHidden(!isGitHub, forRow: 3)
+            sheet?.setHidden(!isGitHub, forRow: 4)
             sheet?.revalidate()
             sheet?.window?.makeFirstResponder(isGitHub ? user.field : address.field)
         }
@@ -160,6 +177,8 @@ enum LiveFolderSheet {
 
         /// The username as typed, without spaces or an @.
         private var login: String { user.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "@", with: "") }
+
+        private var typedToken: String { token.stringValue.trimmingCharacters(in: .whitespacesAndNewlines) }
 
         var source: LiveSource? {
             if isGitHub { return GitHubList.isUsername(login) ? .gitHub(lists[list.selectedIndex], user: login) : nil }
@@ -270,7 +289,9 @@ enum LiveFolderSheet {
             var problem = false
             let fromFeed = String(localized: "New pages from the feed, newest first.", comment: "Under the fields of the New Live Folder sheet, for a feed.")
             if isGitHub {
-                text = LiveFolderSheet.withSchedule(LiveFolderSheet.listNote(lists[list.selectedIndex], user: GitHubList.isUsername(login) ? login : nil))
+                let chosen = lists[list.selectedIndex]
+                text = LiveFolderSheet.withSchedule(LiveFolderSheet.listNote(chosen, user: GitHubList.isUsername(login) ? login : nil, withToken: !typedToken.isEmpty),
+                                                    every: LiveSchedule.interval(for: .gitHub(chosen, user: login), withToken: !typedToken.isEmpty))
             } else if let lookup, lookup.url == typedAddress {
                 switch lookup.result {
                 case .found(_, let title)?:
@@ -287,8 +308,16 @@ enum LiveFolderSheet {
             sheet?.needsLayout = true
         }
 
-        func commit(in controller: BrowserWindowController, parent: UUID?) {
+        func commit(in controller: BrowserWindowController, parent: UUID?, host: NSView?) {
             guard let chosen = source else { return }
+            if isGitHub, typedToken != keptToken {
+                if GitHubToken.set(typedToken) {
+                    LiveFolders.shared.gitHubTokenChanged()
+                } else if let host {
+                    ConfirmSheet.notice(in: host, title: String(localized: "Couldn’t change the access token", comment: "Title of the notice when the Keychain refuses to keep or to forget the GitHub access token, as asked in the live folder sheet."),
+                                        message: String(localized: "Your Keychain refused the change. GitHub live folders keep using the token saved before, if there was one.", comment: "Message of the notice when the Keychain refuses to keep or to forget the GitHub access token, as asked in the live folder sheet."))
+                }
+            }
             let typed = name.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
             let limit = LiveFolder.limits[count.selectedIndex]
             let followsFeed = typed.isEmpty && !isGitHub
