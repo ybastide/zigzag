@@ -30,6 +30,13 @@ struct LiveFoldersTests {
                 return Self.answers[url.absoluteString]
             } ?? Answer(status: 404)
             let response = HTTPURLResponse(url: url, statusCode: answer.status, httpVersion: "HTTP/1.1", headerFields: answer.headers)!
+            // A redirect asks again with every header it came with, as the worst server-side loader would.
+            if (300..<400).contains(answer.status), let to = answer.headers["Location"].flatMap(URL.init(string:)) {
+                var next = request
+                next.url = to
+                client?.urlProtocol(self, wasRedirectedTo: next, redirectResponse: response)
+                return
+            }
             client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
             var sent = 0
             while sent < answer.body.count {
@@ -268,6 +275,113 @@ struct LiveFoldersTests {
             await live.refresh(folder.id)
             #expect(live.state(folder.id).problem == .noSuchUser)
         }
+    }
+
+    private static let search = GitHubList.pullRequests.url(for: "octocat", count: 25).absoluteString
+    private static let noResults = Data(#"{"items": []}"#.utf8)
+
+    private func until(_ seconds: Double = 5, _ condition: () -> Bool) async -> Bool {
+        let end = Date().addingTimeInterval(seconds)
+        while !condition() {
+            if Date() > end { return false }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return true
+    }
+
+    @Test func aGitHubListSignsItsSearchWithTheAccessToken() async throws {
+        try await withFolder(.gitHub(.pullRequests, user: "octocat")) { live, folder, _ in
+            Server.answer(Self.search, .init(body: Self.noResults))
+            live.gitHubToken = { nil }
+            await live.refresh(folder.id)
+            #expect(Server.requests.count == 1)
+            #expect(Server.requests.last?.value(forHTTPHeaderField: "Authorization") == nil)
+
+            live.gitHubToken = { "made-up-token" }
+            await live.refresh(folder.id)
+            #expect(Server.requests.count == 2)
+            #expect(Server.requests.last?.value(forHTTPHeaderField: "Authorization") == "Bearer made-up-token")
+        }
+    }
+
+    @Test func aFeedIsNeverSentTheAccessToken() async throws {
+        let feed = "https://example.com/feed.xml"
+        try await withFolder(.feed(URL(string: feed)!)) { live, folder, _ in
+            live.gitHubToken = { "made-up-token" }
+            Server.answer(feed, .init(body: Self.rss([("a", "One")])))
+            await live.refresh(folder.id)
+            #expect(titles(folder.id) == ["One"])
+            #expect(Server.requests.allSatisfy { $0.value(forHTTPHeaderField: "Authorization") == nil })
+        }
+    }
+
+    @Test func aRedirectToAnotherSiteLeavesTheAccessTokenBehind() async throws {
+        try await withFolder(.gitHub(.pullRequests, user: "octocat")) { live, folder, _ in
+            live.gitHubToken = { "made-up-token" }
+            Server.answer(Self.search, .init(status: 302, headers: ["Location": "https://elsewhere.example/search"]))
+            Server.answer("https://elsewhere.example/search", .init(body: Self.noResults))
+            await live.refresh(folder.id)
+            let elsewhere = try #require(Server.requests.last)
+            #expect(elsewhere.url?.host() == "elsewhere.example")
+            // The stand-in does carry headers across, so the token's absence is the fetcher's doing.
+            #expect(elsewhere.value(forHTTPHeaderField: "Accept") == "application/vnd.github+json")
+            #expect(elsewhere.value(forHTTPHeaderField: "Authorization") == nil)
+
+            Server.answer(Self.search, .init(status: 302, headers: ["Location": "https://api.github.com/moved"]))
+            Server.answer("https://api.github.com/moved", .init(body: Self.noResults))
+            await live.refresh(folder.id)
+            let moved = try #require(Server.requests.last)
+            #expect(moved.url?.path() == "/moved")
+            #expect(moved.value(forHTTPHeaderField: "Authorization") == "Bearer made-up-token")
+        }
+    }
+
+    @Test func aRefusedAccessTokenIsSaidInTheMenu() async throws {
+        try await withFolder(.gitHub(.pullRequests, user: "octocat")) { live, folder, _ in
+            live.gitHubToken = { "made-up-token" }
+            Server.answer(Self.search, .init(status: 401))
+            await live.refresh(folder.id)
+            #expect(live.state(folder.id).problem == .tokenRefused)
+            #expect(LiveProblem.tokenRefused.message == "GitHub refused the access token.")
+
+            // With no token, 401 is one more error from the site.
+            live.gitHubToken = { nil }
+            await live.refresh(folder.id)
+            #expect(live.state(folder.id).problem == .status(401))
+        }
+    }
+
+    @Test func changingTheAccessTokenAsksGitHubAfreshAndKeepsTheDots() async throws {
+        try await withFolder(.gitHub(.pullRequests, user: "octocat")) { live, folder, _ in
+            Server.answer(Self.search, .init(headers: ["ETag": "W/\"gh\""], body: Data("""
+            {"items": [{"html_url": "https://github.com/a/b/pull/7", "title": "Make it faster", "updated_at": "2026-11-02T00:00:00Z"}]}
+            """.utf8)))
+            live.gitHubToken = { nil }
+            await live.refresh(folder.id)
+            #expect(live.state(folder.id).validators.etag == "W/\"gh\"")
+            #expect(live.state(folder.id).next != nil)
+            #expect(live.unreadCount(folder.id) == 1)
+
+            live.gitHubToken = { "made-up-token" }
+            live.gitHubTokenChanged()
+            #expect(live.state(folder.id).validators == LiveRefresh.Validators())
+            #expect(live.state(folder.id).next == nil)
+            #expect(await until { Server.requests.count == 2 && !live.isRefreshing(folder.id) })
+            let asked = try #require(Server.requests.last)
+            #expect(asked.value(forHTTPHeaderField: "If-None-Match") == nil)
+            #expect(asked.value(forHTTPHeaderField: "Authorization") == "Bearer made-up-token")
+            #expect(live.unreadCount(folder.id) == 1)
+            #expect(titles(folder.id) == ["Make it faster"])
+        }
+    }
+
+    @Test func theAccessTokenIsKeptWithoutItsSpacesAndForgotten() {
+        defer { GitHubToken.set(nil) }
+        #expect(GitHubToken.token() == nil)
+        #expect(GitHubToken.set("  made-up-token\n"))
+        #expect(GitHubToken.token() == "made-up-token")
+        #expect(GitHubToken.set(" "))
+        #expect(GitHubToken.token() == nil)
     }
 
     /// Offline isn't the feed's fault: no failure counted, tried again soon.

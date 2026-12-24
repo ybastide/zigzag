@@ -1022,6 +1022,50 @@ struct SidebarRowMenuTests {
         }
     }
 
+    @Test func theLiveFolderSheetKeepsAnAccessTokenForGitHubAndForgetsAnEmptiedOne() throws {
+        let live = LiveFolders.shared
+        let fetcher = live.fetcher
+        defer { live.fetcher = fetcher; LiveFoldersTests.Server.reset(); GitHubToken.set(nil) }
+        let config = LiveFetcher.configuration(userAgent: "Lacet tests")
+        config.protocolClasses = [LiveFoldersTests.Server.self]
+        live.fetcher = LiveFetcher(configuration: config)
+        GitHubToken.set(nil)
+        try inWindow(["A"]) { controller, _, space in
+            let folder = try #require(Library.shared.addLiveFolder(named: "Mine", source: .gitHub(.pullRequests, user: "octocat"), limit: 10,
+                                                                   namedByFeed: false, in: space))
+            func all<T: NSView>(_ kind: T.Type, in view: NSView) -> [T] { view.subviews.flatMap { (($0 as? T).map { [$0] } ?? []) + all(kind, in: $0) } }
+            func note(_ sheet: FormSheet) -> String? { all(NSTextField.self, in: sheet).map { $0.stringValue }.first { $0.contains("Checks every") } }
+            func tokenField(_ sheet: FormSheet) throws -> FilledField { try #require(all(FilledField.self, in: sheet).first { $0.field is NSSecureTextField }) }
+
+            controller.editLiveFolder(folder.id)
+            let sheet = try #require(LiveFolderSheet.current)
+            sheet.layoutSubtreeIfNeeded()
+            let token = try tokenField(sheet)
+            #expect(!token.isHidden && token.stringValue.isEmpty)
+            #expect(note(sheet)?.hasPrefix("Open pull requests octocat opened in public repositories, newest activity first.") == true)
+            token.stringValue = " made-up-token "
+            sheet.revalidate()
+            #expect(note(sheet)?.hasPrefix("Open pull requests octocat opened in repositories your access token can read, newest activity first.") == true)
+            sheet.debugAnswer(true)
+            #expect(GitHubToken.token() == "made-up-token")
+
+            controller.editLiveFolder(folder.id)
+            let again = try #require(LiveFolderSheet.current)
+            let kept = try tokenField(again)
+            #expect(kept.stringValue == "made-up-token")
+            kept.stringValue = ""
+            again.debugAnswer(true)
+            #expect(GitHubToken.token() == nil)
+
+            // A feed has no use for it.
+            controller.newLiveFolder()
+            let fresh = try #require(LiveFolderSheet.current)
+            defer { fresh.close() }
+            fresh.layoutSubtreeIfNeeded()
+            #expect(try tokenField(fresh).isHidden)
+        }
+    }
+
     /// Every item of a drawn menu, submenus' too, with whether it has a picture.
     private func drawn(_ menu: NSMenu) -> [(title: String, pictured: Bool)] {
         func walk(_ entries: [MenuPanel.Entry]) -> [(title: String, pictured: Bool)] {

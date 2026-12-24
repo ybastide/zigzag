@@ -101,6 +101,7 @@ nonisolated enum LiveProblem: Codable, Equatable, Sendable {
     case unreachable
     case noSuchUser
     case rateLimited
+    case tokenRefused
 
     var message: String {
         switch self {
@@ -112,6 +113,7 @@ nonisolated enum LiveProblem: Codable, Equatable, Sendable {
         case .unreachable: String(localized: "The site can’t be reached.", comment: "Why a live folder couldn't refresh, in its menu in the sidebar, and under the address in the New Live Folder sheet.")
         case .noSuchUser: String(localized: "GitHub doesn’t know this username.", comment: "Why a live folder of GitHub pull requests or issues couldn't refresh, in its menu in the sidebar.")
         case .rateLimited: String(localized: "GitHub asked Zigzag to wait. It tries again later.", comment: "Why a live folder of GitHub pull requests or issues couldn't refresh, in its menu in the sidebar: too many requests.")
+        case .tokenRefused: String(localized: "GitHub refused the access token.", comment: "Why a live folder of GitHub pull requests or issues couldn't refresh, in its menu in the sidebar: the access token kept for GitHub is wrong, expired or revoked.")
         }
     }
 }
@@ -227,6 +229,15 @@ nonisolated final class LiveFetcher: Sendable {
             if over { dataTask.cancel() }
         }
 
+        /// A redirect to another site doesn't take the access token along.
+        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
+            var request = request
+            let (from, to) = (task.originalRequest?.url, request.url)
+            if to?.scheme != from?.scheme || to?.host() != from?.host() || to?.port != from?.port { request.setValue(nil, forHTTPHeaderField: "Authorization") }
+            completionHandler(request)
+        }
+
         func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
             let (continuation, result) = lock.withLock { () -> (CheckedContinuation<Result<(HTTPURLResponse, Data), Failure>, Never>?, Result<(HTTPURLResponse, Data), Failure>) in
                 defer { done = nil }
@@ -259,9 +270,12 @@ nonisolated enum LiveRefresh {
     static let feedAccept = "application/rss+xml, application/atom+xml, application/rdf+xml;q=0.9, application/xml;q=0.8, text/xml;q=0.8, */*;q=0.5"
 
     /// Off the main thread: a big feed or page takes a while to read.
-    @concurrent static func run(_ source: LiveSource, validators: Validators, limit: Int, fetcher: LiveFetcher, now: Date = Date()) async -> Outcome {
+    /// `gitHubToken` goes to GitHub's API with a GitHub list, and nowhere else.
+    @concurrent static func run(_ source: LiveSource, validators: Validators, limit: Int, fetcher: LiveFetcher, gitHubToken: String? = nil, now: Date = Date()) async -> Outcome {
         do throws(LiveFetcher.Failure) {
-            if let list = source.gitHub, let user = source.user { return try await gitHub(list, user: user, validators: validators, limit: limit, fetcher: fetcher, now: now) }
+            if let list = source.gitHub, let user = source.user {
+                return try await gitHub(list, user: user, validators: validators, limit: limit, fetcher: fetcher, token: gitHubToken, now: now)
+            }
             guard let address = source.feed ?? source.address else { return .failed(.notAFeed, retryAfter: nil) }
             // The validators belong to the feed, so they go only with it.
             var headers = ["Accept": feedAccept]
@@ -292,13 +306,16 @@ nonisolated enum LiveRefresh {
         }
     }
 
-    private static func gitHub(_ list: GitHubList, user: String, validators: Validators, limit: Int, fetcher: LiveFetcher, now: Date) async throws(LiveFetcher.Failure) -> Outcome {
+    private static func gitHub(_ list: GitHubList, user: String, validators: Validators, limit: Int, fetcher: LiveFetcher, token: String?,
+                               now: Date) async throws(LiveFetcher.Failure) -> Outcome {
         var headers = ["Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"]
         if let etag = validators.etag { headers["If-None-Match"] = etag }
+        if let token { headers["Authorization"] = "Bearer \(token)" }
         let response = try await fetcher.get(list.url(for: user, count: limit), headers: headers)
         if response.status == 304 { return .unchanged }
         // An unknown user fails the search's validation.
         if response.status == 422 { return .failed(.noSuchUser, retryAfter: nil) }
+        if response.status == 401, token != nil { return .failed(.tokenRefused, retryAfter: nil) }
         if let failure = failure(response, now: now) { return failure }
         guard let entries = GitHubList.entries(response.body) else { return .failed(.notAFeed, retryAfter: nil) }
         return .entries(entries, title: nil, feed: nil, validators: Self.validators(of: response))
@@ -352,6 +369,7 @@ final class LiveFolders {
     /// The time, for tests.
     var now: () -> Date = Date.init
     var isLowPower: () -> Bool = { ProcessInfo.processInfo.isLowPowerModeEnabled }
+    var gitHubToken: () -> String? = { GitHubToken.token() }
     private(set) var isOnline = true
     private var running: Set<UUID> = []
     private var timer: Timer?
@@ -458,6 +476,20 @@ final class LiveFolders {
         changed.send()
     }
 
+    /// Another access token, or none any more: every GitHub folder is fetched afresh now, and keeps its dots.
+    func gitHubTokenChanged() {
+        for folder in library.liveFolders where folder.live?.source.gitHub != nil {
+            guard var state = states[folder.id] else { continue }
+            state.validators = .init()
+            state.failures = 0
+            state.next = nil
+            states[folder.id] = state
+        }
+        save()
+        changed.send()
+        refreshDue()
+    }
+
     /// Fetches the folder's source and fills it with what came.
     func refresh(_ folderID: UUID) async {
         guard let live = library.folder(folderID)?.live, live.source.isComplete, running.insert(folderID).inserted else { return }
@@ -465,7 +497,8 @@ final class LiveFolders {
         let before = state(folderID)
         let space = library.spaces.first { $0.folders?.contains { $0.id == folderID } == true }?.id
         let outcome = await LiveRefresh.run(live.source, validators: before.validators, limit: live.limit,
-                                            fetcher: fetcher(for: space.map(library.profileID(ofSpace:))), now: now())
+                                            fetcher: fetcher(for: space.map(library.profileID(ofSpace:))),
+                                            gitHubToken: live.source.gitHub == nil ? nil : gitHubToken(), now: now())
         running.remove(folderID)
         // Edited or deleted while it was fetching: what came is for a source it no longer has.
         guard let current = library.folder(folderID)?.live, current.source == live.source else { changed.send(); return }

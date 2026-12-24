@@ -1,4 +1,5 @@
 import Foundation
+import Security
 
 /// What a feed says, read by `LiveFeedParser`: its name and its entries, newest first.
 nonisolated struct LiveFeed: Equatable, Sendable {
@@ -468,5 +469,66 @@ nonisolated enum GitHubList: String, Codable, CaseIterable, Sendable {
             return LiveFeed.Entry(key: url.absoluteString, url: url, title: FeedText.title(item.title) ?? FeedText.fallbackTitle(for: url),
                                   date: item.updated_at.flatMap(FeedDates.parse))
         })
+    }
+}
+
+/// The access token GitHub lists are asked for with, so they include private repositories. In the Keychain: only this
+/// Mac's, never synced, and never in a backup. Debug copies on a test vault keep it apart from yours.
+nonisolated enum GitHubToken {
+    private static var service: String {
+        #if DEBUG
+        if let label = PasswordStore.testVaultLabel { return "app.zigzag.github-token \(label)" }
+        #endif
+        return "app.zigzag.github-token"
+    }
+
+    #if DEBUG
+    /// The memory test vault: held for this run, never the Keychain.
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var memory: String?
+    private static var inMemory: Bool { PasswordStore.testVaultLabel == "Zigzag Test memory" }
+    #endif
+
+    static func token() -> String? {
+        #if DEBUG
+        if inMemory { return lock.withLock { memory } }
+        #endif
+        var query = query
+        query[kSecReturnData] = true
+        query[kSecMatchLimit] = kSecMatchLimitOne
+        var found: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &found) == errSecSuccess, let data = found as? Data else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    /// Keeps it without the spaces around it, or removes it when nothing is left. False when the Keychain refused.
+    @discardableResult
+    static func set(_ token: String?) -> Bool {
+        let token = token.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.flatMap { $0.isEmpty ? nil : $0 }
+        #if DEBUG
+        if inMemory { lock.withLock { memory = token }; return true }
+        #endif
+        guard let token else {
+            let status = SecItemDelete(query as CFDictionary)
+            return status == errSecSuccess || status == errSecItemNotFound
+        }
+        let data = Data(token.utf8)
+        var status = SecItemUpdate(query as CFDictionary, [kSecValueData: data] as CFDictionary)
+        if status == errSecItemNotFound {
+            var item = query
+            item[kSecValueData] = data
+            item[kSecAttrAccessible] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            item[kSecAttrSynchronizable] = false
+            status = SecItemAdd(item as CFDictionary, nil)
+        }
+        return status == errSecSuccess
+    }
+
+    private static var query: [CFString: Any] {
+        [kSecClass: kSecClassGenericPassword,
+         kSecAttrService: service,
+         kSecAttrAccount: "live-folders",
+         kSecUseDataProtectionKeychain: true,
+         kSecAttrAccessGroup: PasswordStore.accessGroup]
     }
 }
