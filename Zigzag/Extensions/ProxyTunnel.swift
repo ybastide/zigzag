@@ -249,78 +249,27 @@ nonisolated final class ProxyTunnel: @unchecked Sendable {
     }
 
     private static let tooLarge = ProxyFailure.script("The PAC script is over 8 MB")
-    private static func answered(_ status: Int) -> ProxyFailure { .script("Couldn't fetch the PAC script: HTTP \(status)") }
 
-    /// The script at `url`. The app itself may load plain http only in pages and from this network (Info.plist), so a
-    /// script there, a company's usual kind of address for one, is read over a connection of its own.
-    private static func fetch(_ url: URL) async throws -> Data {
+    /// The script at `url`. Over plain http, only from this Mac or its network (Info.plist): elsewhere, anyone on the
+    /// way could replace it and choose the proxy pages go through.
+    static func fetch(_ url: URL) async throws -> Data {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 10
         configuration.timeoutIntervalForResource = 15
-        var url = url
-        for _ in 0..<10 {
-            guard url.scheme?.lowercased() == "http" else {
-                let session = URLSession(configuration: configuration)
-                defer { session.finishTasksAndInvalidate() }
-                let (bytes, response) = try await session.bytes(from: url)
-                if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) { throw answered(http.statusCode) }
-                // Stopped as soon as it's over the limit, not after it has all arrived.
-                guard response.expectedContentLength <= maxScriptSize else { bytes.task.cancel(); throw tooLarge }
-                var body = Data()
-                for try await byte in bytes {
-                    body.append(byte)
-                    if body.count > maxScriptSize { bytes.task.cancel(); throw tooLarge }
-                }
-                return body
-            }
-            switch try await plainAnswer(from: url) {
-            case .body(let body): return body
-            case .moved(let next): url = next
-            }
+        let session = URLSession(configuration: configuration)
+        defer { session.finishTasksAndInvalidate() }
+        let (bytes, response) = try await session.bytes(from: url)
+        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            throw ProxyFailure.script("Couldn't fetch the PAC script: HTTP \(http.statusCode)")
         }
-        throw URLError(.httpTooManyRedirects)
-    }
-
-    enum PlainAnswer: Equatable { case body(Data), moved(URL) }
-
-    /// What a plain http address answers, asked as HTTP/1.0 so the body comes as it is, ending with the connection.
-    static func plainAnswer(from url: URL, timeout: TimeInterval = 15) async throws -> PlainAnswer {
-        guard let host = url.host(percentEncoded: false), !host.isEmpty,
-              let port = NWEndpoint.Port(rawValue: UInt16(exactly: url.port ?? 80) ?? 0), port != 0 else { throw URLError(.badURL) }
-        let queue = DispatchQueue(label: "zigzag-proxy-script-fetch", qos: .userInitiated)
-        let link = ProxyLink(NWConnection(host: NWEndpoint.Host(host), port: port, using: .tcp), queue: queue)
-        let late = ProxyOnce()
-        queue.asyncAfter(deadline: .now() + timeout) { if late.claim() { link.cancel() } }
-        defer { _ = late.claim(); link.cancel() }
-        do {
-            try await link.open(timeout: min(timeout, 10))
-            let path = url.path(percentEncoded: true), query = url.query(percentEncoded: true).map { "?\($0)" } ?? ""
-            let name = (host.contains(":") ? "[\(host)]" : host) + (url.port.map { ":\($0)" } ?? "")
-            try await link.send(Data("GET \(path.isEmpty ? "/" : path)\(query) HTTP/1.0\r\nHost: \(name)\r\nAccept: */*\r\nConnection: close\r\n\r\n".utf8))
-            var (head, body) = try await link.readHead()
-            let lines = head.components(separatedBy: "\r\n")
-            func field(_ name: String) -> String? {
-                lines.dropFirst().first { $0.lowercased().hasPrefix(name + ":") }.map { $0.dropFirst(name.count + 1).trimmingCharacters(in: .whitespaces) }
-            }
-            let status = lines[0].split(separator: " ").dropFirst().first.flatMap { Int($0) } ?? 0
-            if [301, 302, 303, 307, 308].contains(status), let next = field("location").flatMap({ URL(string: $0, relativeTo: url)?.absoluteURL }),
-               ["http", "https"].contains(next.scheme?.lowercased()) { return .moved(next) }
-            guard (200..<300).contains(status) else { throw answered(status) }
-            let length = field("content-length").flatMap { Int($0) }
-            guard length ?? 0 <= maxScriptSize else { throw tooLarge }
-            while length.map({ body.count < $0 }) ?? true {
-                let (data, done) = try await link.receive()
-                if let data { body += data }
-                guard body.count <= maxScriptSize else { throw tooLarge }
-                if done || data == nil { break }
-            }
-            if let length, body.count < length { throw URLError(.networkConnectionLost) }
-            return .body(length.map { Data(body.prefix($0)) } ?? body)
-        } catch let failure as ProxyFailure {
-            throw failure
-        } catch {
-            throw late.isClaimed ? URLError(.timedOut) : error
+        // Stopped as soon as it's over the limit, not after it has all arrived.
+        guard response.expectedContentLength <= maxScriptSize else { bytes.task.cancel(); throw tooLarge }
+        var body = Data()
+        for try await byte in bytes {
+            body.append(byte)
+            if body.count > maxScriptSize { bytes.task.cancel(); throw tooLarge }
         }
+        return body
     }
 
     // MARK: One connection

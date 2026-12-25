@@ -354,11 +354,13 @@
   Test: ProfileProxyTests.anExtensionsProxyStaysOnThroughItsUpdate
   Test: ProfileProxyTests.anExtensionsProxyStaysOnWhenItsAccessChanges
   Test: ExtensionFolderTests.reloadKeepsItsProxyOn
-- An extension's `proxy.settings.set` with a PAC script (`pacScript.data`, or a `pacScript.url` over http, https or data) → its profile's pages go directly or through the HTTP, HTTPS, SOCKS4 or SOCKS5 proxy the script names for each host, the next entry tried when one is down; loopback (localhost and its subdomains, 127.0.0.0/8, ::1) goes directly, as in Chrome; other profiles' pages don't use it; turned off → gone at once.
+- An extension's `proxy.settings.set` with a PAC script (`pacScript.data`, or a `pacScript.url` over https or data, or over http on this Mac or its network) → its profile's pages go directly or through the HTTP, HTTPS, SOCKS4 or SOCKS5 proxy the script names for each host, the next entry tried when one is down; loopback (localhost and its subdomains, 127.0.0.0/8, ::1) goes directly, as in Chrome; other profiles' pages don't use it; turned off → gone at once.
   Test: ProxyTunnelTests.eachHostGoesWhereTheScriptSays
   Test: ProxyTunnelTests.aScriptFetchedFromAURLRuns
-  Test: ProxyTunnelTests.aScriptAtAPlainHTTPAddressIsRead
+  Test: ProxyTunnelTests.aScriptAtAPlainHTTPAddressHereIsRead
   Test: ProxyTunnelTests.loopbackGoesDirectly
+- A `pacScript.url` over plain http anywhere else → not fetched, as someone on the way could replace the script; the extension is told why.
+  Test: ProxyTunnelTests.aScriptAtAPlainHTTPAddressElsewhereIsRefused
 - A proxy a PAC script names that can't be reached → tried last for 5 minutes, or until the network changes; one that answers but won't reach the site, or breaks off after the tunnel opened → that page fails, nothing else is tried and the proxy isn't marked down; an HTTP or HTTPS one that wants a sign-in → the extension's `onAuthRequired` listeners are asked as for a fixed proxy, and the answer is sent.
   Test: ProxyTunnelTests.aProxyThatRefusesTheSiteIsNotMarkedDown
   Test: ProxyTunnelTests.aNetworkChangeGivesAProxyAnotherChance

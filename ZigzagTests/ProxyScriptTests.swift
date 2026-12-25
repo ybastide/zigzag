@@ -460,19 +460,16 @@ struct ProxyTunnelTests {
         #expect(a.requests.contains("CONNECT u.zigzag-test.invalid:80 HTTP/1.1"))
     }
 
-    /// A script at a plain http address, which the app's own rules keep URLSession from, is read whole and as it is, a
-    /// redirect followed; an answer that isn't one, or is cut short, is a failure.
-    @Test func aScriptAtAPlainHTTPAddressIsRead() async throws {
+    /// A script at a plain http address on this Mac is read whole and as it is, a redirect followed; an answer that
+    /// isn't one is a failure.
+    @Test func aScriptAtAPlainHTTPAddressHereIsRead() async throws {
         let script = "function FindProxyForURL() { return 'DIRECT'; } // é"
         let pac = try await PacServer(script: script, failing: 0), busy = try await PacServer(script: script, failing: 1)
         defer { pac.stop(); busy.stop() }
-        let old = try #require(URL(string: "http://127.0.0.1:\(pac.port)/old"))
-        guard case .moved(let next) = try await ProxyTunnel.plainAnswer(from: old) else { Issue.record("not sent on"); return }
-        #expect(next.absoluteString == "http://127.0.0.1:\(pac.port)/proxy.pac?v=2")
-        #expect(try await ProxyTunnel.plainAnswer(from: next) == .body(Data(script.utf8)))
-        #expect(pac.lines == ["GET /proxy.pac?v=2 HTTP/1.0"])
+        #expect(try await ProxyTunnel.fetch(URL(string: "http://127.0.0.1:\(pac.port)/old")!) == Data(script.utf8))
+        #expect(pac.lines.last?.hasPrefix("GET /proxy.pac?v=2 ") == true)
         await #expect(throws: ProxyFailure.script("Couldn't fetch the PAC script: HTTP 503")) {
-            try await ProxyTunnel.plainAnswer(from: URL(string: "http://127.0.0.1:\(busy.port)/")!)
+            try await ProxyTunnel.fetch(URL(string: "http://127.0.0.1:\(busy.port)/")!)
         }
         // From the start, through the tunnel.
         let a = try await ProfileProxyTests.LocalProxy()
@@ -483,6 +480,14 @@ struct ProxyTunnelTests {
         defer { tunnel.stop() }
         #expect(try await fetch("u.zigzag-test.invalid:80", through: tunnel).1.contains("<title>through</title>"))
         #expect(a.requests.contains("CONNECT u.zigzag-test.invalid:80 HTTP/1.1"))
+    }
+
+    /// Elsewhere, anyone on the way could replace a script that comes over plain http: refused before it's asked for.
+    @Test func aScriptAtAPlainHTTPAddressElsewhereIsRefused() async throws {
+        let error = await #expect(throws: URLError.self) {
+            try await ProxyTunnel.fetch(URL(string: "http://pac.zigzag-test.invalid/proxy.pac")!)
+        }
+        #expect(error?.code == .appTransportSecurityRequiresSecureConnection)
     }
 
     /// A proxy that couldn't be reached is tried first again once the network changed, as after waking the Mac.
