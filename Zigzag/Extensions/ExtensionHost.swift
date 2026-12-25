@@ -1826,10 +1826,11 @@ struct ExtensionUse {
 
 @available(macOS 15.4, *)
 extension ExtensionHost: WKWebExtensionControllerDelegate {
-    /// WebKit made an extension's background view, and claims the foreground for its process right after this returns.
-    /// With no process yet, that claim is lost and macOS runs the background at its lowest priority.
+    /// WebKit claims the foreground for a new background's process right after this returns. With no process yet, the claim is
+    /// lost and macOS runs it at its lowest priority, too slow on a busy Mac for a page waiting on a password manager.
     @objc(_webExtensionController:didCreateBackgroundWebView:forExtensionContext:)
     func webExtensionController(_ controller: WKWebExtensionController, didCreateBackgroundWebView webView: WKWebView, forExtensionContext extensionContext: WKWebExtensionContext) {
+        guard PasswordManagers.includes(extensionContext.uniqueIdentifier, in: profileID) else { return }
         // A script starts the process at once.
         webView.evaluateJavaScript("0", completionHandler: nil)
     }

@@ -713,6 +713,14 @@ enum PasswordManagers {
         return listed(among: Array(ids), claimed: claimed, chosen: chosen, name: { name(of: $0, in: profile) }, known: known)
     }
 
+    /// Whether an extension counts as one in a profile: known, chosen, or turned the browser's saving off.
+    static func includes(_ id: String, in profile: UUID, defaults: UserDefaults = .standard) -> Bool {
+        if known[id] != nil || id == PasswordFiller.chosenManager(in: profile, defaults: defaults)
+            || PasswordSavingClaims.claimants(in: profile, defaults: defaults).contains(id) { return true }
+        guard let path = ExtensionStore.package(id)?.unpackedPath else { return false }
+        return safariName(appexAt: URL(fileURLWithPath: path)) != nil
+    }
+
     /// The name people know it by: the known one, else what its manifest says.
     static func name(of id: String, in profile: Profile) -> String {
         if let name = known[id] { return name }

@@ -506,6 +506,42 @@ struct ProfileChoiceTests {
         #expect(claimed().isEmpty)
     }
 
+    @Test func anExtensionIsAPasswordManagerWhenKnownChosenOrSavingIsOffByIt() throws {
+        let suite = "ProfileChoiceTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removeScratchSuite(suite) }
+        let work = UUID(), vault = "vault-extension"
+        func includes(_ id: String, in profile: UUID) -> Bool { PasswordManagers.includes(id, in: profile, defaults: defaults) }
+        #expect(PasswordManagers.known.keys.allSatisfy { includes($0, in: work) })
+        #expect(!includes(vault, in: work))
+        PasswordSavingClaims.set(false, by: vault, in: work, defaults: defaults)
+        #expect(includes(vault, in: work))
+        #expect(!includes(vault, in: UUID()))
+        PasswordSavingClaims.clear(by: vault, in: work, defaults: defaults)
+        #expect(!includes(vault, in: work))
+        PasswordFiller.useManager(vault, in: work, saves: true, fills: true, defaults: defaults)
+        #expect(includes(vault, in: work))
+        #expect(!includes(vault, in: UUID()))
+    }
+
+    @Test func aSafariExtensionIsAPasswordManagerByItsApp() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("zigzag-appex-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        func installed(_ bundleID: String) throws -> String {
+            let url = folder.appendingPathComponent("\(bundleID).appex", isDirectory: true)
+            try FileManager.default.createDirectory(at: url.appendingPathComponent("Contents"), withIntermediateDirectories: true)
+            let plist: [String: Any] = ["CFBundleIdentifier": bundleID, "CFBundlePackageType": "XPC!"]
+            try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0).write(to: url.appendingPathComponent("Contents/Info.plist"))
+            let id = ExtensionStore.unpackedID(for: url)
+            ExtensionStore.save(ExtensionStore.Package(version: "1.0", unpackedPath: url.path), for: id)
+            return id
+        }
+        let dashlane = try installed("com.dashlane.dashlanephonefinal.safari-extension"), other = try installed("com.underpassapp.StopTheMadness.extension")
+        defer { for id in [dashlane, other] { try? FileManager.default.removeItem(at: ExtensionStore.folder(for: id)) } }
+        #expect(PasswordManagers.includes(dashlane, in: UUID()))
+        #expect(!PasswordManagers.includes(other, in: UUID()))
+    }
+
     @Test func passwordSavingReadsWhoControlsIt() throws {
         let suite = "ProfileChoiceTests.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
