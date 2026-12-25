@@ -1323,13 +1323,13 @@ struct PanelPolishShots {
             return NSRect(x: CGFloat(f.0) / 2 - origin.x, y: CGFloat(f.2) / 2 - origin.y, width: CGFloat(f.1 - f.0 + 1) / 2, height: CGFloat(f.3 - f.2 + 1) / 2)
         }
         func box(_ rect: NSRect, _ threshold: CGFloat) throws -> NSRect { try #require(scan(rect, threshold), "\(name) nothing drawn in \(rect)") }
-        // The icon's art by its own pixels: its blue, not the gray shadow macOS draws round it on a light card, nor the
-        // card, which in dark mode is near the art's dark navy.
+        // The icon's art by its own pixels: its green, not the gray shadow macOS draws round it on a light card, nor the
+        // card, which in dark mode is near the art's dark green.
         let art = try #require({ () -> NSRect? in
             let r = icon.convert(icon.bounds, to: panel).insetBy(dx: -2, dy: -2)
             var found: (Int, Int, Int, Int)?
             for y in Int((origin.y + r.minY) * 2)..<Int((origin.y + r.maxY) * 2) { for x in Int((origin.x + r.minX) * 2)..<Int((origin.x + r.maxX) * 2) {
-                guard let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB), c.blueComponent - c.redComponent > 0.1 else { continue }
+                guard let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB), c.greenComponent - c.redComponent > 0.1 else { continue }
                 if let f = found { found = (min(f.0, x), max(f.1, x), min(f.2, y), max(f.3, y)) } else { found = (x, x, y, y) }
             } }
             return found.map { NSRect(x: CGFloat($0.0) / 2 - origin.x, y: CGFloat($0.2) / 2 - origin.y, width: CGFloat($0.1 - $0.0 + 1) / 2, height: CGFloat($0.3 - $0.2 + 1) / 2) }
@@ -1366,7 +1366,13 @@ struct PanelPolishShots {
         let gaps = ["art to title": words.minY - art.maxY, "title to message": lines.minY - words.maxY,
                     "message to buttons": min(cancelBox.minY, quitBox.minY) - lines.maxY]
         #expect(abs(gaps["art to title", default: 0] - 14) <= 0.5, "\(name) \(gaps)")
-        #expect(abs(gaps["title to message", default: 0] - 4) <= 0.5, "\(name) \(gaps)")
+        // 4 from a hanging letter, so more under a title with none.
+        let titleFont = try #require(title.font)
+        func foot(_ text: String) -> CGFloat {
+            CTLineGetBoundsWithOptions(CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [.font: titleFont])), .useGlyphPathBounds).minY
+        }
+        let hang = max(0, ((foot(title.stringValue) - foot("g")) * 2).rounded() / 2)
+        #expect(abs(gaps["title to message", default: 0] - 4 - hang) <= 0.5, "\(name) \(gaps) \(hang)")
         #expect(abs(gaps["message to buttons", default: 0] - 20) <= 0.5, "\(name) \(gaps)")
         // The message's secondary ink at least 4.5:1 on the card.
         var ink = NSColor.black
