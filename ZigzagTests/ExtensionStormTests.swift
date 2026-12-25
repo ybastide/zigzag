@@ -306,13 +306,13 @@ struct ExtensionStormTests {
     }
 }
 
-/// An extension's background, up in a profile's own host, isn't left at the priority macOS gives background work.
+/// A password manager's background, up in a profile's own host, isn't left at the priority macOS gives background work.
 /// Skipped where WebKit doesn't say what it claims: asking there raises.
 @MainActor
 @Suite(.enabled(if: WKWebView.instancesRespond(to: NSSelectorFromString("_processAssertionTypeForTesting"))
     && WKWebExtensionContext.instancesRespond(to: NSSelectorFromString("_backgroundWebView"))))
 struct ExtensionBackgroundTests {
-    private func withBackground(_ background: String, files: [String: String], _ body: (WKWebView) async throws -> Void) async throws {
+    private func withBackground(_ background: String, files: [String: String], id: String = "nngceckbapebfimnlniiiahkandclblb", _ body: (WKWebView) async throws -> Void) async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("background-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -321,6 +321,7 @@ struct ExtensionBackgroundTests {
             try Data(text.utf8).write(to: folder.appendingPathComponent(name))
         }
         let context = WKWebExtensionContext(for: try await WKWebExtension(resourceBaseURL: folder))
+        context.uniqueIdentifier = id
         let profile = Profile(id: UUID())
         defer { try? FileManager.default.removeItem(at: profile.folder) }
         while !profile.extensions.finishedLoading { await Task.yield() }
@@ -350,6 +351,14 @@ struct ExtensionBackgroundTests {
             #expect(ran == "ran")
             let claim = try await claim(on: background)
             #expect(claim == "foreground")
+        }
+    }
+
+    /// Fails once WebKit keeps its own claim: starting the process for password managers can go then.
+    @Test func anotherExtensionsBackgroundIsLeftToWebKit() async throws {
+        try await withBackground(#"{"service_worker":"background.js"}"#, files: ["background.js": "chrome.runtime.onMessage.addListener(() => {});"], id: "not-a-password-manager") { background in
+            let claim = try await claim(on: background)
+            #expect(claim == "background")
         }
     }
 }
