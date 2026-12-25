@@ -439,6 +439,9 @@
       }
     }
 
+    let inBackground = isWorker;
+    try { inBackground = inBackground || (typeof api.extension.getBackgroundPage === 'function' && api.extension.getBackgroundPage() === globalThis); } catch (e) {}
+
     // cookies.onChanged: WebKit calls listeners with nothing, where Chrome says which cookie changed and why, and
     // extensions read it straight away (Grammarly). Kondo waits for LinkedIn's sign-in cookie to arrive, so adding an
     // account never finished. Here the extension's cookies are looked at again on each call, and its listeners hear
@@ -454,25 +457,59 @@
       let seen = null;
       let looking = false;
       let again = false;
+      // A cookie change wakes a background WebKit put to sleep, which has no last look of its own to compare with: Kondo
+      // slept through a slow LinkedIn sign-in. So Zigzag keeps the background's, in memory (BridgeCookieLooks), as a
+      // digest of each cookie.
+      const looks = inBackground ? globalThis.__zigzagCookieLooks : null;
+      const digest = (cookie) => {
+        let a = 0xdeadbeef, b = 0x41c6ce57;
+        for (const letter of JSON.stringify(cookie)) {
+          a = Math.imul(a ^ letter.codePointAt(0), 2654435761);
+          b = Math.imul(b ^ letter.codePointAt(0), 1597334677);
+        }
+        return (a >>> 0).toString(36) + (b >>> 0).toString(36);
+      };
+      let unkept = null;
+      // Changes since the look Zigzag has, sent together: a page can change dozens of cookies as it loads.
+      const keep = (changes) => {
+        if (!looks) return;
+        if (!unkept) {
+          unkept = {};
+          setTimeout(() => { const sent = unkept; unkept = null; looks.keep(sent).catch(() => {}); }, 1000);
+        }
+        for (const [id, cookie] of changes) unkept[id] = cookie ? digest(cookie) : null;
+      };
+      // All that's known of a cookie from before the background slept.
+      const named = (id) => { const [storeId, domain, path, name] = id.split('\u0001'); return { storeId, domain, path, name, value: '' }; };
       const look = () => {
         if (looking) { again = true; return; }
         looking = true;
-        Promise.resolve(allCookies ? allCookies({}) : []).then((list) => {
+        Promise.all([allCookies ? allCookies({}) : [], seen || !looks ? null : looks.last().catch(() => null)]).then(([list, kept]) => {
           const now = new Map((list || []).map((cookie) => [key(cookie), cookie]));
-          const before = seen;
+          const awake = seen;
           seen = now;
-          if (!before) return;
-          for (const [id, cookie] of before) {
+          const before = awake || (kept && new Map(Object.entries(kept)));
+          if (!before) { keep(now); return; }
+          const changes = new Map();
+          for (const [id, was] of before) {
             const after = now.get(id);
+            const cookie = awake ? was : named(id);
             if (!after) {
               const expired = typeof cookie.expirationDate === 'number' && cookie.expirationDate * 1000 <= Date.now();
+              changes.set(id, null);
               tell({ removed: true, cookie, cause: expired ? 'expired' : 'explicit' });
-            } else if (JSON.stringify(after) !== JSON.stringify(cookie)) {
+            } else if (awake ? JSON.stringify(after) !== JSON.stringify(was) : digest(after) !== was) {
+              changes.set(id, after);
               tell({ removed: true, cookie, cause: 'overwrite' });
               tell({ removed: false, cookie: after, cause: 'explicit' });
             }
           }
-          for (const [id, cookie] of now) if (!before.has(id)) tell({ removed: false, cookie, cause: 'explicit' });
+          for (const [id, cookie] of now) {
+            if (before.has(id)) continue;
+            changes.set(id, cookie);
+            tell({ removed: false, cookie, cause: 'explicit' });
+          }
+          if (changes.size) keep(changes);
         }, () => {}).finally(() => {
           looking = false;
           if (again) { again = false; look(); }
@@ -531,8 +568,6 @@
     // (ExtensionHost). Zotero's click saves the page and shows its progress inside it, so its options page opened on
     // every save (#735). The background tells Zigzag while it listens for clicks; that click is then left to it.
     const actionClicks = globalThis.__zigzagActionClicks;
-    let inBackground = isWorker;
-    try { inBackground = inBackground || (typeof api.extension.getBackgroundPage === 'function' && api.extension.getBackgroundPage() === globalThis); } catch (e) {}
     if (actionClicks && inBackground) {
       const clickListeners = new Set();
       const tell = (on) => { try { actionClicks.listening(on).catch(() => {}); } catch (e) {} };
@@ -584,13 +619,15 @@
     }
 
     const permissions = api.permissions;
-    // Native messaging a manifest lists as optional: WebKit grants it to every extension for Zigzag's bridge, so it
-    // answered held, and Bitwarden never asked for it and was refused its app (#484). It's held only as the person
-    // allowed it, asked for with Zigzag's sheet (bridge.js); the rest of a question is still WebKit's.
-    const NATIVE = 'nativeMessaging';
-    const nativeHosts = () => globalThis.__zigzagNativeHosts;
-    const namesNative = (asked) => !!asked && Array.isArray(asked.permissions) && asked.permissions.includes(NATIVE);
-    const withoutNative = (asked) => Object.assign({}, asked, { permissions: asked.permissions.filter((name) => name !== NATIVE) });
+    // Permissions a manifest lists as optional that Zigzag's bridge answers for (bridge.js). WebKit refuses to ask for
+    // one it doesn't know ("downloads"), so Violentmonkey's could never be turned on; native messaging it grants to
+    // every extension for the bridge, so Bitwarden never asked and was refused its app (#484). They're held only as
+    // the person allowed them, asked for with Zigzag's sheet, with the other permissions of the same question; the
+    // sites are still WebKit's.
+    const zigzags = () => globalThis.__zigzagPermissions;
+    const listed = (asked) => (asked && Array.isArray(asked.permissions) ? asked.permissions : []);
+    const answeredByZigzag = (asked) => (zigzags() ? listed(asked).filter((name) => zigzags().names.includes(name)) : []);
+    const without = (asked, names) => Object.assign({}, asked, { permissions: listed(asked).filter((name) => !names.includes(name)) });
     const asksNothing = (asked) => !asked.permissions.length && !(Array.isArray(asked.origins) && asked.origins.length);
     const answering = (answer, callback, failed = false) => {
       if (typeof callback !== 'function') return answer;
@@ -600,23 +637,22 @@
     if (permissions && typeof permissions.request === 'function') {
       const request = permissions.request.bind(permissions);
       setMember(['permissions'], 'request', (...args) => {
-        const hosts = nativeHosts();
-        if (!hosts || !namesNative(args[0])) return request(...args);
-        const rest = withoutNative(args[0]);
+        if (!answeredByZigzag(args[0]).length) return request(...args);
+        const sites = Object.assign({}, args[0], { permissions: [] });
         return answering((async () => {
-          if (!asksNothing(rest) && !(await request(rest))) return false;
-          return (await hosts.request()) === true;
+          if (!asksNothing(sites) && !(await request(sites))) return false;
+          return (await zigzags().request(args[0].permissions)) === true;
         })(), args[1]);
       });
     }
     if (permissions && typeof permissions.remove === 'function') {
       const remove = permissions.remove.bind(permissions);
       setMember(['permissions'], 'remove', (...args) => {
-        const hosts = nativeHosts();
-        if (!hosts || !namesNative(args[0])) return remove(...args);
-        const rest = withoutNative(args[0]);
+        const names = answeredByZigzag(args[0]);
+        if (!names.length) return remove(...args);
+        const rest = without(args[0], names);
         return answering((async () => {
-          const removed = (await hosts.remove()) === true;
+          const removed = (await zigzags().remove(names)) === true;
           return asksNothing(rest) ? removed : (await remove(rest)) && removed;
         })(), args[1]);
       });
@@ -624,12 +660,12 @@
     if (permissions && typeof permissions.getAll === 'function') {
       const getAll = permissions.getAll.bind(permissions);
       setMember(['permissions'], 'getAll', (...args) => {
-        const hosts = nativeHosts();
-        if (!hosts) return getAll(...args);
+        if (!zigzags()) return getAll(...args);
         return answering((async () => {
+          const { names, held } = zigzags();
           const all = await getAll();
-          if (!all || !Array.isArray(all.permissions) || !all.permissions.includes(NATIVE) || (await hosts.held()) === true) return all;
-          return withoutNative(all);
+          if (!all || !Array.isArray(all.permissions)) return all;
+          return Object.assign({}, all, { permissions: without(all, names).permissions.concat(await held(names)) });
         })(), args[0], null);
       });
     }
@@ -645,10 +681,11 @@
         const answer = (async () => {
           let query = Object.assign({}, asked);
           let held = true;
-          const hosts = nativeHosts();
-          if (hosts && namesNative(query)) {
-            if ((await hosts.held()) !== true) return false;
-            query = withoutNative(query);
+          const names = answeredByZigzag(query);
+          if (names.length) {
+            const allowed = await zigzags().held(names);
+            if (!names.every((name) => allowed.includes(name))) return false;
+            query = without(query, names);
             if (asksNothing(query)) return true;
           }
           for (let tries = 0; ; tries++) {
@@ -1361,6 +1398,23 @@
         }
         const result = Promise.resolve(call(...args)).then((value) => (name === 'getCurrent' && (value === null || inPopup()) ? undefined : filled(value)))
           .then((value) => (keeps && Array.isArray(value) ? value.filter(keeps) : value));
+        if (!callback) return result;
+        result.then((value) => callback(value), () => call(...args, callback));
+        return undefined;
+      });
+    }
+
+    // The tabs that come with a window (`populate`) say the same.
+    for (const name of ['getAll', 'get', 'getCurrent', 'getLastFocused']) {
+      const original = api.windows && api.windows[name];
+      if (typeof original !== 'function') continue;
+      const call = original.bind(api.windows);
+      setMember(['windows'], name, (...args) => {
+        const callback = typeof args[args.length - 1] === 'function' ? args.pop() : null;
+        const result = Promise.resolve(call(...args)).then(async (value) => {
+          await filled([].concat(value).flatMap((window) => (window && window.tabs) || []));
+          return value;
+        });
         if (!callback) return result;
         result.then((value) => callback(value), () => call(...args, callback));
         return undefined;

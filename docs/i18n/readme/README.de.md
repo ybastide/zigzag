@@ -104,7 +104,7 @@ Unter [Datenschutz](#datenschutz) steht alles, womit Zigzag sich von selbst verb
 | **Downloads** | Schicke Dateien eines Typs in einen eigenen Ordner oder öffne sichere wie PDFs, sobald sie gesichert sind. Regeln übergeben einen Link oder einen Download an eine App, ein Skript oder einen Download-Manager wie aria2, nachdem sie dich gefragt haben. Siehe [docs/download-rules.md](../../../docs/download-rules.md). |
 | **Automation** | AppleScript, Kurzbefehle und `osascript` können Tabs auflisten und öffnen und Seiten lesen, in der Form, wie Safari und Chrome sie annehmen. Siehe [docs/automation.md](../../../docs/automation.md). |
 | **KI-Apps** | Aus, bis du es einschaltest: KI-Apps auf deinem Mac können deine Tabs über MCP nutzen, nie private Fenster oder Passwörter. Siehe [docs/automation.md](../../../docs/automation.md#ai-apps-mcp). |
-| **Deine Daten** | „Ablage“ › „Deine Daten exportieren …“ sichert deine Lesezeichen als Standard-HTML-Datei, die jeder Browser importiert, und ein vollständiges Zigzag-Backup, das du auf einem anderen Mac wiederherstellen kannst. |
+| **Deine Daten** | „Ablage“ › „Deine Daten exportieren …“ sichert deine fixierten Tabs und Favoriten als Standard-HTML-Datei, die jeder Browser importiert, und ein vollständiges Zigzag-Backup samt Lesezeichen, das du auf einem anderen Mac wiederherstellen kannst. |
 | **Sprachen** | Englisch, Vereinfachtes Chinesisch, Traditionelles Chinesisch, Japanisch, Koreanisch, Deutsch, Französisch, Italienisch, Spanisch, Brasilianisches Portugiesisch, Russisch, Niederländisch, Polnisch und Türkisch. |
 | **Und** | Reader, PDF-Viewer, Handoff auf dein iPhone, iPad oder einen anderen Mac, Bildschirmfoto eines Bereichs, eines Teils der Seite oder der ganzen Seite (⇧⌘2), Übersetzung auf dem Gerät, „Auf Seite suchen“ mit Markierung jedes Treffers, ein Menü „Verlauf“ mit „Zuletzt geschlossen“ und den letzten sieben Tagen, ein Standard-Seitenzoom, eine Adressleiste über der Seite, wenn du eine haben möchtest, Bild-in-Bild, private Fenster, Web-Inspektor. |
 
@@ -116,6 +116,7 @@ Es ist mein Alltagsbrowser, aber Zigzag ist jung, und du wirst Fehler finden. Wa
 - Space-Symbole kommen nicht aus Arc mit; wähle sie in Zigzag neu aus. Space-Farben werden als nächstliegende Zigzag-Farbe übernommen.
 - Keine Easels oder Notes, und Boosts sind nur CSS („Element ausblenden“ und „Stil bearbeiten“, keine Skripte pro Website). Keine in den Browser eingebaute KI: KI-Apps können Zigzag nur über MCP nutzen, wenn du es einschaltest.
 - Ein paar Chrome-Erweiterungs-APIs fehlen noch: die Tabgruppen-API, Debugger-Einstellungen, Chromes eigene Anmeldung mit dem Google-Account (`identity.getAuthToken`) und das alte Request-Blocking per webRequest. Proxy-Erweiterungen können einen festen HTTP-, HTTPS- oder SOCKS5-Proxy setzen, aber kein PAC-Skript, daher funktioniert der Modus „Proxy by Patterns“ von FoxyProxy nicht.
+- Websites können dir nur Mitteilungen schicken, solange sie in einem Tab geöffnet sind. Web Push, also Mitteilungen einer geschlossenen Website, wird noch nicht unterstützt.
 - EasyList und die anderen eingebauten Blocklisten werden mit Zigzag aktualisiert, nicht von selbst; nur die Listen von uBlock Origin tun das.
 - Nur ab macOS 15.4.
 
@@ -164,8 +165,7 @@ Verbindungen, die Zigzag von selbst aufbaut, abgesehen von den Seiten, die du ö
   Die Anfragen tragen keine Cookies und nichts über dich oder dein Surfen.
 - **Erweiterungen.** Beim Installieren wird eine aus dem Chrome Web Store geladen. Beim Start, höchstens einmal am Tag, fragt Zigzag
   den Store, ob es für deine Erweiterungen Updates gibt, wodurch ihre IDs und Versionen an Google gehen.
-- **Konfiguration.** Die Willkommensbildschirme zeigen ein paar Website-Symbole aus dem Symboldienst von Google und laden die Startseite von Wikipedia
-  als Vorschau.
+- **Konfiguration.** Die Willkommensbildschirme zeigen ein paar Website-Symbole aus dem Symboldienst von Google.
 
 Die Übersetzung läuft auf deinem Mac, mit der Übersetzung von Apple auf dem Gerät. Warnungen vor betrügerischen Websites stammen von WebKit selbst,
 dieselben wie in Safari. Passwörter bleiben im Schlüsselbund deines Macs und werden nur über deinen eigenen iCloud-Schlüsselbund synchronisiert.

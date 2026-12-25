@@ -84,8 +84,9 @@ enum SessionCookies {
     }
 
     /// `cookies` within the caps, dated from the `previous` save: past them, the ones set or changed most recently are
-    /// kept (a sign-in), not the first by name (#502). In a fixed order, with how many were left out.
-    nonisolated static func capped(_ cookies: [Saved], previous: [Saved], now: Date) -> (kept: [Saved], left: Int) {
+    /// kept (a sign-in), not the first by name (#502). In a fixed order, with how many were left out, and all of them
+    /// as dated.
+    nonisolated static func capped(_ cookies: [Saved], previous: [Saved], now: Date) -> (kept: [Saved], left: Int, dated: [Saved]) {
         let before = Dictionary(previous.map { ($0.key, $0) }, uniquingKeysWith: { first, _ in first })
         let dated = cookies.map { cookie in
             var cookie = cookie
@@ -105,7 +106,7 @@ enum SessionCookies {
             total += cookie.bytes
             capped.append(cookie)
         }
-        return (capped.sorted(by: byKey), cookies.count - capped.count)
+        return (capped.sorted(by: byKey), cookies.count - capped.count, dated)
     }
 
     nonisolated static func encode(_ cookies: [Saved]) -> Data? { JSONStore.encode(File(cookies: cookies)) }
@@ -258,14 +259,81 @@ enum SessionCookies {
     private static var quitting = false
     /// A change is saved this long after it, collecting the ones that follow.
     static let saveDelay: TimeInterval = 5
+    /// While changes keep coming (a video's page sets cookies all the time), a profile is read this far apart: every
+    /// read goes through all its cookies.
+    static let readGap: TimeInterval = 20
+    private static var lastRead: [UUID: TimeInterval] = [:]
+
+    /// How long after a change its save runs, `sinceRead` the last one (nil: none yet).
+    static func delay(sinceRead: TimeInterval?) -> TimeInterval { max(saveDelay, readGap - (sinceRead ?? readGap)) }
     /// And this often, a profile in use with a change not yet read (a save that was passed over), or whose changes
     /// can't be heard.
     static let saveInterval: TimeInterval = 300
+    /// A profile whose network process ended since its watcher was added is read this often: nothing tells of a
+    /// sign-in there, and the process may end again.
+    static let unheardInterval: TimeInterval = 30
+    private static var ticks = 0
+
+    /// Profiles whose files couldn't be opened at launch, as when Zigzag starts while the Mac is locked and the
+    /// Keychain gives no key, with the sites cleared since. Nothing is written over the files until they're read.
+    private static var shut: [UUID: [Cleared]] = [:]
+    typealias Cleared = (site: String?, kept: Set<String>)
+    private static var shutTimer: Timer?
+
+    static func isShut(_ profile: UUID) -> Bool { shut[profile] != nil }
+
+    /// Tries the shut files again, until every one is open.
+    static func openShut() {
+        for id in shut.keys {
+            if let profile = Profiles.shared.listed(id) { open(profile) } else { shut[id] = nil }
+        }
+        guard shut.isEmpty else { return }
+        shutTimer?.invalidate()
+        shutTimer = nil
+    }
+
+    /// Opens a profile's files that were shut at launch once their key can be had: the cookies its store lacks go
+    /// back, its sleeping tabs take their sessionStorage, and saving starts. Whether they're open.
+    @discardableResult
+    private static func open(_ profile: Profile) -> Bool {
+        guard let cleared = shut[profile.id] else { return true }
+        let url = file(in: profile.folder)
+        guard SessionFileCipher.canSeal(url) else { return false }
+        shut[profile.id] = nil
+        for clear in cleared { SessionFileQueue.shared.rewrite(url) { forget(site: clear.site, keeping: clear.kept, in: url) } }
+        SessionFileQueue.shared.finish()
+        let saved = read(url).compactMap(\.cookie)
+        let store = profile.store
+        putBack(for: store) {
+            let missing = lacking(saved, in: await store.httpCookieStore.allCookies())
+            await store.httpCookieStore.setSessionCookies(missing)
+            Diagnostics.note("Session cookies put back", "\(missing.count), once the Keychain could be read")
+        }
+        SavedSessionStorage.open(profile, cleared: cleared)
+        Task { @MainActor in
+            await ready(store)
+            await save(profile)
+        }
+        return true
+    }
+
+    /// The saved cookies a store has none of: one set since then stays as it is.
+    nonisolated static func lacking(_ saved: [HTTPCookie], in there: [HTTPCookie]) -> [HTTPCookie] {
+        func key(_ cookie: HTTPCookie) -> String { "\(cookie.domain)\n\(cookie.path)\n\(cookie.name)" }
+        let there = Set(there.map(key))
+        return saved.filter { !there.contains(key($0)) }
+    }
+
+    #if DEBUG
+    /// A profile's files as a launch finds them while the Mac is locked.
+    static func debugShut(_ profile: Profile) { shut[profile.id] = [] }
+    #endif
 
     /// From launch: each profile's saved file is put back or removed, then saving starts.
     static func start(resumes: Bool) {
         for profile in Profiles.shared.all {
             let url = file(in: profile.folder)
+            if resumes, SessionFileCipher.isShut(url) || SessionFileCipher.isShut(SavedSessionStorage.file(in: profile.folder)) { shut[profile.id] = [] }
             guard FileManager.default.fileExists(atPath: url.path) else { continue }
             if resumes {
                 // A file from before files were sealed is sealed now, so it isn't left readable until the next save.
@@ -282,12 +350,20 @@ enum SessionCookies {
         }
         isOn = true
         Profiles.shared.opened.forEach(watch)
-        timer = Timer.scheduledTimer(withTimeInterval: saveInterval, repeats: true) { _ in
+        if !shut.isEmpty {
+            Diagnostics.note("Session cookies late", "the Keychain gave no key at launch")
+            shutTimer = Timer.scheduledTimer(withTimeInterval: SessionFileCipher.KeychainKeys.retry, repeats: true) { _ in
+                MainActor.assumeIsolated { openShut() }
+            }
+        }
+        timer = Timer.scheduledTimer(withTimeInterval: unheardInterval, repeats: true) { _ in
             MainActor.assumeIsolated {
+                ticks += 1
+                let round = ticks % Int(saveInterval / unheardInterval) == 0
                 for profile in Profiles.shared.opened {
                     guard let store = profile.storeIfMade else { continue }
                     let due = periodicSave(unsaved: unsaved.contains(profile.id), watchedIn: watchedIn[profile.id] ?? 0,
-                                           now: NetworkProcessCookies.process(of: store))
+                                           now: NetworkProcessCookies.process(of: store), round: round)
                     if due { Task { await save(profile) } }
                 }
             }
@@ -304,25 +380,45 @@ enum SessionCookies {
         watchedIn[profile.id] = NetworkProcessCookies.process(of: store)
     }
 
+    /// The network process a store's watcher was added in (0 when none was known), nil for a store without a watcher.
+    /// WebKit reports the cookie changes of that one only, to every observer of the store.
+    static func watchedProcess(of store: WKWebsiteDataStore) -> Int? {
+        guard let profile = Profiles.shared.opened.first(where: { $0.storeIfMade === store }) else { return nil }
+        return watchedIn[profile.id]
+    }
+
     /// Whether the periodic save writes a profile: one with an unread change, or one whose changes may go unheard (its
-    /// network process ended since its watcher was added, or WebKit doesn't say which one it is).
-    nonisolated static func periodicSave(unsaved: Bool, watchedIn: Int, now: Int) -> Bool {
-        unsaved || watchedIn == 0 || now != watchedIn
+    /// network process ended since its watcher was added, or WebKit doesn't say which one it is). `round`: the one
+    /// every `saveInterval`; between them only a profile whose process is known to have ended since.
+    nonisolated static func periodicSave(unsaved: Bool, watchedIn: Int, now: Int, round: Bool = true) -> Bool {
+        if watchedIn != 0, now != 0, now != watchedIn { return true }
+        return round && (unsaved || now != watchedIn || watchedIn == 0)
     }
 
     static func changed(_ id: UUID) {
         unsaved.insert(id)
         guard isOn, waiting.insert(id).inserted else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + saveDelay) {
+        let since = lastRead[id].map { ProcessInfo.processInfo.systemUptime - $0 }
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay(sinceRead: since)) {
             waiting.remove(id)
             guard let profile = Profiles.shared.listed(id) else { return }
             Task { await save(profile) }
         }
     }
 
+    /// A profile past the limits: all its session cookies as the last save dated them. The file has only those kept, and
+    /// one left out would count as new at the next save, pushing out a sign-in.
+    private static var overLimit: [UUID: [Saved]] = [:]
+
     /// Writes the profile's session cookies now, from its store; none if it has none; notes the counts at quit and launch.
     static func save(_ profile: Profile, forQuit: Bool = false, atLaunch: Bool = false) async {
-        guard isOn, !quitting || forQuit, let store = profile.storeIfMade, store.isPersistent, !isRestoring(store) else { return }
+        guard isOn, !quitting || forQuit, let store = profile.storeIfMade, store.isPersistent else { return }
+        if shut[profile.id] != nil {
+            // Never over a file not read yet.
+            guard open(profile) else { unsaved.insert(profile.id); return }
+            await ready(store)
+        }
+        guard !isRestoring(store) else { return }
         // Cookies an ended network process took go back before any are written.
         await NetworkProcessCookies.recover(store)
         let id = profile.id
@@ -331,6 +427,7 @@ enum SessionCookies {
         let turn = generation[id, default: 0] + 1
         generation[id] = turn
         let process = NetworkProcessCookies.process(of: store)
+        lastRead[id] = ProcessInfo.processInfo.systemUptime
         let cookies = await store.httpCookieStore.allCookies()
         // A later save is under way, or the profile was removed meanwhile.
         guard generation[id] == turn, Profiles.shared.listed(id) != nil else { return }
@@ -339,11 +436,14 @@ enum SessionCookies {
         let kept = KeptCookies.clearsOnQuit(in: id) ? KeptCookies.sites(in: id) : nil
         let candidates = candidates(cookies, keeping: kept)
         let url = file(in: profile.folder)
+        let before = overLimit[id]
         // Dated from the file, encoded and written off the main thread; a quit's save waits for it.
-        let (count, left) = await SessionFileQueue.shared.update(url) {
-            let (chosen, left) = capped(candidates, previous: read(url), now: Date())
-            return (chosen.isEmpty ? nil : encode(chosen), (chosen.count, left))
+        let (count, left, dated) = await SessionFileQueue.shared.update(url) {
+            let (chosen, left, dated) = capped(candidates, previous: before ?? read(url), now: Date())
+            return (chosen.isEmpty ? nil : encode(chosen), (chosen.count, left, dated))
         }
+        overLimit[id] = left > 0 ? dated : nil
+        guard forQuit || atLaunch else { return }
         let lasting = cookies.filter { !$0.isSessionOnly }.count
         if forQuit { Diagnostics.note("Sign-ins kept at quit", quitNote(kept: count, left: left, lasting: lasting)) }
         if atLaunch { Diagnostics.note("Cookies at launch", launchNote(lasting: lasting)) }
@@ -378,6 +478,7 @@ enum SessionCookies {
         guard let profile = profile(of: store) else { return }
         NetworkProcessCookies.forget(store)
         let url = file(in: profile.folder)
+        shut[profile.id]?.append((site, kept))
         SessionFileQueue.shared.rewrite(url) { forget(site: site, keeping: kept, in: url) }
         Task { await save(profile) }
     }
@@ -471,9 +572,7 @@ enum NetworkProcessCookies {
     /// Sets the cookies the new process lacks, then notes its own.
     private static func setBack(_ cookies: [HTTPCookie], into store: WKWebsiteDataStore) async {
         let jar = store.httpCookieStore
-        func key(_ cookie: HTTPCookie) -> String { "\(cookie.domain)\n\(cookie.path)\n\(cookie.name)" }
-        let there = Set(await jar.allCookies().map(key))
-        let missing = cookies.filter { !there.contains(key($0)) }
+        let missing = SessionCookies.lacking(cookies, in: await jar.allCookies())
         await jar.setSessionCookies(missing)
         let process = process(of: store)
         let now = await jar.allCookies()
@@ -628,6 +727,47 @@ enum SavedSessionStorage {
 
     static func dropWaiting() { waiting = [:] }
 
+    /// `Tab.forgetSessions` for the tabs the last session hasn't brought back yet, here and in the file.
+    static func forgetWaiting(in profile: Profile, site: String?, keeping kept: Set<String>) {
+        let mine = waiting.filter { $0.value.profile == profile.id }
+        guard !mine.isEmpty else { return }
+        for (tab, entry) in mine { waiting[tab] = left(of: entry.saved, site: site, keeping: kept).map { (profile.id, $0) } }
+        let left = waiting.values.filter { $0.profile == profile.id }.map(\.saved)
+        SessionFileQueue.shared.write(to: file(in: profile.folder)) { encode(left) }
+    }
+
+    /// What stays of a tab's once `site`'s data is cleared, or every site's but the `kept` ones' (`site` nil).
+    private static func left(of saved: Saved, site: String?, keeping kept: Set<String>) -> Saved? {
+        var saved = saved
+        // WebKit's copy may hold any site's: it goes whichever site was cleared.
+        saved.data = nil
+        return saved.items.isEmpty || isCleared(saved.origin, site: site, keeping: kept) ? nil : saved
+    }
+
+    /// The file couldn't be opened at launch and can be now: the last session's tabs still asleep take theirs, but for
+    /// the sites cleared since.
+    static func open(_ profile: Profile, cleared: [SessionCookies.Cleared]) {
+        let tabs = WindowManager.shared.openTabs
+        for saved in read(file(in: profile.folder)) {
+            guard let entry = cleared.reduce(saved as Saved?, { entry, clear in entry.flatMap { left(of: $0, site: clear.site, keeping: clear.kept) } }) else { continue }
+            if sessionLeftWaiting {
+                waiting[entry.tab] = (profile.id, entry)
+            } else if let tab = tabs.first(where: { $0.id == entry.tab }), !tab.isPrivate, tab.profile.id == profile.id {
+                tab.takeSavedSession(entry.session, from: entry.url)
+            }
+        }
+        changed()
+    }
+
+    /// Whether what a page on `origin` keeps goes when `site`'s data is cleared, or every site's but the `kept` ones'
+    /// (`site` nil). Sites are compared as WebKit keeps their data, by registrable domain: clearing app.example.com's
+    /// clears accounts.example.com's too.
+    nonisolated static func isCleared(_ origin: String, site: String?, keeping kept: Set<String>) -> Bool {
+        let domain = URL(string: origin)?.host().map(SiteDataListing.site(of:))
+        if let site { return domain == SiteDataListing.site(of: site) }
+        return !kept.contains { SiteDataListing.site(of: $0) == domain }
+    }
+
     /// A tab's kept sessionStorage changed: the files are written again, once, on the next turn of the run loop.
     static func changed() {
         guard isOn, !quitting, !scheduled else { return }
@@ -645,7 +785,8 @@ enum SavedSessionStorage {
         guard isOn, !quitting else { return (0, 0) }
         let tabs = WindowManager.shared.openTabs
         var counts = (kept: 0, left: 0)
-        for profile in Profiles.shared.all where !profile.isHeadless {
+        // Never over a file not read yet.
+        for profile in Profiles.shared.all where !profile.isHeadless && !SessionCookies.isShut(profile.id) {
             let kept = KeptCookies.clearsOnQuit(in: profile.id) ? KeptCookies.sites(in: profile.id) : nil
             let held = tabs.filter { $0.profile === profile }.compactMap { entry(for: $0, read: read) }
             let saved = toSave(held, keeping: kept)
@@ -661,6 +802,7 @@ enum SavedSessionStorage {
     /// `wait` is written with what sleeping tabs hold. Nothing is written after.
     static func saveForQuit(within wait: TimeInterval, done: @escaping () -> Void) {
         guard isOn, !quitting else { done(); return }
+        SessionCookies.openShut()
         let open = WindowManager.shared.openTabs.filter { !$0.isPrivate && $0.isLoaded }
         capture(open, within: wait) { read, answered in
             let (kept, left) = saveNow(read: read)
@@ -860,6 +1002,11 @@ nonisolated enum SessionFileCipher {
     /// Whether these bytes were sealed.
     static func isSealed(_ data: Data) -> Bool { data.starts(with: magic) }
 
+    /// Whether the file is sealed and its key can't be had now, as while the Mac is locked.
+    static func isShut(_ url: URL, keys: any KeyStore = SessionFileCipher.keys) -> Bool {
+        isSealedFile(url) && keys.key(for: scope(of: url)) == nil
+    }
+
     /// Whether a key can be had for the file now, making one when there is none yet.
     static func canSeal(_ url: URL, keys: any KeyStore = SessionFileCipher.keys) -> Bool { keys.key(for: scope(of: url)) != nil }
 
@@ -938,27 +1085,35 @@ nonisolated enum SessionFileCipher {
 
 extension SessionFileCipher {
     /// Keys in Zigzag's own Keychain group, one 256-bit key for each folder, made the first time it's needed and kept for
-    /// this run. A folder the Keychain can't answer for is asked about once, not on every read and write.
+    /// this run. A folder the Keychain can't answer for is asked about again after a few seconds, not on every read and
+    /// write: a locked Mac gives no key until it's unlocked.
     nonisolated final class KeychainKeys: KeyStore, @unchecked Sendable {
         static let service = "app.zigzag.session-files"
+        /// How long a refusal is remembered.
+        static let retry: TimeInterval = 10
         private let ask: @Sendable (String) -> Data?
+        private let now: @Sendable () -> TimeInterval
         private let lock = NSLock()
         private var kept: [String: Data] = [:]
-        private var failed: Set<String> = []
+        private var failed: [String: TimeInterval] = [:]
 
-        init(ask: @escaping @Sendable (String) -> Data? = KeychainKeys.fromKeychain) {
+        init(ask: @escaping @Sendable (String) -> Data? = KeychainKeys.fromKeychain,
+             now: @escaping @Sendable () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }) {
             self.ask = ask
+            self.now = now
         }
 
         func key(for scope: String) -> Data? {
             lock.lock()
             defer { lock.unlock() }
             if let key = kept[scope] { return key }
-            if failed.contains(scope) { return nil }
+            // A little under it, so the timer that asks this often is never too early.
+            if let at = failed[scope], now() - at < Self.retry - 1 { return nil }
             guard let key = ask(scope) else {
-                failed.insert(scope)
+                failed[scope] = now()
                 return nil
             }
+            failed[scope] = nil
             kept[scope] = key
             return key
         }

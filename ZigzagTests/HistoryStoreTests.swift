@@ -99,12 +99,15 @@ struct HistoryStoreTests {
         #expect(HistoryDatabase.isDamaged(SQLITE_NOTADB) && HistoryDatabase.isDamaged(SQLITE_CORRUPT) && !HistoryDatabase.isDamaged(SQLITE_CANTOPEN))
     }
 
-    /// A second connection that's written a visit and holds the file locked, readers too, until COMMIT.
-    private static func lockedConnection(_ file: String, keeping url: String) throws -> OpaquePointer? {
+    /// A second connection that's written a visit (and `others`) and holds the file locked, readers too, until COMMIT.
+    private static func lockedConnection(_ file: String, keeping url: String, others: [(url: String, host: String, daysAgo: Double)] = []) throws -> OpaquePointer? {
         var holder: OpaquePointer?
         try #require(sqlite3_open(file, &holder) == SQLITE_OK)
         try #require(sqlite3_exec(holder, "CREATE TABLE visits (url TEXT PRIMARY KEY, host TEXT NOT NULL, title TEXT NOT NULL DEFAULT '', visit_count INTEGER NOT NULL DEFAULT 1, last_visit REAL NOT NULL)", nil, nil, nil) == SQLITE_OK)
-        try #require(sqlite3_exec(holder, "INSERT INTO visits (url, host, last_visit) VALUES ('\(url)', 'kept.example', \(Date().timeIntervalSince1970))", nil, nil, nil) == SQLITE_OK)
+        for page in [(url: url, host: "kept.example", daysAgo: 0)] + others {
+            let when = Date().timeIntervalSince1970 - page.daysAgo * 86_400
+            try #require(sqlite3_exec(holder, "INSERT INTO visits (url, host, last_visit) VALUES ('\(page.url)', '\(page.host)', \(when))", nil, nil, nil) == SQLITE_OK)
+        }
         try #require(sqlite3_exec(holder, "BEGIN EXCLUSIVE", nil, nil, nil) == SQLITE_OK)
         return holder
     }
@@ -185,6 +188,30 @@ struct HistoryStoreTests {
         #expect(await otherTab.value == 1)
     }
 
+    /// SQLite ignores case in ASCII alone, so a title's Cyrillic and accented capitals are looked for as well.
+    @Test func capitalsOutsideASCIIAreFoundInTitles() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("zigzag-history-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = HistoryStore(path: folder.appendingPathComponent("History.sqlite").path)
+        for (path, title) in [("a", "Новости дня"), ("b", "ПОГОДА в Москве"), ("c", "École de Paris"), ("d", "News 50% off")] {
+            store.recordVisit(url: URL(string: "https://example.com/\(path)")!, title: title, at: Date(), count: 1)
+        }
+        func found(_ query: String) -> [String] { store.search(query).map(\.url.lastPathComponent) }
+        for query in ["новости", "Новости", "НОВОСТИ", "дня новости"] { #expect(found(query) == ["a"], "\(query)") }
+        for query in ["погода", "москве погода"] { #expect(found(query) == ["b"], "\(query)") }
+        for query in ["école", "École", "paris école"] { #expect(found(query) == ["c"], "\(query)") }
+        #expect(found("50%") == ["d"])
+        #expect(found("новости погода").isEmpty)
+        #expect(await store.items(matching: "новости", from: nil, to: nil, limit: 10).map(\.entry.title) == ["Новости дня"])
+        #expect(await store.items(matching: "example погода", from: nil, to: nil, limit: 10).map(\.entry.title) == ["ПОГОДА в Москве"])
+
+        // Other words are asked for as they were, once each.
+        let plain = HistoryStore.likes(["news", "上海"], from: 3)
+        #expect(plain.patterns == ["%news%", "%上海%"])
+        #expect(plain.clauses == ["(url LIKE ?3 ESCAPE '\\' OR title LIKE ?3 ESCAPE '\\')", "(url LIKE ?4 ESCAPE '\\' OR title LIKE ?4 ESCAPE '\\')"])
+    }
+
     /// A page that can't be saved partway through an import rolls the whole import back, so nothing is claimed.
     @Test func anImportThatFailsPartwayChangesNothing() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("zigzag-history-\(UUID().uuidString)", isDirectory: true)
@@ -238,6 +265,39 @@ struct HistoryStoreTests {
         #expect(result.imported == 3)
         #expect(result.skipped == 2)
         #expect(store.recent(limit: 10).count == 3)
+    }
+
+    /// An import, Undo It and the History menu wait for `read`, so it runs at the priority of something waited for.
+    @Test func workSomeoneWaitsForRunsAtTheirPriority() async {
+        let priority = await HistoryDatabase(path: ":memory:").read { _ in qos_class_self().rawValue }
+        #expect(priority == QOS_CLASS_USER_INITIATED.rawValue)
+    }
+
+    /// A browser's second profile keeps its newest pages when the first alone would fill the import.
+    @Test func anImportOverItsCapTakesTheNewestOfEveryProfile() {
+        let store = HistoryStore(path: ":memory:")
+        func page(_ name: String, _ time: TimeInterval) -> (URL, String, Int, Date) {
+            (URL(string: "https://example.com/\(name)")!, name, 1, Date(timeIntervalSince1970: time))
+        }
+        let first = [page("a3", 30), page("a2", 20), page("a1", 10)], second = [page("b2", 40), page("b1", 5)]
+        let result = store.importVisits(first + second, limit: 3)
+        #expect(result.imported == 3 && result.skipped == 2)
+        #expect(store.recent(limit: 10).map(\.title) == ["b2", "a3", "a2"])
+    }
+
+    /// A page in two of the browser's profiles takes one place, keeps its larger count and is left out once at most.
+    @Test func aPageInTwoProfilesTakesOnePlaceInAnImportOverItsCap() {
+        let store = HistoryStore(path: ":memory:")
+        func page(_ name: String, _ title: String, _ count: Int, _ time: TimeInterval) -> (URL, String, Int, Date) {
+            (URL(string: "https://example.com/\(name)")!, title, count, Date(timeIntervalSince1970: time))
+        }
+        let first = [page("both", "Now", 2, 40), page("untitled", "", 1, 30), page("old", "Old", 1, 5)]
+        let second = [page("both", "Then", 7, 20), page("untitled", "Named", 1, 15), page("last", "Last", 1, 10), page("old", "Old", 1, 4)]
+        let result = store.importVisits(first + second, limit: 3)
+        #expect(result.imported == 3 && result.skipped == 1)
+        let pages = store.recent(limit: 10)
+        #expect(pages.map(\.title) == ["Now", "Named", "Last"])
+        #expect(pages.first?.visitCount == 7)
     }
 
     /// While History's file is busy, an import says it failed instead of counting pages that would be dropped when it opens.
@@ -323,6 +383,172 @@ struct HistoryStoreTests {
             stored = ((try? Self.rows(at: file)) ?? []).map(\.url)
         }
         #expect(Set(stored) == ["https://kept.example/", back.absoluteString, stays.absoluteString])
+    }
+
+    /// A History whose file another connection holds, with https://kept.example/ and `others` in it from an earlier
+    /// session. Its next try is far off unless `retryWaits` says otherwise, so a test decides when the file opens.
+    private struct HeldHistory {
+        let store: HistoryStore
+        let file: String
+        private let folder: URL
+        private let holder: OpaquePointer?
+
+        init(others: [(url: String, host: String, daysAgo: Double)] = [], retryWaits: [TimeInterval] = [30]) throws {
+            folder = FileManager.default.temporaryDirectory.appendingPathComponent("zigzag-history-\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            file = folder.appendingPathComponent("History.sqlite").path
+            holder = try HistoryStoreTests.lockedConnection(file, keeping: "https://kept.example/", others: others)
+            // A profile of its own, so no other test's archived tabs go with its pages.
+            store = HistoryStore(path: file, profile: UUID(), busyWaits: [0.01], busyTimeout: 20, retryWaits: retryWaits, retriesBeforeNotice: 100)
+            #expect(store.recent().isEmpty)
+        }
+
+        func letGo() { #expect(sqlite3_exec(holder, "COMMIT", nil, nil, nil) == SQLITE_OK) }
+
+        func close() {
+            sqlite3_close(holder)
+            try? FileManager.default.removeItem(at: folder)
+        }
+
+        func visit(_ url: String) { store.recordVisit(url: URL(string: url)!, title: "Page", at: Date(), count: 1) }
+
+        func saved() throws -> Set<String> { Set(try HistoryStoreTests.rows(at: file).map(\.url)) }
+    }
+
+    /// History cleared while its file is busy: what the file held from before goes too once it opens, and ⌘Z then
+    /// brings all of it back.
+    @Test func historyClearedWhileTheFileIsBusyStaysCleared() throws {
+        let held = try HeldHistory()
+        defer { held.close() }
+        held.visit("https://new.example/")
+        let removal = held.store.remove()
+        #expect(removal.visits.map(\.url.absoluteString) == ["https://new.example/"])
+        held.visit("https://after.example/")
+        held.letGo()
+        HistoryStore.finishWriting()
+        #expect(try held.saved() == ["https://after.example/"])
+        #expect(held.store.recent().map(\.url.absoluteString) == ["https://after.example/"])
+
+        held.store.restore(removal)
+        #expect(try held.saved() == ["https://after.example/", "https://kept.example/", "https://new.example/"])
+    }
+
+    /// ⌘Z before the file opens: nothing is missing from it once it does, and this session's visits still add to the
+    /// ones it had.
+    @Test func historyPutBackWhileTheFileIsBusyIsAllThere() throws {
+        let held = try HeldHistory()
+        defer { held.close() }
+        func removeEverything() -> HistoryRemoval { held.store.remove(from: .distantPast, to: Date(timeIntervalSinceNow: 60)) }
+        // Nothing in memory yet, but the file may have pages: still something to undo.
+        let unseen = removeEverything()
+        #expect(unseen.visits.isEmpty && !unseen.isEmpty)
+        held.store.restore(unseen)
+        held.visit("https://kept.example/")
+        held.visit("https://new.example/")
+        held.store.restore(removeEverything())
+        #expect(Set(held.store.recent().map(\.url.absoluteString)) == ["https://kept.example/", "https://new.example/"])
+
+        held.letGo()
+        HistoryStore.finishWriting()
+        #expect(try held.saved() == ["https://kept.example/", "https://new.example/"])
+        #expect(try Self.rows(at: held.file).first { $0.url == "https://kept.example/" }?.count == 2)
+    }
+
+    /// A page, a site, a stretch of time, everything since a time: each goes from the busy file once it opens in the
+    /// background, as it does from an open one.
+    @Test func eachRemovalWhileTheFileIsBusyTakesItsPagesFromTheFile() async throws {
+        // The last is dated ahead, so clearing since tomorrow takes nothing but it.
+        let held = try HeldHistory(others: [("https://one.example/", "one.example", 40), ("https://www.site.example/a", "site.example", 40),
+                                            ("https://site.example/b", "site.example", 40), ("https://range.example/", "range.example", 20),
+                                            ("https://old.example/", "old.example", 40), ("https://since.example/", "since.example", -2)],
+                                   retryWaits: [0.3, 0.05, 0.05])
+        defer { held.close() }
+        _ = held.store.remove([URL(string: "https://one.example/")!])
+        _ = held.store.remove(host: "www.site.example")
+        _ = held.store.remove(from: Date(timeIntervalSinceNow: -30 * 86_400), to: Date(timeIntervalSinceNow: -10 * 86_400))
+        _ = held.store.remove(since: Date(timeIntervalSinceNow: 86_400))
+        held.visit("https://after.example/")
+        held.letGo()
+        var saved: Set<String> = []
+        for _ in 0..<400 where !saved.contains("https://after.example/") {
+            try await Task.sleep(for: .milliseconds(25))
+            saved = (try? held.saved()) ?? []
+        }
+        #expect(saved == ["https://after.example/", "https://kept.example/", "https://old.example/"])
+    }
+
+    /// Quitting before the next try still clears the file if it's free by then, and leaves nothing in its journal.
+    @Test func historyClearedWhileTheFileIsBusyIsClearedAtQuit() throws {
+        let held = try HeldHistory()
+        defer { held.close() }
+        _ = held.store.remove(host: "kept.example")
+        HistoryStore.finishWriting()
+        held.letGo()
+        #expect(try held.saved() == ["https://kept.example/"])
+        HistoryStore.finishWriting()
+        let journal = (try? FileManager.default.attributesOfItem(atPath: held.file + "-wal"))?[.size] as? Int
+        #expect((journal ?? 0) == 0)
+        #expect(try held.saved().isEmpty)
+    }
+
+    /// Until a busy file is tried again, a search doesn't find in it what was taken out.
+    @Test func searchNeverFindsClearedPagesStillInTheFile() async throws {
+        let held = try HeldHistory()
+        defer { held.close() }
+        held.letGo()
+        #expect(await held.store.search("kept", limit: 10, asker: 1) { $0.count } == 1)
+        _ = held.store.remove([URL(string: "https://kept.example/")!])
+        held.visit("https://new.example/")
+        #expect(await held.store.search("example", limit: 10, asker: 1) { $0.map(\.url.absoluteString) } == ["https://new.example/"])
+        #expect(await held.store.pageSearch("example", asker: 1) { $0.map(\.url.absoluteString) } == ["https://new.example/"])
+        #expect(await held.store.completionSites(for: "kept", asker: 1)?.isEmpty == true)
+    }
+
+    /// The copies in the update backups are cleaned behind History: its list answers before they're done, and quitting waits.
+    @Test func theListNeverWaitsForTheBackupsToBeCleaned() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("zigzag-history-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let profile = UUID(), url = URL(string: "https://kept.example/")!
+        // The test host's own data folder, and a date that makes it the oldest backup.
+        let backup = Paths.support.appendingPathComponent("Backups/2001-01-01T00-00-00Z \(profile.uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: backup) }
+        let copy = backup.appendingPathComponent("Profiles/\(profile.uuidString)/History.sqlite")
+        try FileManager.default.createDirectory(at: copy.deletingLastPathComponent(), withIntermediateDirectories: true)
+        sqlite3_close(try Self.lockedConnection(copy.path, keeping: url.absoluteString))
+
+        let store = HistoryStore(path: folder.appendingPathComponent("History.sqlite").path, profile: profile)
+        store.recordVisit(url: url, title: "Page", at: Date(), count: 1)
+        HistoryStore.backupCleaning.suspend()
+        _ = store.remove([url])
+        let listed = await store.pages(after: nil, limit: 10)
+        let inBackup = try? Self.rows(at: copy.path).count
+        HistoryStore.backupCleaning.resume()
+        #expect(listed.isEmpty)
+        #expect(inBackup == 1)
+        HistoryStore.finishWriting()
+        #expect(try Self.rows(at: copy.path).isEmpty)
+    }
+
+    /// The History page's list is read off the main thread: while the file is held, the main thread goes on, here to let it go.
+    @Test func theListNeverHoldsUpTheMainThread() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("zigzag-history-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("History.sqlite").path
+        let holder = try Self.lockedConnection(file, keeping: "https://kept.example/")
+        defer { sqlite3_close(holder) }
+
+        let store = HistoryStore(path: file, busyWaits: [], busyTimeout: 10_000, retryWaits: [30])
+        final class Asked { var yet = false }
+        let asked = Asked()
+        let list = Task {
+            asked.yet = true
+            return await HistoryPage.batch(in: store)
+        }
+        while !asked.yet { await Task.yield() }
+        #expect(sqlite3_exec(holder, "COMMIT", nil, nil, nil) == SQLITE_OK)
+        #expect(await list.value.map(\.url.absoluteString) == ["https://kept.example/"])
     }
 
     /// A file still busy after its first background retry is tried again, and says once that pages are only in memory.

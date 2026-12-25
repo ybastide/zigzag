@@ -14,19 +14,20 @@ enum FolderPeek {
     /// With more pages than this, the panel has a filter.
     static let filterThreshold = 8
 
-    /// The folder's rows as the sidebar would show them with every folder open.
-    static func entries(of folderID: UUID) -> [Entry] {
+    /// The folder's rows as the window's sidebar would show them with every folder open.
+    static func entries(of folderID: UUID, isPrivate: Bool) -> [Entry] {
         let library = Library.shared
-        guard let space = library.spaces.first(where: { $0.folders?.contains { $0.id == folderID } == true }) else { return [] }
-        // The right page of a pinned split rides in its left page's row.
-        let riders = Set(library.pinnedSplits(in: space.id).flatMap(\.riders))
-        let folders = (space.folders ?? []).map { folder -> BookmarkFolder in
+        guard let space = library.spaceID(ofFolder: folderID) else { return [] }
+        let pins = library.pins(in: space, isPrivate: isPrivate)
+        // A pinned split's other pages ride in its first page's row; here each has a line, right under it.
+        let riders = Dictionary(library.pinnedSplits(in: space).map { ($0.left, Array($0.riders)) }, uniquingKeysWith: { a, _ in a })
+        let folders = pins.folders.map { folder -> BookmarkFolder in
             var open = folder
             open.isOpen = true
             open.tucked = nil
             return open
         }
-        let pinned = PinnedRows.of(bookmarks: space.bookmarks.map(\.id).filter { !riders.contains($0) }, folders: folders,
+        let pinned = PinnedRows.of(bookmarks: pins.pages.map(\.id), folders: folders, riders: Set(riders.values.joined()),
                                    current: nil, isOpen: { _ in false })
         guard let start = pinned.rows.firstIndex(of: .folder(folderID)) else { return [] }
         let base = (pinned.depth[.folder(folderID)] ?? 0) + 1
@@ -36,7 +37,8 @@ enum FolderPeek {
             guard let depth = pinned.depth[row], depth >= base else { break }
             switch row {
             case .folder(let id): if let folder = byID[id] { result.append(.folder(folder, depth: depth - base)) }
-            case .bookmark(let id): if let bookmark = library.bookmark(id) { result.append(.page(bookmark, depth: depth - base)) }
+            case .bookmark(let id):
+                result += ([id] + (riders[id] ?? [])).compactMap(library.bookmark).map { .page($0, depth: depth - base) }
             default: break
             }
         }
@@ -104,6 +106,11 @@ final class FolderPeekPanel: FloatingPanelView, NSTextFieldDelegate {
         }
     }
 
+    /// Where the pointer was at the last key: until it moves, rows coming and going under it leave the lit page alone.
+    private var pointerAtRest: NSPoint?
+    private weak var rowAtRest: Row?
+    private var pointer: NSPoint? { window.map { InteractiveView.pointer(in: $0) } }
+
     /// The pages shown, in order.
     var pages: [Bookmark] { rows.map(\.page) }
     var highlightedPage: Bookmark? { highlighted.flatMap { rows.indices.contains($0) ? rows[$0].page : nil } }
@@ -131,6 +138,8 @@ final class FolderPeekPanel: FloatingPanelView, NSTextFieldDelegate {
             addSubview(filter)
         }
         build()
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .activeInActiveApp, .inVisibleRect], owner: self))
+        NotificationCenter.default.addObserver(self, selector: #selector(endRest), name: NSScrollView.didLiveScrollNotification, object: scroll)
         setAccessibilityElement(true)
         setAccessibilityRole(.popover)
         setAccessibilityLabel(name)
@@ -158,9 +167,15 @@ final class FolderPeekPanel: FloatingPanelView, NSTextFieldDelegate {
                 let row = Row(page, depth: depth)
                 let index = rows.count
                 row.onClick = { [weak self] _ in self?.onPick?(page) }
-                row.hoverChanged = { [weak self] hovered in
-                    guard let self else { return }
-                    if hovered { self.highlighted = index } else if self.highlighted == index { self.highlighted = nil }
+                row.hoverChanged = { [weak self, weak row] hovered in
+                    guard let self, let row else { return }
+                    let rests = self.pointer == self.pointerAtRest
+                    if hovered {
+                        if rests { self.rowAtRest = row } else { self.highlighted = index }
+                    } else {
+                        if self.rowAtRest === row { self.rowAtRest = nil }
+                        if !rests, self.highlighted == index { self.highlighted = nil }
+                    }
                 }
                 row.pressChanged = { [weak self] pressed in self?.pill.showPressed(pressed) }
                 rows.append(row)
@@ -193,9 +208,26 @@ final class FolderPeekPanel: FloatingPanelView, NSTextFieldDelegate {
         if let highlighted, rows.indices.contains(highlighted) { pill.follow(rows[highlighted].frame) }
     }
 
+    // MARK: Pointer
+
+    override func mouseMoved(with event: NSEvent) {
+        if pointer != pointerAtRest { endRest() }
+    }
+
+    /// The pointer moved, or the list was scrolled by hand rather than by ↓ and ↑: what's under it lights again.
+    @objc private func endRest() {
+        pointerAtRest = nil
+        guard let row = rowAtRest, let index = rows.firstIndex(where: { $0 === row }) else { return }
+        rowAtRest = nil
+        highlighted = index
+    }
+
     // MARK: Filter
 
-    func controlTextDidChange(_ obj: Notification) { applyFilter() }
+    func controlTextDidChange(_ obj: Notification) {
+        pointerAtRest = pointer
+        applyFilter()
+    }
 
     /// Narrows the list to what's typed; the first match is lit, ready for Return.
     func applyFilter() {
@@ -233,6 +265,7 @@ final class FolderPeekPanel: FloatingPanelView, NSTextFieldDelegate {
     /// ↓ and ↑: the next or previous page, stopping at the ends.
     func move(_ step: Int) {
         guard !rows.isEmpty else { return }
+        pointerAtRest = pointer
         let next = highlighted.map { min(max($0 + step, 0), rows.count - 1) } ?? (step > 0 ? 0 : rows.count - 1)
         highlighted = next
         list.scrollToVisible(rows[next].frame.insetBy(dx: 0, dy: -Self.pad))
@@ -296,7 +329,7 @@ final class FolderPeekPanel: FloatingPanelView, NSTextFieldDelegate {
 
         required init?(coder: NSCoder) { fatalError() }
 
-        override var isFlipped: Bool { true }
+        nonisolated override var isFlipped: Bool { true }
 
         override func layout() {
             super.layout()
@@ -425,7 +458,7 @@ final class FolderPeekController {
               row.window === controller.window, let folderRow = row as? FolderRowView, !folderRow.isOpen, !folderRow.isRenaming,
               list(of: row)?.isDragging != true, !isButtonDown, !HoverHold.holds(row), !controller.miniPlayer.isUnderPointer,
               place(row: row, panel: nil) == .row else { return }
-        let entries = FolderPeek.entries(of: folder)
+        let entries = FolderPeek.entries(of: folder, isPrivate: controller.tabManager.isPrivate)
         guard entries.contains(where: { $0.page != nil }), let name = Library.shared.folder(folder)?.name else { return }
         present(folder, name: name, entries: entries, row: row)
     }
@@ -547,8 +580,8 @@ final class FolderPeekController {
 
     /// The library changed under the open panel: it shows the folder as it is now, or goes with its pages.
     func libraryChanged() {
-        guard let panel, let folderID else { return }
-        let entries = FolderPeek.entries(of: folderID)
+        guard let panel, let folderID, let controller else { return }
+        let entries = FolderPeek.entries(of: folderID, isPrivate: controller.tabManager.isPrivate)
         guard entries.contains(where: { $0.page != nil }), let row, row.window != nil else { hide(); return }
         guard entries != panel.entries else { return }
         panel.reload(entries)

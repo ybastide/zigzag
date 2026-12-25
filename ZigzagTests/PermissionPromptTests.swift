@@ -81,6 +81,19 @@ struct PermissionPromptTests {
         #expect(dropdown.toolTip == "Private windows don’t remember answers.")
     }
 
+    /// A dropdown's help is its tooltip, and a choice cut short shows whole instead.
+    @Test func aDropdownsHelpGivesWayToAChoiceCutShort() {
+        let dropdown = DropdownButton()
+        dropdown.help = "Where it opens."
+        dropdown.options = [DropdownButton.Option(title: "Default Browser")]
+        dropdown.frame.size = dropdown.intrinsicContentSize
+        dropdown.layout()
+        #expect(dropdown.toolTip == "Where it opens.")
+        dropdown.frame.size.width = 60
+        dropdown.layout()
+        #expect(dropdown.toolTip == "Default Browser")
+    }
+
     /// Cancel leads, Open last and filled.
     @Test func theAppQuestionPutsCancelFirstAndOpenLast() {
         let (question, actions) = ExternalLinks.question(app: "Lantern", site: "example.com")
@@ -206,6 +219,75 @@ struct PermissionPromptTests {
         #expect(PageDialogSheet.look(of: page) == .aqua)
         page.appearance = nil
         #expect(PageDialogSheet.look(of: page) == nil)
+    }
+
+    // MARK: Keys, with a question up
+
+    private func until(_ condition: () -> Bool) async -> Bool {
+        for _ in 0..<250 where !condition() { try? await Task.sleep(for: .milliseconds(20)) }
+        return condition()
+    }
+
+    /// A question up over a blank page, in a window of its own, with Full Keyboard Access on in `body`; what it answered.
+    private func withCard(menu: [PermissionAction] = [], durations: [String]? = nil,
+                          _ body: (NSWindow, PermissionPrompt) throws -> Void) async throws -> PermissionAnswer? {
+        let (controller, done) = BookmarkStoreTests.window()
+        defer { done() }
+        let space = Library.shared.spaces[0].id, tab = Tab(url: nil, spaceID: space)
+        controller.tabManager.adopt([tab], in: space)
+        controller.tabManager.select(tab)
+        let asked = Task { await PermissionPrompt.ask(host: "example.com", what: "your camera", symbol: "video.fill", in: controller, tab: tab,
+                                                      actions: menu.isEmpty ? [.deny, .allow] : [.deny], menu: menu, durations: durations) }
+        #expect(await until { PermissionPrompt.isShowing(in: controller) })
+        let card = try #require(controller.promptOverlay.subviews.compactMap { $0 as? PermissionPrompt }.first)
+        do {
+            let access = InteractiveView.debugKeyboardAccess
+            InteractiveView.debugKeyboardAccess = true
+            defer { InteractiveView.debugKeyboardAccess = access }
+            try body(try #require(controller.window), card)
+        }
+        PermissionPrompt.debugAnswer(nil, in: controller)
+        return await asked.value
+    }
+
+    /// Return on the answer with the focus ring gives that one, both parts of a split answer too; on the card itself,
+    /// the filled one.
+    @Test func returnPressesTheFocusedAnswer() async throws {
+        let answer = try await withCard { window, card in
+            let enter = key(36, "\r", in: window)
+            #expect(window.makeFirstResponder(card))
+            // Remember, then Don't Allow.
+            for _ in 0..<2 { #expect(card.handle(key(48, "\t", in: window)) == nil) }
+            let deny = try #require(window.firstResponder as? PillButton)
+            #expect(card.handle(enter) === enter)
+            deny.keyDown(with: enter)
+        }
+        #expect(answer?.action == "deny")
+        _ = try await withCard(menu: [.alternate("thisTab", "This Tab"), .alternate("newTab", "New Tab")]) { window, card in
+            let enter = key(36, "\r", in: window)
+            let split = try #require(card.selfAndDescendants(of: SplitPillButton.self).first)
+            for part in [split.main, split.more] {
+                #expect(window.makeFirstResponder(part))
+                #expect(card.handle(enter) === enter)
+            }
+            #expect(window.makeFirstResponder(card))
+            #expect(card.handle(enter) == nil)
+        }
+    }
+
+    /// A menu open over the card, its own dropdown's too, has Return and Esc; once it's closed, they're the card's.
+    @Test func anOpenMenuKeepsItsKeys() async throws {
+        let answer = try await withCard(durations: ["This time", "Always on this site"]) { window, card in
+            let enter = key(36, "\r", in: window), esc = key(53, "\u{1b}", in: window)
+            let dropdown = try #require(card.selfAndDescendants(of: DropdownButton.self).first { !$0.isHidden })
+            #expect(window.makeFirstResponder(dropdown))
+            dropdown.openMenu()
+            let menu = try #require(MenuPanel.current)
+            for event in [enter, esc] { #expect(card.handle(event) === event) }
+            menu.close(animated: false)
+            #expect(card.handle(esc) == nil)
+        }
+        #expect(answer == nil)
     }
 
     // MARK: The pop-up question's split answer

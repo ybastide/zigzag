@@ -51,13 +51,22 @@ struct AdFiltersTests {
     nonisolated final class Server: URLProtocol, @unchecked Sendable {
         /// `delay`: response latency.
         struct Answer { var status: Int; var body: Data; var headers: [String: String] = [:]; var delay: TimeInterval = 0 }
-        nonisolated(unsafe) static var answers: [String: Answer] = [:]
-        nonisolated(unsafe) static var asked: [URLRequest] = []
+        private static let lock = NSLock()
+        nonisolated(unsafe) private static var served: [String: Answer] = [:]
+        nonisolated(unsafe) private static var log: [URLRequest] = []
+        static var answers: [String: Answer] {
+            get { lock.withLock { served } }
+            set { lock.withLock { served = newValue } }
+        }
+        static var asked: [URLRequest] {
+            get { lock.withLock { log } }
+            set { lock.withLock { log = newValue } }
+        }
 
         override class func canInit(with request: URLRequest) -> Bool { true }
         override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
         override func startLoading() {
-            Self.asked.append(request)
+            Self.lock.withLock { Self.log.append(request) }
             let answer = Self.answers[request.url?.absoluteString ?? ""] ?? Answer(status: 404, body: Data())
             // A copy that's still current: the publisher's validator came back.
             let current = answer.headers["ETag"].map { $0 == request.value(forHTTPHeaderField: "If-None-Match") } ?? false
@@ -234,6 +243,54 @@ struct AdFiltersTests {
         #expect(try Data(contentsOf: directory.appendingPathComponent("ublock-filters.txt")) == saved)
         #expect(try Data(contentsOf: engine.scriptletsFile(revision: Self.pinned[0])) == Self.scriptlets)
         #expect(Server.asked.contains { $0.url == AdFilterSources.lists[0].urls[1] })
+    }
+
+    /// A list that breaks off into something that isn't text can't be read: the mirror after it is asked, and a copy
+    /// like that already here is downloaded again.
+    @Test func aListThatIsntTextThroughoutIsntTaken() async throws {
+        let broken = Self.filters + Data([0xff, 0xfe, 0x0a])
+        #expect(!AdFilterSources.isList(broken))
+        Self.serveEverything()
+        let list = AdFilterSources.lists[0]
+        Server.answers[list.urls[0].absoluteString] = .init(status: 200, body: broken, headers: ["ETag": "\"b1\""])
+        Server.answers[list.urls[1].absoluteString] = .init(status: 200, body: Self.filters, headers: ["ETag": "\"f1\""])
+        let (engine, directory) = makeEngine()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("\(list.id).txt")
+        #expect(await engine.update())
+        #expect(try Data(contentsOf: file) == Self.filters)
+
+        try broken.write(to: file)
+        #expect(await engine.update())
+        #expect(try Data(contentsOf: file) == Self.filters)
+    }
+
+    /// Quit after new lists came and before they were built: the next launch has the last ones until the new are built,
+    /// unless its scriptlets are no longer this release's.
+    @Test func theLastListsBuiltServeUntilTheNewOnesAre() async throws {
+        Self.serveEverything()
+        let youTube = URL(string: "https://www.youtube.com/")!
+        let (engine, directory) = makeEngine()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        engine.start()
+        try await waitUntilEverythingIsIn(engine, for: youTube)
+        Server.answers[AdFilterSources.lists[0].urls[0].absoluteString] = .init(status: 200, body: Self.list("Test filters", "www.youtube.com##+js(set-flag, zigzagFlag, newer)"))
+        #expect(await engine.update(force: true))
+
+        let (again, _) = makeEngine(in: directory)
+        again.start()
+        // The last ones, then the new ones.
+        try await waitUntilReady(again, generation: 2)
+        #expect(again.status.generation == 2)
+        #expect(await again.injection(for: youTube).page.first?.contains("newer") == true)
+
+        Self.pinned = [Self.sha256(Self.olderScriptlets)]
+        let network = FakeNetwork()
+        let (other, _) = makeEngine(in: directory, watchNetwork: network.watch, retryDelays: [3_600])
+        other.start()
+        try await waitUntilReady(other)
+        #expect(other.status.generation == 1)
+        #expect(other.status.scriptlets == 0)
     }
 
     /// The scriptlets are the code that runs in pages: only a revision the release pinned is ever used, whatever the
@@ -453,6 +510,83 @@ struct AdFiltersTests {
         #expect(FileManager.default.fileExists(atPath: engine.scriptletsFile(revision: old).path))
     }
 
+    // MARK: Lists that don't come
+
+    private static func timesAsked(_ list: AdFilterSources.List) -> Int { Server.asked.count { $0.url == list.urls[0] } }
+
+    /// No network at the first launch: the lists are asked for again, longer after each time, and at once when it's back.
+    @Test func listsThatDidntComeAreAskedForAgain() async throws {
+        Self.serveEverything()
+        let served = Server.answers
+        for list in AdFilterSources.lists { Server.answers[list.urls[0].absoluteString] = nil }
+        let fake = FakeScriptlets(), network = FakeNetwork()
+        fake.serve(Self.scriptlets, for: Self.pinned[0])
+        let (engine, directory) = makeEngine(fetchScriptlets: fake.fetch, watchNetwork: network.watch, retryDelays: [0.05, 3_600])
+        defer { try? FileManager.default.removeItem(at: directory) }
+        engine.start()
+        let first = AdFilterSources.lists[0]
+        try await until { Self.timesAsked(first) == 2 }
+        // The next wait is the long one, though the scriptlets are here.
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(Self.timesAsked(first) == 2)
+        #expect(network.watching)
+
+        Server.answers = served
+        network.comeBack()
+        try await waitUntilEverythingIsIn(engine, for: URL(string: "https://www.youtube.com/")!)
+        #expect(await engine.injection(for: URL(string: "https://www.youtube.com/")!).page.count == 1)
+        #expect(Self.timesAsked(first) == 3)
+        try await until { !network.watching }
+        #expect(!network.watching)
+    }
+
+    /// Blocking turned off with a list still missing: nothing asks for it again, on a retry or as the network comes back.
+    @Test func stoppingEndsTheListRetries() async throws {
+        Self.serveEverything()
+        for list in AdFilterSources.lists { Server.answers[list.urls[0].absoluteString] = nil }
+        let fake = FakeScriptlets(), network = FakeNetwork()
+        fake.serve(Self.scriptlets, for: Self.pinned[0])
+        let (engine, directory) = makeEngine(fetchScriptlets: fake.fetch, watchNetwork: network.watch, retryDelays: [0.05])
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let first = AdFilterSources.lists[0]
+        engine.start()
+        try await until { Self.timesAsked(first) >= 3 && network.watching }
+        #expect(network.watching)
+        engine.stop()
+        // One already under way may still finish.
+        try await Task.sleep(for: .milliseconds(100))
+        let asked = Self.timesAsked(first)
+        network.comeBack()
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(Self.timesAsked(first) == asked)
+        #expect(!network.watching)
+        engine.start()
+        defer { engine.stop() }
+        try await until { Self.timesAsked(first) > asked }
+        #expect(Self.timesAsked(first) > asked)
+    }
+
+    /// With one of the lists out of reach, the others run: uBlock Origin's only with its own exceptions, Zigzag's always.
+    @Test(arguments: [(missing: 1, youTube: 1), (missing: 2, youTube: 0)])
+    func aMissingListLeavesTheOthersRunning(missing: Int, youTube: Int) async throws {
+        Self.serveEverything()
+        Server.answers[AdFilterSources.lists[missing].urls[0].absoluteString] = nil
+        let network = FakeNetwork()
+        let (engine, directory) = makeEngine(watchNetwork: network.watch, retryDelays: [3_600])
+        defer { try? FileManager.default.removeItem(at: directory) }
+        engine.start()
+        try await waitUntilReady(engine)
+        #expect(await engine.injection(for: URL(string: "https://example.net/")!).page.first?.contains("ours") == true)
+        #expect(await engine.injection(for: URL(string: "https://www.youtube.com/")!).page.count == youTube)
+        #expect(await engine.injection(for: URL(string: "https://example.org/")!).isEmpty)
+
+        // The next launch has them ready-built.
+        let (again, _) = makeEngine(in: directory, watchNetwork: network.watch, retryDelays: [3_600])
+        again.start()
+        try await waitUntilReady(again)
+        #expect(again.status.builtIn == 0)
+    }
+
     /// A list names a scriptlet and hands it strings, nothing more: an argument that tries to close the scriptlet's
     /// string and go on with code of its own stays a string.
     @Test func aFiltersArgumentsStayStrings() async throws {
@@ -641,11 +775,41 @@ struct AdFiltersTests {
         await PageFilters.prepare(controller, for: youTube, mainFrame: true, wanted: true, engine: engine)
         #expect(controller.userScripts.filter(PageFilters.isOurs).count == 3)
 
+        // A frame an ad blocker extension takes care of leaves the page its own.
+        await PageFilters.prepare(controller, for: nocookie, mainFrame: false, wanted: false, engine: engine)
+        #expect(PageFilters.hosts(in: controller) == ["www.youtube.com"])
+
         // Not wanted (blocking off, the site allowed): only Zigzag's filters go.
         await PageFilters.prepare(controller, for: youTube, mainFrame: true, wanted: false, engine: engine)
         #expect(controller.userScripts.count == 1)
         #expect(controller.userScripts.first === other)
         #expect(PageFilters.hosts(in: controller).isEmpty)
+    }
+
+    /// A scriptlet's helpers stay its own: a page that looks for uBlock Origin's names on its window finds none.
+    @Test func aScriptletsHelpersAreNotOnThePagesWindow() async throws {
+        var all = try #require(try JSONSerialization.jsonObject(with: Self.scriptlets) as? [String: Any])
+        var scriptlets = try #require(all["scriptlets"] as? [[String: Any]])
+        scriptlets.append(["name": "safe-self.fn", "aliases": [], "body": "function safeSelf() { return { helps: 'yes' }; }", "dependencies": []])
+        scriptlets.append(["name": "helped.js", "aliases": [], "body": "function helped(name) { window[name] = scriptletGlobals.safeSelf.helps; }",
+                           "dependencies": ["safe-self.fn"]])
+        all["scriptlets"] = scriptlets
+        Self.serveEverything(scriptlets: try JSONSerialization.data(withJSONObject: all),
+                             filters: Self.list("Test filters", "www.youtube.com##+js(helped, zigzagFlag)"))
+        let (engine, directory) = makeEngine()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        engine.start()
+        try await waitUntilReady(engine)
+
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        let youTube = "https://www.youtube.com/"
+        await PageFilters.prepare(configuration.userContentController, for: URL(string: youTube)!, mainFrame: true, wanted: true, engine: engine)
+        let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 400, height: 300), configuration: configuration)
+        await load(webView, at: youTube)
+        #expect(try await webView.callAsyncJavaScript("return window.zigzagFlag", contentWorld: .page) as? String == "yes")
+        #expect(try await webView.callAsyncJavaScript("return ['scriptletGlobals', 'safeSelf', 'helped'].filter((name) => name in window).join()",
+                                                      contentWorld: .page) as? String == "")
     }
 
     /// A private window's web view, which no profile's store matches, keeps Zigzag's filters: it runs no extensions.
@@ -709,7 +873,8 @@ struct AdFiltersTests {
         configuration.protocolClasses = [Server.self]
         let again = AdEngine(directory: directory, session: URLSession(configuration: configuration), pinnedRevisions: Self.pinned)
         again.start()
-        try await waitUntilReady(again)
+        // The engine built before the update comes first.
+        try await waitUntilReady(again, generation: 2)
         #expect(await again.injection(for: deepSeek).isEmpty)
         #expect(await again.injection(for: URL(string: "https://example.net/")!).page.first?.contains("ours") == true)
     }
@@ -796,6 +961,47 @@ struct AdFiltersTests {
         // Several: the same one every time.
         #expect(AdBlockers.active(among: ["mlomiejdfkolichcflejclcbmpeaniij", "ddkjiahejlhfcafbddmgiahcphecmpfh"]) == "Ghostery")
         #expect(AdBlockers.active(among: ["ddkjiahejlhfcafbddmgiahcphecmpfh", "mlomiejdfkolichcflejclcbmpeaniij"]) == "Ghostery")
+    }
+
+    /// The extension takes over only where it runs: on a site it's kept from, Zigzag's filters do.
+    @Test func zigzagsFiltersRunWhereTheAdBlockerCant() throws {
+        let folder = try FileManager.default.scratchFolder("zigzag-ad-blocker")
+        try Data(#"{"manifest_version": 3, "name": "Blocker", "version": "1.0"}"#.utf8).write(to: folder.appendingPathComponent("manifest.json"))
+        let profile = Profile(id: UUID())
+        ExtensionStore.rootOverride = folder.appendingPathComponent("Extensions", isDirectory: true)
+        ExtensionStore.forgetWhatWasRead()
+        defer {
+            UserDefaults.standard.removeObject(forKey: ProfileKey.extensionsOffSites.name(in: profile.id))
+            ExtensionStore.rootOverride = nil
+            ExtensionStore.forgetWhatWasRead()
+            try? FileManager.default.removeItem(at: folder)
+            try? FileManager.default.removeItem(at: profile.folder)
+        }
+        let id = "ddkjiahejlhfcafbddmgiahcphecmpfh"
+        ExtensionStore.save(ExtensionStore.Package(version: "1.0", unpackedPath: folder.path), for: id)
+        func isActive(_ state: ExtensionInstalls.State, on address: String?) -> Bool {
+            profile.installs.save(state, for: id)
+            return AdBlockers.active(in: profile, on: address.flatMap(URL.init(string:))) != nil
+        }
+        let youTube = "https://www.youtube.com/embed/x", scores = "https://www.hltv.org/matches", other = "https://example.com/"
+        let everywhere = ExtensionInstalls.State(grantedMatchPatterns: ["<all_urls>"])
+        for address in [nil, youTube, scores, other] { #expect(isActive(everywhere, on: address), "\(address ?? "")") }
+
+        // It's excluded from the site, or was turned off on it.
+        for state in [ExtensionInstalls.State(grantedMatchPatterns: ["<all_urls>"], excludedSites: ["hltv.org"]),
+                      ExtensionInstalls.State(grantedMatchPatterns: ["<all_urls>"], offSites: ["hltv.org"])] {
+            #expect(!isActive(state, on: scores))
+            for address in [nil, youTube, other] { #expect(isActive(state, on: address), "\(address ?? "")") }
+        }
+        // On Specific Sites, with a site allowed when it asked.
+        let listed = ExtensionInstalls.State(grantedMatchPatterns: ["<all_urls>"], requestedMatchPatterns: ["https://example.com/*"],
+                                             siteAccess: .sites, accessSites: ["youtube.com"])
+        #expect(!isActive(listed, on: scores))
+        for address in [nil, youTube, other] { #expect(isActive(listed, on: address), "\(address ?? "")") }
+        // Extensions off for the site.
+        ExtensionStore.setExtensionsOffSites(["hltv.org"], in: profile)
+        #expect(!isActive(everywhere, on: scores))
+        for address in [nil, youTube, other] { #expect(isActive(everywhere, on: address), "\(address ?? "")") }
     }
 
     /// Only an ad blocker that may run on YouTube takes over: one kept off YouTube leaves it to Zigzag.

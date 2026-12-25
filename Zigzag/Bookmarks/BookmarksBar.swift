@@ -114,10 +114,18 @@ final class BookmarksBarView: NSView {
     var ground: NSColor? {
         didSet {
             guard ground != oldValue else { return }
-            appearance = PageBar.inkAppearance(on: ground).flatMap(NSAppearance.init(named:))
+            appearance = PageBar.ink(on: ground, in: look)
             overflow.isOnPage = ground != nil
             overflow.ground = ground
             chips.forEach { $0.ground = ground }
+            refreshInk()
+        }
+    }
+    /// The window's light or dark, as `TopBarView.look`.
+    var look: NSAppearance? {
+        didSet {
+            guard look?.name != oldValue?.name else { return }
+            appearance = PageBar.ink(on: ground, in: look)
             refreshInk()
         }
     }
@@ -157,7 +165,9 @@ final class BookmarksBarView: NSView {
     func attach(to controller: BrowserWindowController) {
         self.controller = controller
         tokens.append(controller.tabManager.changed.observe { [weak self] change in
-            if change == .space { self?.reload() }
+            guard let self, let controller = self.controller else { return }
+            // Its space can move to another profile too.
+            if change == .space || controller.bookmarkProfile != self.profile { self.reload() }
         })
         shownObserver = NotificationCenter.default.addObserver(forName: BookmarksBar.shownChanged, object: nil, queue: .main) { [weak controller] _ in
             MainActor.assumeIsolated { controller?.root.showsBookmarksBar = BookmarksBar.isShown }
@@ -170,7 +180,7 @@ final class BookmarksBarView: NSView {
         if let shownObserver { NotificationCenter.default.removeObserver(shownObserver) }
     }
 
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
     override var mouseDownCanMoveWindow: Bool { true }
 
     private var isPrivate: Bool { controller?.tabManager.isPrivate ?? false }
@@ -260,6 +270,25 @@ final class BookmarksBarView: NSView {
         overflow.isHidden = shownCount == chips.count
         overflow.frame = NSRect(x: room - h, y: mid - h / 2, width: h, height: h)
         empty.frame = NSRect(x: iconStart - Label.inset, y: round(mid - h / 2) + empty.centeredY(in: h), width: max(0, room - iconStart), height: empty.lineHeight)
+    }
+
+    /// What it shows and where, in the window's view: from where `slide` starts.
+    var places: [ObjectIdentifier: NSRect] {
+        Dictionary(uniqueKeysWithValues: shownViews.map { (ObjectIdentifier($0), $0.frame.offsetBy(dx: frame.minX, dy: frame.minY)) })
+    }
+    private var shownViews: [NSView] { (chips as [NSView] + [overflow, empty]).filter { !$0.isHidden } }
+
+    /// With the bar at its new place, each bookmark glides from where it was (`old`, from `places`), as the controls in
+    /// the row above do (`TopBarView.slideControls`). One there's room for only now comes along behind the others.
+    func slide(from old: [ObjectIdentifier: NSRect], curve: Tokens.Motion.Curve) {
+        layoutSubtreeIfNeeded()
+        var shift: CGFloat = 0
+        for view in shownViews {
+            let place = view.frame
+            if let was = old[ObjectIdentifier(view)] { shift = was.minX - frame.minX - place.minX } else if !(view is BookmarkChip) { shift = 0 }
+            Tokens.Motion.withoutAnimation { view.frame.origin.x = place.minX + shift }
+            Tokens.Motion.glide(view, to: place, duration: curve.duration, timing: curve.timing)
+        }
     }
 
     // MARK: Opening
@@ -458,19 +487,20 @@ final class BookmarksBarView: NSView {
 
     // MARK: Links dropped on it
 
-    private func droppedURL(_ info: NSDraggingInfo) -> (URL, String?)? {
-        let board = info.draggingPasteboard
+    static func droppedURL(_ board: NSPasteboard) -> (URL, String?)? {
         if let url = (board.readObjects(forClasses: [NSURL.self], options: nil) as? [URL])?.first, BookmarkAddress.canBookmark(url) {
             return (url, board.string(forType: NSPasteboard.PasteboardType("public.url-name")))
         }
-        if let text = board.string(forType: .string), let url = CommandRanker.url(from: text), BookmarkAddress.canBookmark(url) { return (url, nil) }
-        return nil
+        // Text that may be words too ("node:18") isn't taken: there's no search beside a bookmark.
+        guard let text = board.string(forType: .string), let destination = CommandRanker.destination(from: text), !destination.mayBeWords,
+              BookmarkAddress.canBookmark(destination.url) else { return nil }
+        return (destination.url, nil)
     }
 
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { draggingUpdated(sender) }
 
     override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
-        guard !isPrivate, droppedURL(sender) != nil else { showDrop(nil); return [] }
+        guard !isPrivate, Self.droppedURL(sender.draggingPasteboard) != nil else { showDrop(nil); return [] }
         showDrop(drop(at: convert(sender.draggingLocation, from: nil).x))
         return .copy
     }
@@ -479,7 +509,7 @@ final class BookmarksBarView: NSView {
 
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
         defer { showDrop(nil) }
-        guard !isPrivate, let controller, let profile, let (url, title) = droppedURL(sender) else { return false }
+        guard !isPrivate, let controller, let profile, let (url, title) = Self.droppedURL(sender.draggingPasteboard) else { return false }
         let tree = BookmarkStore.shared.tree(profile)
         switch drop(at: convert(sender.draggingLocation, from: nil).x) {
         case .at(let index): controller.addBookmark(url, title: title, to: tree.bar, at: index)

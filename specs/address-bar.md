@@ -12,9 +12,10 @@
 - Autohide turned off with the bar away → it comes straight back.
   Test: TopBarTests.turningAutohideOffBringsTheBarBack
 - ⌘L, whichever the choice → the address opens for editing where it shows, with the URL selected: in the bar, or in
-  the sidebar; Off with the sidebar hidden, in the strip of the split pane you're in, or else at the top of the page
-  where the bar's address would be.
+  the sidebar; Off with the sidebar hidden or folded to its icons, in the strip of the split pane you're in, or else at the top of the page
+  where the bar's address would be, a page's own tools in the bar (localhost) or not.
   Test: TopBarTests.commandLEditsTheAddressWhereItShows
+  Test: AddressTests.popupsOpenWhereTheAddressIs
   Test: PaneStripsTests.openLocationWithNoOtherAddressEditsThePanesStrip
 
 ## What the address shows
@@ -43,6 +44,9 @@
   Test: SecurityFixesTests.theAddressIsThePagesUntilAnotherArrives
   Test: SecurityFixesTests.theAddressWaitsForALoadDoneForThePage
   Test: SecurityFixesTests.aPageChangingItsAddressKeepsTheNextOneWaiting
+- An article → the Reader button in the address. It stays when you follow a link to a section of the page, go back from
+  it or reload, and comes and goes on a site that changes pages without loading them, Back and Forward too.
+  Test: EverydayFlowsTests.readerIsOfferedOnSectionsAndRoutes
 - Clicking the address, ⌘L and copying it → the whole address, as before, whatever it shows.
   No test yet.
 - Pages in a split → their strips show the full address either way, as the only thing telling two pages of one site
@@ -66,6 +70,17 @@
 - On hover → it shows while the pointer is on the address, or the keyboard's focus on the star. A pinned page's star
   always shows.
   Test: AddressOptionsTests.theStarComesWithThePointerAndStaysForAPinnedPage
+- A page not drawn yet, in a window darker or lighter than the Mac (a private window) → the address, the buttons beside
+  it and the bookmarks bar read in the window's own light or dark, never dark on dark.
+  Test: TopBarTests.anUndrawnPagesBarReadsInItsWindowsLook
+- A private window on a Mac in light mode → its address field is as dark as the rest of the window, and so is a split's
+  card in the tab overview.
+  Test: TopBarTests.aPrivateWindowsAddressFieldIsDark
+  Test: PaneStripsTests.aPrivateSplitsCardInTheOverviewIsDark
+- A pinned page's star → filled, in the color of the space the page is in, as you switch or swipe between spaces and as
+  that space's color changes.
+  Test: SpaceSwitchLookTests.aPinnedPagesStarTakesItsSpacesColor
+  Test: SpaceSwitchLookTests.theAddressFollowsItsSpacesNewColor
 - On hover, out of sight → the site has the star's room, nothing else moves as it comes and goes, Tab and VoiceOver
   still reach it, and a click where it would be is the address's.
   Test: AddressOptionsTests.theHiddenStarKeepsItsPlaceForTheKeyboardAndTakesNoClicks
@@ -75,6 +90,28 @@
 - In the bar above the page, with the star there or not → the site is in the middle of its field while it's clear of
   the star; a longer address gives way to it.
   Test: AddressOptionsTests.theBarsAddressIsInItsMiddleBesideTheStar
+
+## Typing an address
+- A host and the start of its port (localhost:5) → it completes to the server you've used that goes on so (localhost:5173), whether it's pinned, a favorite, open or in History, on the scheme it was used with.
+  Test: CommandBarSearchIndexTests.theStartOfAPortCompletes
+- A host with its scheme's own port (localhost:80) → that site when you've been to it, not one whose port goes on from there (localhost:8080).
+  Test: InlineCompletionTests.aSchemesOwnPortIsTheSiteItself
+- A full http, https or file address with a space in it past its site (https://files.example.com/Shared Documents/Plan.pdf), typed, pasted or dropped on an address → it opens with the space as %20, with the web search for it in the next row. What's encoded in it already stays as it is.
+  Test: AddressTests.aFullAddressMayHaveSpacesInIt
+  Test: AddressDropTests.textThatReadsAsAnAddressLoads
+- A site with words after it (https://example.com is down), several links on one line, or a link and words pasted or dropped from several lines, edited or not → searched, with suggestions as for any words.
+  Test: AddressTests.aFullAddressMayHaveSpacesInIt
+  Test: AddressDropTests.otherTextIsSearchedFor
+  Test: LinkListTests.aLinkAndWordsFromSeveralLinesAreSearched
+- Edit › Paste and Match Style in the command bar → what's pasted is taken as with Paste, a list of links too.
+  Test: IMECommitTests.bothPastesAreTheFieldEditorsOwn
+- A server's short name with a port, or with a slash right after it and nothing more (nas:5000, router/) → it opens over http, with the web search for it in the next row; pasted with Paste and Go or dropped on an address, it opens too. A word alone, and/or, 16:9 and 10:30 are searched.
+  Test: AddressTests.aServersShortNameTakesAPortOrASlash
+  Test: CommandBarFillTests.aServerYouHaveBeenToKeepsItsSearch
+  Test: AddressDropTests.textThatReadsAsAnAddressLoads
+- Either of these selected in a page's text → no Open for it in the right-click menu.
+  Test: AddressTests.aFullAddressMayHaveSpacesInIt
+  Test: AddressTests.aServersShortNameTakesAPortOrASlash
 
 ## Pasting a list of links
 - Several links, one a line, pasted into ⌘T or ⌘L → the first row is Open 5 Links in Tabs, with the search the words
@@ -120,8 +157,10 @@
   Test: TopBarTests.autohideIsBoundToThePagesPosition
 - While the bar moves, the content moves with your fingers once, not twice.
   Test: TopBarTests.thePagesOwnMovementMovesTheBar
+  Test: TopBarTests.thePageScrollsBackByItsOwnMove
 - Stop scrolling with the bar part way out → it slides the rest of the way to whichever end is nearer; while your fingers are still on the trackpad it stays.
   Test: TopBarTests.aBarLeftPartWayOutSettles
+  Test: TopBarTests.fingersThatOnlyRestHoldTheBar
 - Scroll back up in the same swipe, wheel burst or scroll bar drag that took the bar fully out → it stays out; the next one brings it back as you scroll up.
   Test: TopBarTests.aGestureThatClosedTheBarDoesNotReopenIt
   Test: TopBarTests.aScrollBarDragThatClosedTheBarDoesNotReopenIt
@@ -130,6 +169,15 @@
 - Scroll up to the page's very top, or scroll up with the page already there → the bar is back.
   Test: TopBarTests.theVeryTopAlwaysBringsTheBarBack
   Test: TopBarTests.aScrollUpAtThePagesTopBringsTheBarBack
+- It slides back in at the page's top → the page slides down with it, from where it was.
+  Test: TopBarTests.thePageSlidesDownWithTheBarAtItsTop
+  Test: TopBarTests.theBarSlidesInAtTheVeryTop
+- Pull a page on its own past its top → the bar goes down with it and springs back with it.
+  Test: TopBarTests.theBarBouncesWithThePage
+- Scroll up with the pointer near the window's top → the bar follows and comes in under the pointer; stopped part way
+  there, it slides all the way in.
+  Test: TopBarTests.aPartShownBarUnderThePointerComesAllTheWayIn
+  Test: TopBarTests.thePointerIsOnWhatShowsOfAPanesBar
 - The page scrolls by itself (a chat, a feed) → the bar stays where it is.
   Test: TopBarTests.theVeryTopAlwaysBringsTheBarBack
 - Type in a field on the page → the bar stays where it is, there or away.
@@ -139,9 +187,16 @@
   Test: TopBarTests.fullScreenGivesTheScreenTopToTheMenuBar
 - ⌘L → the bar is back with the address to edit, and stays while you do.
   Test: TopBarTests.openLocationBringsTheBarBack
+  Test: TopBarTests.openLocationFromAnotherWindowBringsTheBarBack
 - The bar slides on its own (settling, the pointer at the top, ⌘L) → the page scrolls by as much, so what's under the
   pointer stays there; only where the page can't scroll that far (at its very top) does it move.
   Test: TopBarTests.aBarMovingOnItsOwnKeepsThePageUnderThePointer
+- The Bookmarks Bar is on → its row slides with the bar.
+  Test: TopBarTests.theBookmarksBarSlidesWithTheBar
+- Scroll while it slides on its own → the bar and the page move with your fingers together, neither runs ahead.
+  Test: TopBarTests.aScrollThatCatchesASlidingBarKeepsItOnThePage
+- At the page's end the bar goes and comes as anywhere else: the content doesn't jump by the bar's height.
+  Test: TopBarTests.theContentStaysPutAtThePagesEnd
 - The page moves under a still pointer as the bar goes or comes → its hover, the pointer's shape and the link address
   follow at once, without moving the pointer.
   Test: TopBarTests.aPageMovedUnderAStillPointerHearsWhereItIs
@@ -149,6 +204,8 @@
   Test: TopBarTests.aFingerWhereTheBarWentBringsItBack
 - Open a new page → the bar is there; a page changing its address in place doesn't bring it back.
   Test: TopBarTests.aNewDocumentResetsTheBarButANavigationChangeDoesNot
+- In split view, a page that loads in the pane you aren't in → its bar is there, the others as they were.
+  Test: TopBarTests.aNewDocumentInTheOtherPaneBringsItsBarBack
 - Switch tabs → the bar is there.
   Test: TopBarTests.switchingTabsBringsTheBarBack
 - A page takes The Whole Screen → Autohide stands down and the bar comes down from the top as The Whole Screen has it; leaving gives Autohide back with the bar there.
@@ -188,6 +245,8 @@
   Test: MiniSwitchTests.openTabsOffHidesMinis
 - History off skips HistoryLookup pages and completion sites. Archived tabs off skips the archive search. Commands off skips the page context.
   Test: CommandBarSourcesTests.inlineCompletionHonorsEachSourceFlag
+- Words with a full-width space between them (東京　天気), as a Japanese or Chinese input method types it → each word is looked for, in every source, as with any other space.
+  Test: CommandBarSearchIndexTests.aFullWidthSpaceSeparatesWords
 - With every local source off, the bar still opens typed addresses and searches the web.
   Test: CommandBarSourcesTests.eachSourceFlagHidesOnlyItsOwnRows
 - Search History, opened from the command bar, still searches history with History off.

@@ -303,8 +303,10 @@ struct TutorialTests {
         }
     }
 
-    @Test func theCardIsBesideTheSpaceEditor() throws {
-        try inWindow { controller in
+    /// No bigger than the screen, where the card would stay on the part that shows.
+    @Test(arguments: [NSSize(width: 1470, height: 940), NSSize(width: 1000, height: 660)]) func theCardIsBesideTheSpaceEditor(size: NSSize) throws {
+        let area = (NSScreen.main ?? NSScreen.screens[0]).visibleFrame
+        try inWindow(size: NSSize(width: min(size.width, area.width), height: min(size.height, area.height))) { controller in
             let tour = try start(at: "space", in: controller)
             let home = tour.debugCardOnScreen
             SpaceEditorPanel.toggle(spaceID: controller.tabManager.currentSpaceID, anchor: controller.sidebar.newSpaceAnchor, in: controller)
@@ -380,6 +382,27 @@ struct TutorialTests {
                     #expect(Tutorial.current == nil)
                 }
             }
+        }
+    }
+
+    /// Out of the way of a panel, the card takes no clicks and VoiceOver doesn't find it; back again, it does.
+    @Test func theCardTakesNoClicksWhileItsAside() throws {
+        try inWindow { controller in
+            let tour = try start(at: "pin", in: controller)
+            let card = try #require(GuidedTour.cardFrame(in: controller.root.overlay))
+            let middle = controller.root.overlay.convert(NSPoint(x: card.midX, y: card.midY), to: tour.superview)
+            try #require(tour.hitTest(middle) != nil)
+            DownloadsPanel.show(from: controller.sidebar.downloadsAnchor, in: controller)
+            defer { DownloadsPanel.closeCurrent() }
+            tour.debugTick()
+            #expect(tour.hitTest(middle) == nil)
+            pump()
+            #expect(GuidedTour.cardFrame(in: controller.root.overlay) == nil)
+            // Gone at once: the end of its fade waits for the test to let go of the main thread.
+            controller.root.overlay.subviews.filter { $0 is DownloadsPanelView }.forEach { $0.removeFromSuperview() }
+            tour.debugTick()
+            pump()
+            #expect(tour.hitTest(middle) != nil && GuidedTour.cardFrame(in: controller.root.overlay) != nil)
         }
     }
 

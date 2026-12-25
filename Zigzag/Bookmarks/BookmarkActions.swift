@@ -6,13 +6,13 @@ extension BrowserWindowController {
     var bookmarkProfile: UUID { Library.shared.profileID(ofSpace: tabManager.currentSpaceID) }
 
     /// Whether the page you're on can be bookmarked: a web page, in a window that keeps things.
-    var canBookmarkPage: Bool { !tabManager.isPrivate && BookmarkAddress.canBookmark(selectedTab?.url) }
+    var canBookmarkPage: Bool { !tabManager.isPrivate && BookmarkAddress.bookmarked(selectedTab?.url) != nil }
 
     // MARK: Menu bar
 
     /// Bookmarks › Bookmark Page… (no keys of its own; Settings › Shortcuts can give it some): the page you're on.
     @objc func bookmarkPage(_ sender: Any?) {
-        guard canBookmarkPage, let tab = selectedTab, let url = tab.url else { return }
+        guard !tabManager.isPrivate, let tab = selectedTab, let url = BookmarkAddress.bookmarked(tab.url) else { return }
         bookmark(url, title: tab.displayTitle)
     }
 
@@ -89,14 +89,18 @@ extension BrowserWindowController {
         sidebarUndo.registerUndo(withTarget: self) { controller in
             let store = BookmarkStore.shared
             guard store.tree(profile) == now else {
-                Toast.show(String(localized: "Can’t undo: bookmarks have changed since then", comment: "Toast when ⌘Z can't take back a change to bookmarks because they changed since, in another window."),
-                           symbol: "arrow.uturn.backward", duration: 2.5, in: controller)
+                controller.sayBookmarksChanged()
                 return
             }
             store.set(target, for: profile)
             controller.registerBookmarkUndo(name, profile: profile, from: target, to: now)
         }
         sidebarUndo.setActionName(name)
+    }
+
+    func sayBookmarksChanged() {
+        Toast.show(String(localized: "Can’t undo: bookmarks have changed since then", comment: "Toast when ⌘Z can't take back a change to bookmarks because they changed since, in another window."),
+                   symbol: "arrow.uturn.backward", duration: 2.5, in: self)
     }
 
     /// Deletes bookmarks and folders, with a toast that takes it back.
@@ -107,12 +111,9 @@ extension BrowserWindowController {
         let name = String(localized: "Delete Bookmarks", comment: "Undo action name, shown in the Edit menu as Undo Delete Bookmarks.")
         bookmarkChange(name) { $0.remove(gone) }
         let text = gone.count == 1
-            ? String(localized: "bookmarks.deleted-one", defaultValue: "Deleted “\(tree[gone[0]]?.title ?? "")”", comment: "Toast after a bookmark or a bookmarks folder is deleted. The placeholder is its name.")
+            ? String(localized: "bookmarks.deleted-one", defaultValue: "Deleted “\(tree[gone[0]]?.shownName ?? "")”", comment: "Toast after a bookmark or a bookmarks folder is deleted. The placeholder is its name.")
             : String(localized: "Deleted \(gone.count) bookmarks", comment: "Toast after several bookmarks or bookmarks folders are deleted, two or more.")
-        Toast.show(text, symbol: "trash", action: (String(localized: "Undo", comment: "Button in a toast: takes back what was just done."), { [weak self] in
-            guard let undo = self?.sidebarUndo, undo.canUndo, undo.undoActionName == name else { return }
-            undo.undo()
-        }), duration: Toast.undoDuration, in: self)
+        Toast.show(text, symbol: "trash", action: undoButton(for: name) { $0.sayBookmarksChanged() }, duration: Toast.undoDuration, in: self)
     }
 
     /// A folder named New Folder at the top of `folder`; its id, for the page to rename.
@@ -142,7 +143,7 @@ extension BrowserWindowController {
         case .bookmark(let id): Library.shared.bookmark(id).map { ($0.url, $0.title) }
         default: nil
         }
-        guard let page, let url = page.0, BookmarkAddress.canBookmark(url) else { return nil }
+        guard let page, let url = BookmarkAddress.bookmarked(page.0) else { return nil }
         return (url, page.1)
     }
 
@@ -177,22 +178,28 @@ extension BrowserWindowController {
         let tree = BookmarkStore.shared.tree(bookmarkProfile)
         let pages = tree.pages(in: folder).compactMap(\.url)
         guard !pages.isEmpty else { return }
-        // One change, so a single ⌘Z closes them all again.
-        let open = { [weak self] in
-            guard let self else { return }
-            self.pageChange(String(localized: "Open All in Tabs", comment: "Item in a folder's context menu in the sidebar: opens every page in the folder and the folders inside it as new tabs.")) {
-                pages.forEach { self.open($0, disposition: .backgroundTab, allowSwitch: false) }
-            }
-        }
-        guard pages.count > Self.openAllAsksPast else { open(); return }
+        guard pages.count > Self.openAllAsksPast else { openBehind(pages); return }
         let name = BookmarkStore.name(of: folder, in: tree)
         let message = tree.children(of: folder).contains(where: \.isFolder)
             ? String(localized: "Each page in “\(name)” and the folders inside it opens in a new tab.", comment: "Message of the sheet that asks before Open All in Tabs opens many tabs at once. The folder's name.")
             : String(localized: "Each page in “\(name)” opens in a new tab.", comment: "Message of the sheet that asks before Open All in Tabs opens many tabs at once, from a folder with no folders inside. The folder's name.")
         ConfirmSheet.show(in: root.overlay, title: String(localized: "Open \(pages.count) tabs?", comment: "Title of the sheet that asks before Open All in Tabs opens many tabs from a folder at once (more than 10)."),
                           message: message,
-                          confirmTitle: String(localized: "Open All", comment: "Button in the sheet that asks before Open All in Tabs opens many tabs from a folder at once.")) { confirmed in
-            if confirmed { open() }
+                          confirmTitle: String(localized: "Open All", comment: "Button in the sheet that asks before Open All in Tabs opens many tabs from a folder at once.")) { [weak self] confirmed in
+            if confirmed { self?.openBehind(pages) }
+        }
+    }
+
+    /// Bookmarks chosen together on the page: several behind open in order as one change, else each as a click would.
+    func openBookmarks(_ urls: [URL], _ disposition: OpenDisposition) {
+        guard disposition == .backgroundTab, urls.count > 1 else { urls.forEach { openBookmark($0, disposition) }; return }
+        openBehind(urls)
+    }
+
+    /// In tabs behind this one, in order. One change, so a single ⌘Z closes them all again.
+    private func openBehind(_ urls: [URL]) {
+        pageChange(String(localized: "Open All in Tabs", comment: "Item in a folder's context menu in the sidebar: opens every page in the folder and the folders inside it as new tabs.")) { [tabManager] in
+            tabManager.newTabs(urls.map { ($0, nil) }, select: false)
         }
     }
 
@@ -225,7 +232,7 @@ extension BrowserWindowController {
         if items.count > 1 {
             let urls = items.flatMap { $0.isFolder ? tree.pages(in: $0.id).compactMap(\.url) : [$0.url].compactMap { $0 } }
             let open = urls.isEmpty ? [] : [M.Item(String(localized: "Open \(urls.count) in New Tabs", comment: "Item in the right-click menu of several bookmarks chosen on the Bookmarks page: opens each in a tab behind. Always two or more."),
-                                                   symbol: M.Symbol.openAll) { [weak self] in urls.forEach { self?.open($0, disposition: .backgroundTab, allowSwitch: false) } }]
+                                                   symbol: M.Symbol.openAll) { [weak self] in self?.openBookmarks(urls, .backgroundTab) }]
             let delete = keeps ? [M.Item(Self.deleteTitle, symbol: M.Symbol.remove, destructive: true) { [weak self] in self?.deleteBookmarks(items.map(\.id)) }] : []
             return M.menu([open, delete])
         }

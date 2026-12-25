@@ -89,7 +89,7 @@
 | **下载** | 把某种类型的文件存到单独的文件夹，或者在 PDF 这类安全文件存好后直接打开。规则可以把链接或下载转交给 App、脚本或 aria2 这样的下载管理器，转交前会先问你。见 [docs/download-rules.md](../../../docs/download-rules.md)。 |
 | **自动化** | AppleScript、快捷指令和 `osascript` 可以列出和打开标签页、读取网页，写法和 Safari、Chrome 接受的一样。见 [docs/automation.md](../../../docs/automation.md)。 |
 | **AI 应用** | 默认关闭，打开后，你 Mac 上的 AI 应用可以通过 MCP 使用你的标签页，但永远碰不到无痕浏览窗口和密码。见 [docs/automation.md](../../../docs/automation.md#ai-apps-mcp)。 |
-| **你的数据** | “文件 › 导出你的数据…”会把书签存成任何浏览器都能导入的标准 HTML 文件，还有一份完整的 Zigzag 备份，可以在另一台 Mac 上恢复。 |
+| **你的数据** | “文件 › 导出你的数据…”会把固定的标签页和收藏存成任何浏览器都能导入的标准 HTML 文件，还有一份包含书签的完整 Zigzag 备份，可以在另一台 Mac 上恢复。 |
 | **语言** | 英文、简体中文、繁体中文、日语、韩语、德语、法语、意大利语、西班牙语、巴西葡萄牙语、俄语、荷兰语、波兰语和土耳其语。 |
 | **还有** | 阅读器、PDF 查看器、接力到你的 iPhone、iPad 或另一台 Mac、截图（区域、网页的一部分或整个网页，⇧⌘2）、设备端翻译、标出每个匹配项的网页内查找、带“最近关闭”和最近七天的“历史记录”菜单、默认网页缩放、喜欢的话可以把地址栏放在页面上方、画中画、无痕浏览窗口、网页检查器。 |
 
@@ -101,6 +101,7 @@
 - 空间图标不会从 Arc 带过来，需要在 Zigzag 里重新选。空间颜色会换成最接近的 Zigzag 颜色。
 - 没有 Easels 和 Notes，Boosts 只支持 CSS（隐藏元素和编辑样式，没有按网站的脚本）。浏览器里没有内置 AI：只有你打开后，AI 应用才能通过 MCP 使用 Zigzag。
 - 有几个 Chrome 扩展 API 还没有：标签页组 API、调试器设置、Chrome 自己的 Google 账户登录（`identity.getAuthToken`），以及旧的拦截请求的 webRequest。代理扩展可以设置固定的 HTTP、HTTPS 或 SOCKS5 代理，但不能用 PAC 脚本，所以 FoxyProxy 的 Proxy by Patterns 模式用不了。
+- 网站只有在标签页里开着时才能给你发通知，还不支持 Web Push（网站关闭后也能收到通知）。
 - EasyList 和其他内置拦截列表随 Zigzag 一起更新，不会自己更新；只有 uBlock Origin 的列表会。
 - 只支持 macOS 15.4 或更高版本。
 
@@ -135,7 +136,7 @@ Zigzag 大约是 170,000 行 Swift 6 和 AppKit，围绕 `WKWebView` 写成。�
 - **网站图标。** 图标来自每个网站本身，已固定标签页、收藏，以及还没打开过的导入书签也是这样。
 - **过滤列表。** 启动时，以及之后列表过期时（每几个小时到每天一次），Zigzag 会从 uBlock Origin 自己的地址（GitHub Pages、Cloudflare Pages 或 jsDelivr）下载 uBlock Origin 的过滤列表，从 Ghostery 的 CDN 下载它的 scriptlet。还会从 zigzagbrowser.com 下载 Zigzag 自己的一份很短的网站修复列表。这些请求不带 Cookie，也不包含任何关于你或你浏览的内容。
 - **扩展。** 安装扩展时从 Chrome 网上应用店下载。启动时，每天最多一次，Zigzag 会问商店你的扩展有没有更新，这会把扩展的 ID 和版本发给 Google。
-- **设置向导。** 欢迎界面会显示几个来自 Google 图标服务的网站图标，并加载维基百科首页作为预览。
+- **设置向导。** 欢迎界面会显示几个来自 Google 图标服务的网站图标。
 
 翻译在你的 Mac 上进行，用的是 Apple 的设备端翻译。欺诈网站警告是 WebKit 自己的，和 Safari 的一样。密码留在你 Mac 的钥匙串里，只通过你自己的 iCloud 钥匙串同步。“帮助 › 报告问题”会写一份你可以先读一遍的报告，除非你自己发送，否则什么都不会发出去。Mac 上的“密码”列表会在 `~/Library/Logs/Zigzag/passwords.log` 里记一份很小的操作日志，从不记录登录信息或网站，并且只留在你的 Mac 上。你的 Zigzag 卡片是在你的 Mac 上，用你账户的名字和 Zigzag 第一次运行的日期生成的，它的图片里只有卡片上显示的内容。
 

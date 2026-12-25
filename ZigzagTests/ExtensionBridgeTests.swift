@@ -17,30 +17,56 @@ struct ExtensionBridgeTests {
         return store
     }
 
-    @Test func searchesByTextAndTimeNewestFirst() {
+    @Test func searchesByTextAndTimeNewestFirst() async {
         let history = store()
-        #expect(history.items(matching: "", from: nil, to: nil, limit: 10).map(\.entry.title) == ["GitHub", "Bauhaus", "Old page"])
-        #expect(history.items(matching: "bauhaus wiki", from: nil, to: nil, limit: 10).map(\.entry.title) == ["Bauhaus"])
-        #expect(history.items(matching: "", from: Date(timeIntervalSinceNow: -86_400), to: nil, limit: 10).count == 2)
-        #expect(history.items(matching: "", from: nil, to: nil, limit: 1).count == 1)
+        #expect(await history.items(matching: "", from: nil, to: nil, limit: 10).map(\.entry.title) == ["GitHub", "Bauhaus", "Old page"])
+        #expect(await history.items(matching: "bauhaus wiki", from: nil, to: nil, limit: 10).map(\.entry.title) == ["Bauhaus"])
+        #expect(await history.items(matching: "", from: Date(timeIntervalSinceNow: -86_400), to: nil, limit: 10).count == 2)
+        #expect(await history.items(matching: "", from: nil, to: nil, limit: 1).count == 1)
         // Text that would mean something to SQL is only text.
-        #expect(history.items(matching: "%", from: nil, to: nil, limit: 10).isEmpty)
+        #expect(await history.items(matching: "%", from: nil, to: nil, limit: 10).isEmpty)
     }
 
-    @Test func idsAreStableAndFindTheirPage() {
+    @Test func thePagesVisitedMostComeFirst() async {
+        let history = store()
+        for _ in 0..<5 { history.recordVisit(url: URL(string: "https://en.wikipedia.org/wiki/Bauhaus")!, title: "Bauhaus") }
+        #expect(await history.mostVisited(limit: 2).map(\.title) == ["Bauhaus", "GitHub"])
+    }
+
+    /// Each extension hears the Mac go idle by the time it asked for, once a change, whatever another asked for.
+    @Test func eachExtensionHasItsOwnIdleTime() async throws {
+        guard #available(macOS 15.4, *) else { return }
+        let idle = BridgeIdle(host: ExtensionHost(profile: Profiles.shared.profile(Profile.defaultID)))
+        _ = try await idle.call("setDetectionInterval", args: [300], extensionID: "vault")
+        _ = try await idle.call("setDetectionInterval", args: [3600], extensionID: "tracker")
+        func heard(after quiet: Double, by listeners: Set<String> = ["vault", "tracker", "plain"]) -> [String] {
+            idle.changes(for: listeners) { quiet >= $0 ? "idle" : "active" }.map { "\($0.id) \($0.state)" }
+        }
+        #expect(heard(after: 0).isEmpty)
+        #expect(heard(after: 90) == ["plain idle"])
+        #expect(heard(after: 400) == ["vault idle"])
+        #expect(heard(after: 400).isEmpty)
+        #expect(heard(after: 4000) == ["tracker idle"])
+        #expect(heard(after: 0) == ["plain active", "tracker active", "vault active"])
+        // Gone and back, it starts over with the usual minute.
+        idle.release("vault")
+        #expect(heard(after: 0, by: ["vault"]).isEmpty && heard(after: 90, by: ["vault"]) == ["vault idle"])
+    }
+
+    @Test func idsAreStableAndFindTheirPage() async {
         let history = store()
         let url = URL(string: "https://github.com/")!
-        let first = history.items(matching: "github", from: nil, to: nil, limit: 1).first
+        let first = await history.items(matching: "github", from: nil, to: nil, limit: 1).first
         #expect(first?.id == history.item(for: url)?.id)
     }
 
-    @Test func removesARangeAndSaysWhatWent() {
+    @Test func removesARangeAndSaysWhatWent() async {
         let history = store()
         var removed: [URL]?
         history.onRemove = { removed = $0 }
         _ = history.remove(from: Date(timeIntervalSinceNow: -20 * 86_400), to: Date(timeIntervalSinceNow: -86_400))
         #expect(removed == [URL(string: "https://example.com/old")!])
-        #expect(history.items(matching: "", from: nil, to: nil, limit: 10).count == 2)
+        #expect(await history.items(matching: "", from: nil, to: nil, limit: 10).count == 2)
     }
 
     @Test func valuesCrossAsJSON() throws {
@@ -643,6 +669,28 @@ extension ExtensionBridgeTests {
         #expect(local.requests.withLock { $0 } == 1)
     }
 
+    /// A sign-in token stays with the origin it was sent to: a redirect to another doesn't carry it, one within does.
+    @Test(arguments: ["omit", "same-origin"])
+    func aRedirectToAnotherSiteLeavesTheTokenBehind(credentials: String) async throws {
+        let target = try SessionTestServer()
+        let targetURL = try await target.start()
+        defer { target.listener.cancel() }
+        let away = try SessionTestServer(redirectTarget: targetURL.appendingPathComponent("headers").absoluteString)
+        let awayURL = try await away.start()
+        defer { away.listener.cancel() }
+        let within = try SessionTestServer(redirectTarget: "/headers")
+        let withinURL = try await within.start()
+        defer { within.listener.cancel() }
+        for (url, carries) in [(awayURL, false), (withinURL, true)] {
+            let response = try #require(try await ExtensionFetchRequests().direct(
+                ["credentials": credentials, "headers": [["authorization", "Bearer synthetic"], ["x-client", "test"]]],
+                url: url.appendingPathComponent("redirect"), extensionID: "test", store: .nonPersistent()) { _ in true } as? [String: Any])
+            let sent = String(decoding: Data(base64Encoded: try #require(response["body"] as? String)) ?? Data(), as: UTF8.self).lowercased()
+            #expect(sent.contains("x-client: test"))
+            #expect(sent.contains("authorization: bearer synthetic") == carries)
+        }
+    }
+
     /// What default credentials can't carry here goes to WebKit's fetch before anything is sent.
     @Test func defaultCredentialFetchDecidesBeforeSending() async throws {
         let server = try SessionTestServer()
@@ -677,6 +725,22 @@ extension ExtensionBridgeTests {
         for _ in 0..<200 where check.count > 0 { try await Task.sleep(for: .milliseconds(10)) }
         #expect(check.count == 0)
         #expect(await check.has(url, in: store))
+    }
+
+    /// Once the network process whose changes are heard has ended, an answer lasts only a moment.
+    @Test func sameSiteAnswersDontOutliveWhatCantBeHeard() async throws {
+        let store = WKWebsiteDataStore.nonPersistent()
+        let first = try #require(URL(string: "https://account.example/api/me")), second = try #require(URL(string: "https://other.example/"))
+        let check = SameSiteCookieCheck()
+        _ = await check.has(first, in: store)
+        #expect(check.count == 1)
+        check.debugStopHearing()
+        // The one kept while changes were heard goes at once.
+        _ = await check.has(second, in: store)
+        #expect(check.count == 1)
+        try await Task.sleep(for: .seconds(SameSiteCookieCheck.unheardLife + 0.2))
+        _ = await check.has(first, in: store)
+        #expect(check.count == 1)
     }
 
     /// An extension asking for sites only as optional (Raindrop) reaches a server without CORS headers once "On All
@@ -819,6 +883,25 @@ extension ExtensionBridgeTests {
         let before = server.requests.withLock { $0 }
         #expect(try await send(["credentials": "same-origin", "method": "GET"], "me")["fallback"] as? Bool == true)
         #expect(server.requests.withLock { $0 } == before)
+    }
+
+    /// A read too big to carry whole is WebKit's to stream, whatever its credentials; a write that large fails, so it
+    /// isn't sent twice.
+    @Test func aReadTooBigToCarryGoesToWebKit() async throws {
+        let server = try SessionTestServer()
+        let url = try await server.start().appendingPathComponent("huge")
+        defer { server.listener.cancel() }
+        let requests = ExtensionFetchRequests()
+        func send(_ method: String, _ credentials: String) async throws -> Any? {
+            try await requests.withHostAccess(["credentials": credentials, "method": method], url: url, extensionID: "test", store: .nonPersistent(),
+                                              keepsSameSiteCookies: { true }, authorize: { _ in true })
+        }
+        for credentials in ["omit", "same-origin"] {
+            #expect((try await send("GET", credentials) as? [String: Any])?["fallback"] as? Bool == true)
+            await #expect(throws: BridgeError.self) { _ = try await send("POST", credentials) }
+        }
+        let away = try await requests.crossOrigin(["method": "GET"], url: url, extensionID: "test", store: .nonPersistent()) { _ in true }
+        #expect((away as? [String: Any])?["fallback"] as? Bool == true)
     }
 
     /// A body goes out with the Content-Type the extension's request had, or none: never URLSession's own form type,
@@ -1178,6 +1261,81 @@ struct ExtensionNotificationKeyTests {
     }
 }
 
+/// What extensions' notifications say as they're made and changed (`chrome.notifications`), with a stand-in for macOS.
+@MainActor
+struct ExtensionNotificationTests {
+    private final class Mac { var posted: [(key: String, text: ExtensionNotificationText)] = []; var shows = true }
+
+    @available(macOS 15.4, *)
+    private func notifications() -> (BridgeNotifications, Mac) {
+        let notifications = BridgeNotifications(host: Profiles.shared.default.extensions), mac = Mac()
+        notifications.post = { key, _, text in
+            mac.posted.append((key, text))
+            return mac.shows
+        }
+        return (notifications, mac)
+    }
+
+    private func key(_ id: String) -> String { ExtensionNotificationKey(profile: nil, extensionID: "one", id: id).string }
+
+    @Test func anUpdateChangesOnlyWhatItNames() async throws {
+        guard #available(macOS 15.4, *) else { return }
+        let (notifications, mac) = notifications()
+        func update(_ id: String, _ options: [String: Any]) async throws -> Bool? {
+            try await notifications.call("update", args: [id, options], extensionID: "one") as? Bool
+        }
+        let options: [String: Any] = ["title": "Downloading", "message": "movie.mp4", "silent": true]
+        let id = try await notifications.call("create", args: ["movie", options], extensionID: "one")
+        #expect(id as? String == "movie")
+        #expect(mac.posted.map(\.text) == [ExtensionNotificationText(title: "Downloading", message: "movie.mp4", silent: true)])
+        // Its progress isn't shown, so nothing is shown again.
+        #expect(try await update("movie", ["progress": 40]) == true)
+        #expect(try await update("movie", ["title": "Downloading"]) == true)
+        #expect(mac.posted.count == 1)
+        #expect(try await update("movie", ["title": "Downloaded", "contextMessage": "2 GB"]) == true)
+        #expect(try await update("movie", ["message": "Done"]) == true)
+        #expect(mac.posted.dropFirst().map(\.text) == [ExtensionNotificationText(title: "Downloaded", message: "movie.mp4", context: "2 GB", silent: true),
+                                                       ExtensionNotificationText(title: "Downloaded", message: "Done", context: "2 GB", silent: true)])
+        #expect(mac.posted.allSatisfy { $0.key == key("movie") })
+    }
+
+    @Test func anUpdateToOneThatIsntThereSaysSo() async throws {
+        guard #available(macOS 15.4, *) else { return }
+        let (notifications, mac) = notifications()
+        func create(_ id: String) async throws { _ = try await notifications.call("create", args: [id, ["title": "Mail"]], extensionID: "one") }
+        func updates(_ id: String, title: String, of extensionID: String = "one") async throws -> Bool? {
+            try await notifications.call("update", args: [id, ["title": title]], extensionID: extensionID) as? Bool
+        }
+        #expect(try await updates("mail", title: "New") == false)
+        try await create("mail")
+        #expect(try await updates("mail", title: "Another's", of: "two") == false)
+        notifications.release("one")
+        #expect(try await updates("mail", title: "New") == false)
+        // macOS didn't show it.
+        mac.shows = false
+        try await create("mail")
+        #expect(try await updates("mail", title: "New") == false)
+        #expect(mac.posted.map(\.text.title) == ["Mail", "Mail"])
+    }
+
+    /// Chrome makes one up for each, so the next doesn't take the last one's place.
+    @Test func aNotificationWithNoIDGetsItsOwn() async throws {
+        guard #available(macOS 15.4, *) else { return }
+        let (notifications, mac) = notifications()
+        let options: [String: Any] = ["title": "Price", "message": "Down"]
+        var ids: Set<String> = []
+        let calls: [[Any]] = [["", options], ["", options], [NSNull(), options], [options], [options, NSNull()]]
+        for args in calls {
+            let id = try await notifications.call("create", args: args, extensionID: "one") as? String
+            ids.insert(id ?? "")
+        }
+        #expect(ids.count == 5 && !ids.contains(""))
+        let keys = Set(ids.map { key($0) })
+        #expect(Set(mac.posted.map(\.key)) == keys)
+        #expect(mac.posted.allSatisfy { $0.text == ExtensionNotificationText(title: "Price", message: "Down") })
+    }
+}
+
 /// The bridge's extensionFetch for a test extension page: host access as BridgeExtensionFetch checks it, then the
 /// same routing, with a store of the test's own.
 @MainActor
@@ -1352,6 +1510,14 @@ extension ExtensionBridgeTests {
         #expect(!allows("ws://127.0.0.1:1234/x", localReceivers: false))
         #expect(!allows("ws://localhost:6667/", localReceivers: false))
         #expect(!allows("ws://localhost:6667/", localReceivers: true))
+    }
+
+    /// Past URLSession's own 1 MB, where the socket would drop.
+    @Test func aBackgroundSocketTakesLargeMessages() throws {
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        let task = WebSocketBridge.task(with: URLRequest(url: try #require(URL(string: "ws://127.0.0.1:9/"))), in: session)
+        #expect(task.maximumMessageSize == ExtensionFetchRequests.responseLimit)
     }
 
     /// A port's socket opens once: a second open, or one after it closed, starts nothing.
@@ -1695,7 +1861,7 @@ struct ExtensionSessionsTests {
         let entries = BridgeSessions.mine(tabs: [a, b, elsewhere, blank, a],
                                           windows: [(windowID, window(space: home, pages: ["one", "two"]), Date(timeIntervalSince1970: 200)),
                                                     (UUID(), window(space: away, pages: ["three"]), Date(timeIntervalSince1970: 600))],
-                                          profile: mine, profileOf: profileOf)
+                                          profile: mine, profileOf: profileOf) { _ in nil }
         let sessions = BridgeSessions.recentlyClosed(entries, maxResults: nil).map(BridgeSessions.session)
         #expect(sessions.map { $0["lastModified"] as? Int } == [300, 200, 100])
         let tab = sessions[0]["tab"] as? [String: Any]
@@ -1709,6 +1875,23 @@ struct ExtensionSessionsTests {
         #expect((shown?["tabs"] as? [[String: Any]])?.map { $0["title"] as? String } == ["one", "two"])
         #expect((shown?["tabs"] as? [[String: Any]])?.map { $0["index"] as? Int } == [0, 1])
         #expect(JSONSerialization.isValidJSONObject(sessions))
+    }
+
+    /// A closed window had spaces on two profiles: each profile's extensions are given only its own tabs, pinned pages
+    /// and favorites.
+    @Test func aWindowOfTwoProfilesListsOnlyThisOnes() {
+        var both = window(space: home, pages: ["one"])
+        both.spaces += window(space: away, pages: ["secret"]).spaces
+        let pinned = UUID(), theirs = UUID(), gone = UUID()
+        both.bookmarkTabs = [(pinned, "pinned"), (theirs, "theirs"), (gone, "gone")].map { id, title in
+            SessionState.BookmarkTabState(bookmarkID: id, tab: SessionState.TabState(id: UUID(), url: URL(string: "https://\(title).example/"), title: title,
+                                                                                     lastActivated: Date(), createdAt: Date()))
+        }
+        let entries = BridgeSessions.mine(tabs: [], windows: [(UUID(), both, Date(timeIntervalSince1970: 200))], profile: mine, profileOf: profileOf) {
+            [pinned: mine, theirs: other][$0]
+        }
+        let listed = BridgeSessions.recentlyClosed(entries, maxResults: nil).map(BridgeSessions.session).first?["window"] as? [String: Any]
+        #expect((listed?["tabs"] as? [[String: Any]])?.map { $0["title"] as? String } == ["one", "pinned"])
     }
 
     @Test func maxResultsDefaultsToAndStopsAt25() {
@@ -1810,6 +1993,22 @@ struct ExtensionWindowTests {
         #expect(ExtensionHost.placement(minimized: false, focused: true) == .front)
     }
 
+    /// `windows.create({ left, top, width, height })`, as WebKit hands it over: NaN where nothing was said, and for `top`
+    /// without a height.
+    @Test func aWindowHasTheSizeAndPlaceAskedFor() {
+        let own = CGRect(x: 100, y: 200, width: 1200, height: 800), least = CGSize(width: 480, height: 400), none = CGFloat.nan
+        func frame(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFloat) -> CGRect {
+            ExtensionHost.frame(asked: CGRect(origin: CGPoint(x: x, y: y), size: CGSize(width: width, height: height)), instead: own, minSize: least)
+        }
+        #expect(frame(50, 300, 700, 500) == CGRect(x: 50, y: 300, width: 700, height: 500))
+        #expect(frame(none, none, none, none) == own)
+        // Its top stays where it was.
+        #expect(frame(none, none, 700, 500) == CGRect(x: 100, y: 500, width: 700, height: 500))
+        #expect(frame(50, none, 700, none) == CGRect(x: 50, y: 200, width: 700, height: 800))
+        // Smaller than a window gets: the least there is, from the same top.
+        #expect(frame(50, 300, 200, 100) == CGRect(x: 50, y: 0, width: 480, height: 400))
+    }
+
     @Test func aWindowOpenedBehindNeverTakesFocusOrTheFront() {
         let front = window(at: -6000), opened = window(at: -5000)
         defer { front.close(); opened.close() }
@@ -1828,6 +2027,48 @@ struct ExtensionWindowTests {
         for _ in 0..<50 where !opened.isMiniaturized { try? await Task.sleep(for: .milliseconds(20)) }
         #expect(opened.isMiniaturized)
         #expect(!opened.isKeyWindow)
+    }
+
+    /// `type: 'popup'` too: the small window goes where it was asked for, and is never in front first.
+    @Test(arguments: [WindowManager.Placement.behind, .minimized])
+    func aSmallWindowOpensWhereItWasAskedFor(_ placement: WindowManager.Placement) async throws {
+        let popup = PopupWindowController.openForExtension(url: URL(string: "about:blank")!, configuration: nil, profile: Profiles.shared.default,
+                                                           frame: CGRect(x: 0, y: 0, width: 400, height: 300), parent: nil, placement: placement)
+        defer { popup.close() }
+        let window = try #require(popup.window)
+        #expect(!window.isKeyWindow)
+        guard placement == .minimized else { return #expect(window.isVisible) }
+        for _ in 0..<50 where !window.isMiniaturized { try? await Task.sleep(for: .milliseconds(20)) }
+        #expect(window.isMiniaturized)
+    }
+
+    /// `windows.create({ tabId })`: the tab goes to the new window and ⌘Z there sends it back; one that can't go opens nothing.
+    @Test func anOpenTabMovesToTheWindowMadeForIt() throws {
+        let windows = WindowManager.shared, space = Library.shared.spaces[0].id
+        let from = windows.newWindow(spaceID: space, showCommandBar: false, placement: .behind)
+        var made = [from]
+        defer {
+            made.forEach { $0.window?.close() }
+            windows.forgetClosedForTesting()
+        }
+        let tabs = ["stays", "goes"].map { Tab(url: URL(string: "about:blank#\($0)")!, title: $0, spaceID: space) }
+        from.tabManager.adopt(tabs, in: space)
+        let host = try #require(tabs[1].extensionHost)
+        let target = try #require(host.moveToNewWindow([tabs[1]], placement: .behind))
+        made.append(target)
+        #expect(target !== from && target.window?.isKeyWindow == false)
+        #expect(target.tabManager.currentTabs.map(\.id) == [tabs[1].id] && target.tabManager.selectedTab === tabs[1])
+        #expect(from.tabManager.currentTabs.map(\.id) == [tabs[0].id])
+
+        let count = windows.controllers.count
+        let elsewhere = Tab(url: URL(string: "about:blank#mini")!, title: "In no window", spaceID: space)
+        #expect(host.moveToNewWindow([elsewhere], placement: .behind) == nil)
+        let page = try #require(Library.shared.addBookmark(url: URL(string: "about:blank#pinned")!, title: "Pinned", to: space))
+        defer { Library.shared.removeBookmark(page.id) }
+        from.tabManager.openBookmark(page)
+        let pinned = try #require(from.tabManager.allTabs.first { $0.bookmarkID == page.id })
+        #expect(host.moveToNewWindow([pinned], placement: .behind) == nil)
+        #expect(windows.controllers.count == count)
     }
 }
 
@@ -2060,8 +2301,8 @@ struct ExtensionSidePanelTests {
         return met()
     }
 
-    /// A browser window and an extension with a panel to open in it.
-    private func inWindow(_ body: (BrowserWindowController, BridgeSidePanel, String) async throws -> Void) async throws {
+    /// A browser window, on an empty tab or `page`, and an extension with a panel to open in it.
+    private func inWindow(on page: URL? = nil, _ body: (BrowserWindowController, BridgeSidePanel, String) async throws -> Void) async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("side-panel-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -2080,7 +2321,7 @@ struct ExtensionSidePanelTests {
         let space = Library.shared.spaces[0].id
         let manager = TabManager(spaceID: space)
         defer { manager.invalidate() }
-        let tab = Tab(url: nil, title: "Page", spaceID: space)
+        let tab = Tab(url: page, title: "Page", spaceID: space)
         manager.adopt([tab], in: space)
         manager.select(tab)
         let controller = BrowserWindowController(tabManager: manager, frame: NSRect(x: -6000, y: 200, width: 1200, height: 700))
@@ -2124,6 +2365,28 @@ struct ExtensionSidePanelTests {
             Tokens.Motion.debugReduceMotion = true
             #expect(bridge.open(id, in: controller))
             #expect(root.card.frame.maxX <= panel.frame.minX && !glides(root.card) && !glides(panel))
+        }
+    }
+
+    /// The seam beside the panel shows the frame, so the glass is under all of it; the page alone needs it only beside
+    /// the sidebar.
+    @Test(.animationsOn) func theGlassReachesTheSeamBesideThePanel() async throws {
+        let whole = BrowserRootView.isBorderless
+        BrowserRootView.isBorderless = true
+        defer { BrowserRootView.isBorderless = whole }
+        // An empty tab shows the glass through all of the window as it is.
+        try await inWindow(on: URL(string: "about:blank")) { controller, bridge, id in
+            let root = controller.root
+            // Liquid Glass keeps one shape, the whole window's.
+            root.setGlass(true)
+            root.layoutSubtreeIfNeeded()
+            let alone = root.glassFrame
+            try #require(alone.width < root.bounds.width / 2)
+            #expect(bridge.open(id, in: controller))
+            #expect(root.glassFrame == root.bounds)
+            root.sidePanel.onClose?()
+            #expect(root.glassFrame == root.bounds, "the page is still on its way over the seam")
+            #expect(await until { root.glassFrame == alone })
         }
     }
 

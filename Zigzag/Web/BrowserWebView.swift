@@ -2,8 +2,20 @@ import AppKit
 import WebKit
 
 /// Our WKWebView. Only adds what the browser frame needs: context menu tweaks and swipes.
-final class BrowserWebView: WKWebView {
+final class BrowserWebView: WKWebView, PageUndo {
     weak var owner: Tab?
+
+    let typingUndo = WindowUndoManager()
+    override var undoManager: UndoManager? { typingUndo }
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        typingUndo.keepingSteps { super.viewWillMove(toWindow: newWindow) }
+    }
+    @objc func undo(_ sender: Any?) { takeUndoStep(redo: false) }
+    @objc func redo(_ sender: Any?) { takeUndoStep(redo: true) }
+
+    override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
+        offersUndo(item) ?? super.validateUserInterfaceItem(item)
+    }
 
     weak var linkPopup: LinkPreviewHost?
 
@@ -235,6 +247,7 @@ final class BrowserWebView: WKWebView {
         if window == nil { linkPopup?.dismiss(pageGone: true); swipe.leftWindow() }
         // In sight again: the pages one swipe away are drawn ready.
         if window != nil { snapshots.settle() }
+        SharedQuestion.pageMoved()
         holdsFocusRequests((window as? BrowserWindow)?.fieldHasKeys == true)
     }
 
@@ -303,8 +316,13 @@ final class BrowserWebView: WKWebView {
         _ = Self.interposed
         _ = WebKitPrivateAPI.linkPreviewInstalled
         super.init(frame: frame, configuration: configuration)
-        // A composition doesn't outlive its page.
-        urlObservation = observe(\.url) { webView, _ in MainActor.assumeIsolated { webView.linkPopup?.dismiss(); webView.forgetComposition() } }
+        // A composition doesn't outlive its page. An address the page changes itself (a live search's) is the same page.
+        urlObservation = observe(\.url) { webView, _ in
+            MainActor.assumeIsolated {
+                webView.linkPopup?.dismiss()
+                if webView.isLoading { webView.forgetComposition() }
+            }
+        }
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -569,6 +587,7 @@ final class BrowserWebView: WKWebView {
                 item.title = String(localized: "Search with \(Library.shared.searchEngine.name)", comment: "Item in a page's right-click menu. The placeholder is the search engine's name, like “Google”.")
                 item.action = #selector(searchSelection(_:))
                 item.target = self
+                item.representedObject = menu.items.first { $0.identifier?.rawValue == "WKMenuItemIdentifierLookUp" }?.title
             default:
                 break
             }
@@ -891,14 +910,32 @@ final class BrowserWebView: WKWebView {
     }
 
     @objc private func searchSelection(_ sender: NSMenuItem) {
-        runOwnScript("window.getSelection().toString()") { [weak self] answer in
-            let result = try? answer.get()
-            MainActor.assumeIsolated {
-                guard let self, let text = (result as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty,
-                      let controller = WindowManager.shared.controller(for: self.window) else { return }
-                controller.open(Library.shared.searchEngine.searchURL(text), disposition: .foregroundTab, opener: self.owner, allowSwitch: false)
+        let lookUp = sender.representedObject as? String
+        Task { [weak self] in
+            guard let self, let text = await selection(namedBy: lookUp) else { return }
+            let url = Library.shared.searchEngine.searchURL(text)
+            if let controller = WindowManager.shared.controller(for: window) {
+                controller.open(url, disposition: .foregroundTab, opener: owner, allowSwitch: false)
+            } else if let owner {
+                // Zigzag Mini or an installed app: where its page's links in front open. Behind the page beside the
+                // screen-edge sidebar, which is a tab of yours.
+                let behind = (owner.host as? MiniWindowController)?.isEdgePreview == true
+                owner.host?.tab(owner, openURL: url, disposition: behind ? .backgroundTab : .foregroundTab, by: .zigzag)
             }
         }
+    }
+
+    /// The text selected in the page or a frame of it: the one the menu's Look Up item names, as each keeps a selection
+    /// of its own, else the first.
+    private func selection(namedBy lookUp: String?) async -> String? {
+        var first: String?
+        for frame in [nil] + PageFrames.shared.frames(in: self) {
+            guard let text = (try? await runOwnScript(Self.selectionScript, in: frame) as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !text.isEmpty else { continue }
+            if lookUp.map({ Self.lookUpTitle($0, names: text) }) ?? true { return text }
+            first = first ?? text
+        }
+        return first
     }
 
     private func trigger(_ original: NSMenuItem?, disposition: OpenDisposition) {
@@ -995,8 +1032,8 @@ enum PictureInPicture {
     }
 }
 
-/// The scripts controllers Zigzag made for tabs' pages, and the web views using each: a page's pop-ups share its
-/// opener's. WebKit's message handlers hold their controller, so one with handlers is never freed, nor its scripts
+/// The scripts controllers Zigzag made for tabs' pages and Reader, and the web views using each: a page's pop-ups share
+/// its opener's. WebKit's message handlers hold their controller, so one with handlers is never freed, nor its scripts
 /// and content rules, over a megabyte a page closed (#651). Once no page uses one, its handlers go.
 @MainActor
 enum PageHandlers {

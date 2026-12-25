@@ -22,8 +22,6 @@ enum MCPBrowser {
     static func run(_ command: MCPCommand, client: MCPClient) async -> MCPToolResult {
         // Turned off while the request was on its way: nothing happens.
         guard MCPService.isOn else { return .error("Lacet's MCP server was turned off in Settings.") }
-        // Never continue after Stop or an off/on toggle while waiting.
-        let generation = AgentControl.shared.generation
         switch command {
         case .listTabs:
             // With only tabs you give them there's no tab in front to show the bar over.
@@ -42,6 +40,8 @@ enum MCPBrowser {
         case .success(let value): found = value
         }
         let tab = found.tab
+        // Never continue after Stop, an off/on toggle or Take Back on this tab while waiting.
+        let generation = AgentControl.shared.generation(of: tab.id)
         // Only tabs you give them: your view and your tabs stay yours.
         if givenOnly {
             switch command {
@@ -56,15 +56,14 @@ enum MCPBrowser {
         } else if case .releaseTab = command {
             return .error(MCPSafety.releaseOnlyGiven)
         }
-        let needsPage: Bool, actsOnPage: Bool
+        let actsOnPage: Bool
         switch command {
-        case .activate, .close, .goBack, .goForward, .reload, .releaseTab: (needsPage, actsOnPage) = (false, false)
-        case .navigate: (needsPage, actsOnPage) = (false, true)
-        default: (needsPage, actsOnPage) = (true, true)
+        case .activate, .close, .navigate, .goBack, .goForward, .reload, .releaseTab: actsOnPage = false
+        default: actsOnPage = true
         }
         if let refusal = MCPSafety.refusal(url: tab.url, isPrivate: tab.isPrivate, stopped: AgentControl.shared.isStopped(tab.id),
                                            errorPage: actsOnPage && tab.showsErrorPage, outsideHeadless: outsideHeadless(tab),
-                                           notGiven: notGiven(tab), needsPage: needsPage) {
+                                           notGiven: notGiven(tab), needsPage: actsOnPage) {
             return .error(MCPSafety.message(refusal))
         }
         // The strip on the tab says what the tool does while it runs.
@@ -100,21 +99,12 @@ enum MCPBrowser {
             let navigation = tab.load(url)
             await waitForLoad(tab, from: before, navigation: navigation)
             return .data(info(tab, in: found.controller))
-        case .goBack:
-            guard tab.canGoBack else { return .error("There's no page to go back to.") }
-            let before = tab.webView?.backForwardList.currentItem
-            tab.goBack()
-            await waitForLoad(tab, from: before)
-            return .data(info(tab, in: found.controller))
-        case .goForward:
-            guard tab.canGoForward else { return .error("There's no page to go forward to.") }
-            let before = tab.webView?.backForwardList.currentItem
-            tab.goForward()
-            await waitForLoad(tab, from: before)
-            return .data(info(tab, in: found.controller))
+        case .goBack: return await go(back: true, in: found, since: generation)
+        case .goForward: return await go(back: false, in: found, since: generation)
         case .reload:
             tab.reload()
-            await waitForLoad(tab, from: nil, expectStart: true)
+            // A document is read again with no page load to wait for.
+            if tab.quickLookViewer == nil { await waitForLoad(tab, from: nil, expectStart: true) }
             return .data(info(tab, in: found.controller))
         case .read(_, let maxChars):
             return await page(tab, since: generation) { webView in
@@ -156,6 +146,7 @@ enum MCPBrowser {
         case .click(_, let target):
             return await page(tab, since: generation) { webView in
                 await name(target, in: webView, for: tab) { .clicking($0) }
+                if let refusal = refusal(for: tab, webView: webView, since: generation) { return .error(MCPSafety.message(refusal)) }
                 let before = webView.backForwardList.currentItem
                 switch await MCPPageScript.run("click", target.args, in: webView) {
                 case .failure(let error): return .pageError(error.message)
@@ -172,6 +163,7 @@ enum MCPBrowser {
         case .type(_, let target, let text, let clear, let submit):
             return await page(tab, since: generation) { webView in
                 await name(target, in: webView, for: tab) { .typing($0) }
+                if let refusal = refusal(for: tab, webView: webView, since: generation) { return .error(MCPSafety.message(refusal)) }
                 let before = webView.backForwardList.currentItem
                 let args = target.args.merging(["text": text, "clear": clear, "submit": submit]) { $1 }
                 switch await MCPPageScript.run("type", args, in: webView) {
@@ -179,6 +171,7 @@ enum MCPBrowser {
                     if error.message == "password" { return .error("That's a password field. Lacet never lets AI apps type passwords; ask the person to type it.") }
                     return .pageError(error.message)
                 case .success(let object):
+                    if let input = object["fileInput"] as? [String: Any] { return .error(MCPUploadText.fileInput(input["ref"] as? String)) }
                     if submit { await waitForLoad(tab, from: before, grace: 0.6) }
                     var result = json(object).object ?? [:]
                     noteRefused(in: tab, on: &result)
@@ -187,6 +180,8 @@ enum MCPBrowser {
             }
         case .scroll(_, let dy, let target):
             return await page(tab, since: generation) { webView in
+                await waitForAnswer(from: webView)
+                if let refusal = refusal(for: tab, webView: webView, since: generation) { return .error(MCPSafety.message(refusal)) }
                 let args = (target?.args ?? [:]).merging(["dy": dy]) { $1 }
                 switch await MCPPageScript.run("scroll", args, in: webView) {
                 case .failure(let error): return .pageError(error.message)
@@ -197,6 +192,9 @@ enum MCPBrowser {
             return await waitFor(condition, timeout: TimeInterval(timeoutMs) / 1000, in: tab, controller: found.controller, since: generation)
         case .pressKey(_, let press, let element):
             return await page(tab, since: generation) { webView in
+                // Finding the element focuses it too.
+                await waitForAnswer(from: webView)
+                if let refusal = refusal(for: tab, webView: webView, since: generation) { return .error(MCPSafety.message(refusal)) }
                 let before = webView.backForwardList.currentItem
                 let target: [String: Any]
                 switch await MCPPageScript.run("keyTarget", element?.args ?? [:], in: webView) {
@@ -224,6 +222,22 @@ enum MCPBrowser {
             return await upload(paths, to: target, in: found, client: client, since: generation)
         case .listTabs, .openTab, .requestSignIn, .releaseTab: return .error("Unexpected.")
         }
+    }
+
+    /// go_back and go_forward. A sleeping tab is woken first: its history comes with its page.
+    private static func go(back: Bool, in found: Found, since generation: Int) async -> MCPToolResult {
+        let tab = found.tab
+        if tab.webView == nil, tab.interactionStateForSaving != nil {
+            let webView = await awake(tab)
+            if let refusal = refusal(for: tab, webView: webView, since: generation, actsOnPage: false) { return .error(MCPSafety.message(refusal)) }
+        }
+        guard let webView = tab.webView, back ? webView.canGoBack : webView.canGoForward else {
+            return .error("There's no page to go \(back ? "back" : "forward") to.")
+        }
+        let before = webView.backForwardList.currentItem
+        if back { tab.goBack() } else { tab.goForward() }
+        await waitForLoad(tab, from: before)
+        return .data(info(tab, in: found.controller))
     }
 
     /// What the page asked for while the tool acted and Zigzag refused: a file panel, a tab past the app's limits.
@@ -256,7 +270,7 @@ enum MCPBrowser {
             let site = host.withoutWWW
             let wait = MCPUploadFiles.answerTime(since: start)
             let answer = await MCPUpload.ask(client: client, origin: origin, site: site, files: files, tab: tab, in: found.controller, wait: wait) {
-                refusal(for: tab, webView: webView, since: generation) == nil
+                refusal(for: tab, webView: webView, since: generation, givenUp: false) == nil
             }
             // Answered after a wait: still allowed, on a page a tool may use?
             if let refusal = refusal(for: tab, webView: webView, since: generation) { return .error(MCPSafety.message(refusal)) }
@@ -272,7 +286,8 @@ enum MCPBrowser {
                 args["origin"] = origin
                 args["files"] = data.map(\.args)
             }
-            // Stopped or taken back while the files were read.
+            // Stopped or taken back while the files were read, or while the page was blocked.
+            await waitForAnswer(from: webView)
             if let refusal = refusal(for: tab, webView: webView, since: generation) { return .error(MCPSafety.message(refusal)) }
             switch await MCPPageScript.run("upload", args, in: webView) {
             case .failure(let error): return error.message == "moved" ? .error(MCPUploadText.siteChanged) : .pageError(error.message)
@@ -298,7 +313,7 @@ enum MCPBrowser {
             guard let webView, tab.webView === webView else { return "The tab went to sleep while waiting, so the wait ended." }
             if !MCPService.isOn { return MCPWait.stoppedMessage }
             // Stopped, or now on a page no tool may use (the load it waited for went to one).
-            if let refusal = refusal(for: tab, webView: webView, since: generation) {
+            if let refusal = refusal(for: tab, webView: webView, since: generation, givenUp: false) {
                 return MCPSafety.message(refusal)
             }
             return nil
@@ -400,7 +415,7 @@ enum MCPBrowser {
         let shown = MCPSafety.isShown(url: tab.url, isPrivate: tab.isPrivate)
         var row: [String: JSON] = [
             "id": .int(Scripting.id(for: tab.id)),
-            "title": .string(shown ? tab.displayTitle : ""),
+            "title": .string(shown ? plain(tab.displayTitle, to: 500) : ""),
             "url": .string(shown ? tab.url?.absoluteString ?? "" : ""),
             "active": .bool(manager.selectedTab === tab),
             "window": .int(number),
@@ -477,13 +492,19 @@ enum MCPBrowser {
 
     // MARK: Pages
 
-    /// The element a click or typing is for, named on the tab's strip as the page names it.
+    /// Waits until the page answers, so a tool checks it may still act right before it does: a page that's blocked (a
+    /// dialog up, a long script) does what it's sent only once it's free.
+    private static func waitForAnswer(from webView: WKWebView) async { _ = await MCPPageScript.run("state", in: webView) }
+
+    /// The element a click or typing is for, named on the tab's strip as the page names it, once the page has answered.
     private static func name(_ target: MCPTarget, in webView: WKWebView, for tab: Tab, _ doing: (String?) -> AIUseDoing) async {
-        var name = AIUseDoing.named(target)
-        if name == nil, case .success(let found) = await MCPPageScript.run("targetName", target.args, in: webView) {
-            name = AIUseDoing.name(found["name"] as? String)
+        if let name = AIUseDoing.named(target) {
+            AgentControl.shared.describe(doing(name), on: tab.id)
+            await waitForAnswer(from: webView)
+        } else if case .success(let found) = await MCPPageScript.run("targetName", target.args, in: webView),
+                  let name = AIUseDoing.name(found["name"] as? String) {
+            AgentControl.shared.describe(doing(name), on: tab.id)
         }
-        if let name { AgentControl.shared.describe(doing(name), on: tab.id) }
     }
 
     /// Runs `body` on the tab's page once it's awake and loaded, if it's still a page a tool may use by then.
@@ -527,10 +548,14 @@ enum MCPBrowser {
     }
 
     /// Why a tool can't go on with the tab's page now, after a wait: checked again each time one ends.
-    private static func refusal(for tab: Tab, webView: WKWebView, since generation: Int) -> MCPSafety.Refusal? {
+    /// `actsOnPage`: false for one that only takes the tab elsewhere, as from an error page. `givenUp`: its call ran out
+    /// of time (`MCPEndpoint.withTimeout`), which only the call's own task can say.
+    private static func refusal(for tab: Tab, webView: WKWebView, since generation: Int, actsOnPage: Bool = true,
+                                givenUp: Bool = Task.isCancelled) -> MCPSafety.Refusal? {
         MCPSafety.refusal(url: webView.url ?? tab.url, isPrivate: tab.isPrivate,
-                          stopped: AgentControl.shared.isStopped(tab.id) || AgentControl.shared.stopped(since: generation),
-                          errorPage: tab.showsErrorPage, on: MCPService.isOn, outsideHeadless: outsideHeadless(tab), notGiven: notGiven(tab))
+                          stopped: givenUp || AgentControl.shared.isStopped(tab.id) || AgentControl.shared.stopped(since: generation, on: tab.id),
+                          errorPage: actsOnPage && tab.showsErrorPage, on: MCPService.isOn, outsideHeadless: outsideHeadless(tab),
+                          notGiven: notGiven(tab), needsPage: actsOnPage)
     }
 
     /// The tab's web view, woken if it slept, once its page is done loading (or after a while if it never is).
@@ -547,7 +572,7 @@ enum MCPBrowser {
                                     grace: TimeInterval = 1.5, expectStart: Bool = false) async {
         let start = Date()
         var started = false
-        while Date().timeIntervalSince(start) < loadTimeout {
+        while !Task.isCancelled, Date().timeIntervalSince(start) < loadTimeout {
             let item = tab.webView?.backForwardList.currentItem
             let begun = navigation.map(tab.hasStarted) ?? tab.isLoading
             if begun || (before != nil && item !== before) { started = true }
@@ -559,7 +584,8 @@ enum MCPBrowser {
 
     private static func screenshot(_ webView: WKWebView, tab: Tab, in controller: BrowserWindowController) async -> MCPToolResult {
         guard webView.window != nil, controller.window?.isVisible == true, webView.bounds.width > 0, webView.bounds.height > 0 else {
-            return .error("That tab isn't on screen. Use activate_tab first, then take the screenshot.")
+            // With tabs you give them, no app can bring a tab to the front.
+            return .error(givenOnly ? MCPSafety.windowHidden : "That tab isn't on screen. Use activate_tab first, then take the screenshot.")
         }
         let configuration = WKSnapshotConfiguration()
         // At most 1600 pixels wide: plenty to read, small enough to send.
@@ -571,7 +597,7 @@ enum MCPBrowser {
         }
         let rep = NSBitmapImageRep(cgImage: cgImage)
         guard let png = rep.representation(using: .png, properties: [:]) else { return .error("Lacet couldn't take a picture of the page.") }
-        let note: JSON = ["type": "text", "text": .string("\(tab.displayTitle) — \(webView.url?.absoluteString ?? "") (\(cgImage.width)×\(cgImage.height))")]
+        let note: JSON = ["type": "text", "text": .string("\(plain(tab.displayTitle, to: 500)) — \(webView.url?.absoluteString ?? "") (\(cgImage.width)×\(cgImage.height))")]
         return MCPToolResult(content: [["type": "image", "data": .string(png.base64EncodedString()), "mimeType": "image/png"], note])
     }
 

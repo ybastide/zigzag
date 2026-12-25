@@ -83,6 +83,8 @@ struct DragTargetTests {
             } else if let section = list.debugDragSection(), section == "tabs" || list.debugDragDropIndex() != nil {
                 // Above the list it names the pinned rows with no place there: no line shows, and a drop changes nothing.
                 marks.append(Mark(region: section == "tabs" ? .tabs : .pinned, detail: "at \(list.debugDragDropIndex() ?? -1)"))
+            } else if list.debugDragSection() == nil, let folder = list.subviews.first(where: { ($0 as? FolderRowView)?.isDropTarget == true }) {
+                marks.append(Mark(region: .pinned, detail: "into \(Int(folder.frame.minY))"))
             } else if list.debugDragDropIndex() == nil, let line = list.lineScreenRect {
                 let boundary = newTabFrame?.midY ?? 0
                 let y = controller.window!.convertPoint(fromScreen: NSPoint(x: line.midX, y: line.midY)).y
@@ -308,6 +310,91 @@ struct DragTargetTests {
         }
     }
 
+    /// Pages pinned meanwhile, by a live folder or another Mac, or a tab that closed itself: the rows and the line stay
+    /// as they are, and what's let go lands between the rows the line showed.
+    @Test func itLandsWhereTheLineIsWhenTheListChangedMeanwhile() throws {
+        for below in [false, true] {
+            try staged(.rows, .open, favorites: 0) { stage in
+                let space = stage.space
+                let (finger, _) = try stage.grab(.row)
+                defer { finger.cancel() }
+                @MainActor func titles() -> [String] { Library.shared.bookmarks(in: space).map(\.title) }
+                let end = try #require(Library.shared.bookmarks(in: space).first { $0.title == (below ? "R2" : "R0") })
+                let row = try #require(stage.list.row(forBookmark: end.id))
+                let frame = row.convert(row.bounds, to: nil)
+                let point = NSPoint(x: frame.midX, y: below ? frame.minY + 2 : frame.maxY - 2)
+                _ = stage.move(finger, to: point)
+                let line = try #require(stage.list.debugInsertionLine)
+                for i in 0..<3 { _ = Library.shared.addBookmark(url: URL(string: "http://127.0.0.1:9/drag/n\(i)")!, title: "N\(i)", to: space, at: i) }
+                try #require(titles() == ["N0", "N1", "N2", "R0", "R1", "R2"])
+                stage.layout()
+                #expect(stage.list.debugInsertionLine == line && row.convert(row.bounds, to: nil) == frame, "nothing moves while it's carried")
+                finger.release(at: point)
+                stage.layout()
+                #expect(titles() == (below ? ["N0", "N1", "N2", "R0", "R2", "R1"] : ["N0", "N1", "N2", "R1", "R0", "R2"]), "\(titles())")
+            }
+        }
+        try staged(.neither, .open, favorites: 0) { stage in
+            let manager = stage.controller.tabManager
+            let more = ["D", "E"].map { Tab(url: URL(string: "http://127.0.0.1:9/drag/\($0)"), title: $0, spaceID: stage.space) }
+            manager.adopt(more, in: stage.space)
+            stage.list.reload(animated: false)
+            stage.layout()
+            @MainActor func titles() -> [String] { manager.tabs(in: stage.space).map(\.displayTitle) }
+            try #require(titles() == ["A", "B", "C", "D", "E"])
+            let (finger, start) = try stage.grab(.tab)
+            defer { finger.cancel() }
+            let row = try #require(stage.list.row(for: more[0]))
+            let point = NSPoint(x: start.x, y: row.convert(row.bounds, to: nil).maxY - 2)
+            _ = stage.move(finger, to: point)
+            manager.close(stage.first)
+            stage.layout()
+            finger.release(at: point)
+            #expect(titles() == ["C", "B", "D", "E"], "\(titles())")
+        }
+    }
+
+    /// The folder it's held over is deleted meanwhile: what's carried stays where it was.
+    @Test(arguments: [Carried.tab, .row])
+    func heldOverAFolderThatGoesItStaysWhereItWas(_ carried: Carried) throws {
+        try staged(.folders, .open, favorites: 0) { stage in
+            let shut = try #require(Library.shared.folders(in: stage.space).first { $0.name == "Shut" })
+            let (finger, _) = try stage.grab(carried)
+            defer { finger.cancel() }
+            let row = try #require(stage.list.row(forFolder: shut.id) as? FolderRowView)
+            let point = row.convert(NSPoint(x: row.bounds.midX, y: row.bounds.midY), to: nil)
+            _ = stage.move(finger, to: point)
+            #expect(row.isDropTarget)
+            Library.shared.removeFolder(shut.id)
+            let after = Library.shared.snapshot
+            finger.release(at: point)
+            stage.layout()
+            #expect(Library.shared.snapshot == after && stage.tab.bookmarkID == nil)
+        }
+    }
+
+    /// The line between rows and the bar between favorites are the accent of the window's space, given a color after
+    /// the sidebar was made.
+    @Test func theMarksTakeTheSpacesColor() throws {
+        try staged(.neither, .open, favorites: 2) { stage in
+            let grid = stage.sidebar.favorites
+            Library.shared.setHue(0.33, intensity: 0.8, for: stage.space)
+            let accent = grid.cgColor(Brand.Theme.for(grid).accent)
+            try #require(accent != grid.cgColor(Brand.Theme.brand.accent))
+            let (finger, start) = try stage.grab(.tab)
+            defer { finger.cancel() }
+            let last = try #require(stage.controller.tabManager.tabs(in: stage.space).last.flatMap { stage.list.row(for: $0) })
+            _ = stage.move(finger, to: NSPoint(x: start.x, y: last.convert(last.bounds, to: nil).minY + 2))
+            let line = try #require(stage.list.subviews.first { $0 is InsertionLineView && !$0.isHidden }?.subviews.first as? ColorView)
+            #expect(line.layer?.backgroundColor == accent)
+            let first = try #require(grid.tileIDs.first.flatMap(grid.tile(for:)))
+            let frame = first.convert(first.bounds, to: nil)
+            _ = stage.move(finger, to: NSPoint(x: frame.maxX + 1, y: frame.midY))
+            let bar = try #require(grid.subviews.first { $0 is ColorView && !$0.isHidden } as? ColorView)
+            #expect(bar.layer?.backgroundColor == accent)
+        }
+    }
+
     /// Where what was carried is kept now.
     private func place(of carried: Carried, on stage: Stage) -> Region {
         let id: UUID? = switch carried {
@@ -325,6 +412,31 @@ struct DragTargetTests {
     private func sections(on stage: Stage) -> [Int] {
         [stage.sidebar.favorites.tileIDs.count, stage.sidebar.pinnedTiles.tileIDs.count, Library.shared.bookmarks(in: stage.space).count,
          stage.controller.tabManager.tabs(in: stage.space).count]
+    }
+
+    /// With no pinned row yet, the line shows where the first would be, under the space's name or at the top of the
+    /// folded column, for a tab as for a tile.
+    @Test(arguments: [Form.open, .foldedTopBar], [Pins.neither, .tiles])
+    func theLineShowsWhereTheFirstPinnedRowWouldBe(_ form: Form, _ pins: Pins) throws {
+        for carried in carried(in: pins) {
+            try staged(pins, form, favorites: 0) { stage in
+                let scroll = stage.list.enclosingScrollView ?? stage.list
+                let name = stage.list.subviews.first { $0 is SpaceHeaderView && !$0.isHidden }.map { $0.convert($0.bounds, to: nil) }
+                let top = name?.minY ?? scroll.convert(scroll.bounds, to: nil).maxY
+                let (finger, _) = try stage.grab(carried)
+                defer { finger.cancel() }
+                // In the folded column the grids over the list take its first points.
+                let x = stage.x(0.5), heights = name == nil ? (1...20).map { top - CGFloat($0) } : [top + 1]
+                let found = heights.map { NSPoint(x: x, y: $0) }.first { stage.move(finger, to: $0).region == .pinned }
+                if found == nil, name == nil, carried == .tab { return }
+                let point = try #require(found)
+                let window = try #require(stage.controller.window), line = try #require(stage.list.lineScreenRect)
+                #expect(abs(window.convertFromScreen(line).midY - top) <= 6, "\(carried): \(window.convertFromScreen(line)) under \(top)")
+                finger.release(at: point)
+                stage.layout()
+                #expect(place(of: carried, on: stage) == .pinned)
+            }
+        }
     }
 
     /// Let go at the first and last point of each part of the sidebar, going down and up: it's kept where the mark

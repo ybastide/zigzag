@@ -43,7 +43,7 @@ final class ColorDots: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
 
     private func refresh() {
         for (dot, color) in zip(dots, Self.colors) { dot.isSelected = color == selected }
@@ -171,7 +171,8 @@ enum ProfileSheets {
                           message: one ? String(localized: "\(space.name) is on \(profile.displayName), a profile with its own sign-ins and extensions. The page reloads there and keeps its back and forward history.", comment: "Message of the sheet that asks before a tab moves to a space on another profile. First the space's name, then the profile's.")
                                        : String(localized: "\(space.name) is on \(profile.displayName), a profile with its own sign-ins and extensions. The pages reload there and keep their back and forward history.", comment: "Message of the sheet that asks before several tabs move to a space on another profile. First the space's name, then the profile's."),
                           confirmTitle: String(localized: "Move and Reload", comment: "Button of the sheet that asks before tabs move to a space on another profile.")) { confirmed in
-            if confirmed { move() } else { cancelled() }
+            // The space may have been deleted meanwhile.
+            if confirmed, Library.shared.space(spaceID) != nil { move() } else { cancelled() }
         }
     }
 
@@ -294,17 +295,23 @@ enum ProfileSheets {
         // written.
         let tellInUse = { [weak host] in
             guard let host else { return }
-            // AI apps' profile is held while they work in it.
-            let message = profile.isHeadless
-                ? String(localized: "AI apps are using it in the background. Stop them first with Stop AI Apps, under the pointer in the menu bar.", comment: "Message of the sheet shown instead of the one that deletes the profile AI apps use in the background, while they work in it. Stop AI Apps is the item's name in the menu of Zigzag's pointer icon in the menu bar.")
-                : String(localized: "Something is still being added to it, such as an import or an extension. Try again when that’s done.", comment: "Message of the sheet shown instead of the one that deletes a profile, while an import or an extension is still going into that profile.")
+            // AI apps' profile is held while they work in their own window; otherwise they have tabs open in yours.
+            let message = if !profile.isHeadless {
+                String(localized: "Something is still being added to it, such as an import or an extension. Try again when that’s done.", comment: "Message of the sheet shown instead of the one that deletes a profile, while an import or an extension is still going into that profile.")
+            } else if Profiles.shared.inUse.contains(id) {
+                String(localized: "AI apps are using it in the background. Stop them first with Stop AI Apps, under the pointer in the menu bar.", comment: "Message of the sheet shown instead of the one that deletes the profile AI apps use in the background, while they work in it. Stop AI Apps is the item's name in the menu of Zigzag's pointer icon in the menu bar.")
+            } else {
+                String(localized: "AI apps have tabs open in it. Close those tabs or take them back first.", comment: "Message of the sheet shown instead of the one that deletes the profile AI apps use (AI Apps), while tabs they opened in your windows are still open. Taking a tab back is Take Back, on the bar over its page.")
+            }
             ConfirmSheet.notice(in: host, title: String(localized: "\(name) can’t be deleted yet", comment: "Title of the sheet shown instead of the one that deletes a profile, while an import or an extension is still going into that profile. The placeholder is the profile's name."),
                                 message: message)
         }
         if Profiles.shared.removalBlock(id) == .inUse { tellInUse(); return }
         let typed = FilledField(placeholder: name)
+        let request = String(localized: "Type \(name) to confirm", comment: "Over the field in the sheet that deletes a profile. The placeholder is the profile's name.")
+        typed.field.setAccessibilityLabel(request)
         // What goes, what moves, what stays, and last that it's for good.
-        var message = String(localized: "Its sign-ins, history, favorites and extensions are deleted, with everything the extensions hold, wallets included.",
+        var message = String(localized: "Its sign-ins, history, favorites, bookmarks and extensions are deleted, with everything the extensions hold, wallets included.",
                              comment: "Message of the sheet that deletes a profile. More sentences may follow.")
         if profile.isHeadless {
             message = Words.sentences(message, String(localized: "Its spaces go with it. Zigzag makes a new AI Apps profile the next time AI apps run in the background.", comment: "Added to the message of the sheet that deletes the profile AI apps use in the background (AI Apps)."))
@@ -315,7 +322,7 @@ enum ProfileSheets {
         message = Words.sentences(message, String(localized: "Saved passwords stay.", comment: "Added to the message of the sheet that deletes a profile: the passwords Zigzag saved, which every profile shares, aren't deleted with it."))
         message = Words.sentences(message, String(localized: "Write down any recovery phrases first. This can’t be undone.", comment: "Ends the message of the sheet that deletes a profile: a wallet extension's recovery phrase is the only way back to it."))
         let rows = [
-            FormSheet.Row.note(String(localized: "Type \(name) to confirm", comment: "Over the field in the sheet that deletes a profile. The placeholder is the profile's name.")),
+            FormSheet.Row.note(request),
             FormSheet.Row(label: nil, view: typed),
         ]
         FormSheet.show(in: host, title: String(localized: "Delete \(name)?", comment: "Title of the sheet that deletes a profile. The placeholder is the profile's name."),
@@ -324,9 +331,13 @@ enum ProfileSheets {
                        destructive: true,
                        canConfirm: { [weak typed] in typed?.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).caseInsensitiveCompare(name) == .orderedSame }) { confirmed in
             guard confirmed else { return }
-            Task {
-                // An import begun while the question was open: nothing is removed, and it says so.
-                if await !Profiles.shared.remove(id), Profiles.shared.removalBlock(id) == .inUse { tellInUse() }
+            // An installed app's page is loaded again on the first profile: one with changes it may lose asks first.
+            Tab.askToLeave(WebAppWindowController.all.map(\.tab).filter { $0.profile.id == id }) { leaves in
+                guard leaves else { return }
+                Task {
+                    // An import begun while a question was open: nothing is removed, and it says so.
+                    if await !Profiles.shared.remove(id), Profiles.shared.removalBlock(id) == .inUse { tellInUse() }
+                }
             }
         }
     }

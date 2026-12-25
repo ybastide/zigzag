@@ -1,6 +1,16 @@
 import Foundation
 import WebKit
 
+/// A link as the page it was on knows it: what the handoff of its file is asked about, and answered, with.
+nonisolated struct PageLink: Equatable {
+    /// The page's site, or its frame's.
+    var site: String?
+    /// You clicked it, or chose it from the page's menu.
+    var wasClicked = false
+    /// The download rule already asked about the link that left it in the browser: its file isn't offered to it again.
+    var askedRule: UUID?
+}
+
 /// Coordinates downloads for a tab's page and a pop-up window's page: owns the `DownloadPolicy` state, reads a
 /// response's filename, and runs the shared site-permission gate. The host supplies the permission question as a
 /// closure, so the flow can be tested without an NSWindow graph.
@@ -32,6 +42,43 @@ final class DownloadCoordinator {
     private let policy = DownloadPolicy()
 
     var mainFrameWasClicked: Bool { policy.mainFrameWasClicked }
+
+    /// The link the main frame is following: by its response, WebKit already gives the new page's address as the web
+    /// view's. Empty for a load of Zigzag's own.
+    private(set) var mainFrameLink = PageLink()
+    private weak var followedNavigation: WKNavigation?
+
+    /// Links Zigzag takes to another web view, each picked up by the first navigation to its address there.
+    private static let openingLinks = NSMapTable<WKWebView, OpeningLink>.weakToStrongObjects()
+    private final class OpeningLink {
+        let link: PageLink
+        let url: URL
+
+        init(_ link: PageLink, to url: URL) {
+            self.link = link
+            self.url = url
+        }
+    }
+
+    /// `webView` is about to be sent to `url` by `link`, or by no page's link when nil.
+    static func expect(_ link: PageLink?, to url: URL, in webView: WKWebView) {
+        if let link { openingLinks.setObject(OpeningLink(link, to: url), forKey: webView) } else { openingLinks.removeObject(forKey: webView) }
+    }
+
+    /// The main frame goes to `url`, by `link` as WebKit tells it. A redirect is decided again as part of the same
+    /// navigation and stays the same link.
+    func noteMainFrame(_ navigation: WKNavigation?, to url: URL?, in webView: WKWebView, by link: PageLink) {
+        if let navigation, navigation === followedNavigation { return }
+        followedNavigation = navigation
+        // Only for its own address: a restored history's page can be decided first.
+        if let url, let opening = Self.openingLinks.object(forKey: webView), Tab.sameAddress(opening.url, url) {
+            Self.openingLinks.removeObject(forKey: webView)
+            mainFrameLink = opening.link
+            return
+        }
+        // Unknown where WebKit doesn't say which navigation it is: a redirect couldn't be told from a new one.
+        mainFrameLink = navigation == nil ? PageLink() : link
+    }
 
     func noteFrame(navigatingTo url: URL?, from site: String?) {
         policy.noteFrame(navigatingTo: url, from: site)

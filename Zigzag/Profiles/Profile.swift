@@ -135,12 +135,17 @@ final class Profiles {
 
     /// Whether a profile may be removed now, and if not, why: asked before the question is put, and again by
     /// `remove` itself.
-    func removalBlock(_ id: UUID) -> ProfileDirectory.RemovalBlock? { Library.shared.directory.removalBlock(id, inUse: inUse) }
+    func removalBlock(_ id: UUID) -> ProfileDirectory.RemovalBlock? {
+        let directory = Library.shared.directory
+        // AI apps work in theirs from your windows too, in the tabs they opened there.
+        let hasTheirTabs = id == directory.headless?.id && !AgentControl.shared.openedByApps.isEmpty
+        return directory.removalBlock(id, inUse: hasTheirTabs ? inUse.union([id]) : inUse)
+    }
 
     // MARK: Removing a profile
 
-    /// Removes a profile and everything it kept: its extensions and what they stored, its sign-ins and website
-    /// data. Its spaces move to the first profile. It can't be undone.
+    /// Removes a profile and everything it kept: its extensions and what they stored, its bookmarks, its sign-ins and
+    /// website data. Its spaces move to the first profile. It can't be undone.
     ///
     /// The removal is written down before anything is erased (the library's `deleting` list), so one that's cut
     /// short is finished the next time Zigzag starts. That's also when WebKit lets go of the store: it won't remove
@@ -160,15 +165,13 @@ final class Profiles {
         others[id] = nil
         for popup in PopupWindowController.all where popup.webView.configuration.websiteDataStore === profile.storeIfMade { popup.window?.close() }
         for mini in MiniWindowController.all { mini.settleProfile() }
+        // An installed app stays on its own profile, so only this one's are moved.
+        for window in WebAppWindowController.all where window.tab.profile === profile { window.tab.setSpace(WebAppWindowController.space(for: window.app)) }
         if let host = profile.startedExtensions { await host.shutDown() }
         ProfileKey.forget(id)
         ProxySignIns.set(nil, for: id)
         try? FileManager.default.removeItem(at: profile.folder)
-        // A package no profile has any more goes too.
-        for id in had where ExtensionStore.profiles(with: id).isEmpty && !ExtensionStore.isUnpacked(id) {
-            try? FileManager.default.removeItem(at: ExtensionStore.folder(for: id))
-        }
-        ExtensionStore.forgetWhatWasRead()
+        Self.removeUnused(had)
         await Self.eraseStore(id)
         return true
     }
@@ -182,11 +185,17 @@ final class Profiles {
             for id in waiting { await erase(id) }
             ExtensionStore.forgetWhatWasRead()
             // A removal cut short didn't get to the packages only that profile had.
-            for id in ExtensionStore.packageIDs where ExtensionStore.profiles(with: id).isEmpty && !ExtensionStore.isUnpacked(id) {
-                try? FileManager.default.removeItem(at: ExtensionStore.folder(for: id))
-            }
-            ExtensionStore.forgetWhatWasRead()
+            removeUnused(ExtensionStore.packageIDs)
         }
+    }
+
+    /// For each of these extensions no profile has any more: forgets its shortcuts and removes its package (a folder's has none).
+    private static func removeUnused(_ ids: [String]) {
+        for id in ids where ExtensionStore.profiles(with: id).isEmpty {
+            ExtensionShortcuts.forget(id)
+            if !ExtensionStore.isUnpacked(id) { try? FileManager.default.removeItem(at: ExtensionStore.folder(for: id)) }
+        }
+        ExtensionStore.forgetWhatWasRead()
     }
 
     /// Erases what's on disk and in the backups under an ID that's written down as being removed
@@ -231,10 +240,12 @@ final class Profiles {
         await Self.erase(id)
     }
 
-    /// Has WebKit remove a profile's store, then removes what WebKit leaves of its extensions' storage. Only then
-    /// is the removal done; if WebKit won't yet, it stays written down for the next start.
+    /// Takes a profile's bookmarks out of the file all profiles share, has WebKit remove its store, then removes what
+    /// WebKit leaves of its extensions' storage. Only then is the removal done; if the file can't be written or WebKit
+    /// won't yet, it stays written down for the next start.
     private static func eraseStore(_ id: UUID) async {
         guard id != Profile.defaultID else { return }
+        let bookmarksGone = await BookmarkStore.shared.forget(id)
         do {
             try await WKWebsiteDataStore.remove(forIdentifier: id)
         } catch {
@@ -244,7 +255,7 @@ final class Profiles {
         try? FileManager.default.removeItem(at: ExtensionStore.extensionData(ofController: id))
         // The profile is only finished once every update backup is clean too; if one can't be changed, the
         // record stays and the next launch tries again.
-        guard UpdateBackup.forget(profile: id) else { return }
+        guard UpdateBackup.forget(profile: id), bookmarksGone else { return }
         Library.shared.finishedRemovingProfile(id)
     }
 }

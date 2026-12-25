@@ -21,7 +21,9 @@
   // A page left alone still says so: what Zigzag heard about the page before this one doesn't hold here.
   const leftAlone = () => {
     if (!isTop) return;
-    try { window.webkit.messageHandlers.zigzagDark.postMessage({ darkened: false, native: false, site: '' }); } catch (e) {}
+    const say = () => { try { window.webkit.messageHandlers.zigzagDark.postMessage({ darkened: false, native: false, site: '' }); } catch (e) {} };
+    say();
+    addEventListener('pageshow', (e) => { if (e.persisted) say(); });
   };
   // A picture, video or PDF opened on its own has nothing to darken.
   if (!/html|xml|text\/plain/.test(type)) { leftAlone(); return; }
@@ -340,6 +342,9 @@
       const bg = ownBackground(el, style);
       return bg && bg.a * layer.opacity >= 0.9 ? bg : null;
     };
+    // With nothing on the root, the body's background is drawn over the whole window, past a short body's end too.
+    const rootBack = rgba(rootStyle.backgroundColor);
+    const canvas = rootBack && rootBack.a === 0 && rootStyle.backgroundImage === 'none' ? document.body : null;
     const done = new Set();
     const stacks = [];
     for (let y = Math.floor(stepY / 2); y < h; y += stepY) {
@@ -349,14 +354,15 @@
         if (!el || done.has(el) || el.tagName.toLowerCase() === 'img') continue;
         done.add(el);
         stacks.push(stack);
-        let surface = null;
+        let surface = null, picture = false;
         for (const under of stack) {
           const style = under === document.documentElement ? rootStyle : getComputedStyle(under);
           surface = solid(under, style);
           if (surface) break;
           // A picture or gradient in the page: judged by the text over it, as Dark Reader does.
-          if (style.backgroundImage !== 'none' && !layerOf(under).over) break;
+          if (style.backgroundImage !== 'none' && !layerOf(under).over) { picture = true; break; }
         }
+        if (!surface && !picture && canvas && !stack.includes(canvas)) surface = solid(canvas, getComputedStyle(canvas));
         if (surface) {
           if (lightness(surface) > 0.6) return false;
         } else {
@@ -514,7 +520,8 @@
   // The page's color as it's drawn now, for the bar above it.
   const colorOf = () => {
     const body = document.body;
-    let c = body ? backgroundOf(body) : null;
+    // Before there's a body, the root has the ground the page starts on (`prepaint`).
+    let c = backgroundOf(body || document.documentElement);
     // Nothing painted under a natively dark page: use its dark, not Dark Reader's.
     if (!c && native === true && !darkened) c = quietDark();
     if (!c) c = darkened || native === true ? rgba(theme().darkSchemeBackgroundColor) : { r: 255, g: 255, b: 255, a: 1 };
@@ -697,7 +704,8 @@
     // An app that draws a light loading screen, then its own dark, by a style its watched parts don't show.
     for (const t of [600, 2000, 5000, 10000]) setTimeout(() => checkSoon(0), t);
   });
-  addEventListener('pageshow', (e) => { if (e.persisted) check(); });
+  // Come back to, the page says its state again though it's unchanged: Zigzag has heard another page's since.
+  addEventListener('pageshow', (e) => { if (e.persisted) { lastSent = ''; check(); send(); } });
   // The look the page is asked for changed (the Mac's, or a site's choice): a site that follows it switches its theme.
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', themeChanged);
 

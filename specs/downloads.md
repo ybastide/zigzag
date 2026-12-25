@@ -19,6 +19,8 @@
   Test: DownloadRuleTests.aCaseOnlyCollisionFollowsTheVolume
 - A name at the file system's limit → shortened to fit with its extension whole and the counter included, never cutting a character in half.
   Test: DownloadRuleTests.aNameAtTheLimitIsShortenedToFit
+- Replace in the save sheet, for a file with a name near that limit → replaces it as any other; the old file stays until the new one is done.
+  Test: DownloadBesideTests.aFileWithALongNameCanBeReplaced
 - A name that starts with a dot → saved without it, as other browsers do, so a site can't leave a hidden file; a name of only dots is never made.
   Test: DownloadRuleTests.aLeadingDotIsDroppedAndOnlyDotsAreNeverMade
 - A download still coming in, paused or stopped partway → saved under its name with ".download" added ("report.pdf.download"), so a file cut off partway never looks finished; done, it takes its own name, marked as downloaded with where it came from. One left by a crash stays as it is, and the same download comes in beside it.
@@ -27,6 +29,34 @@
   Test: DownloadStartTests.aLeftoverTemporaryFileIsLeftAlone
   Test: DownloadStartTests.aPausedDownloadFinishesUnderItsOwnName
   Test: DownloadStartTests.aTemporaryNameFitsTheLimit
+- A paused download resumed on a server that can't pick up partway → starts over into its own file, also with another of the same address paused beside it. If that stops before the server answers, Try Again is a download like any other: its progress, Pause and its own name once done.
+  Test: DownloadStartTests.twoPausedDownloadsOfOneAddressKeepTheirFiles
+  Test: DownloadStartTests.aRestartThatStoppedLeavesTryAgainItsOwnName
+- Resume right after Pause → the download goes on where it stopped; Cancel right after Pause gives it up, and Try Again starts over.
+  Test: DownloadStartTests.resumeRightAfterPauseGoesOnWhereItStopped
+  Test: DownloadStartTests.cancelRightAfterPauseGivesItUp
+- A canceled or failed download removed, cleared or tried again → only its own part goes, never a file that has the temporary name since (a later download's, or another app's), nor one that came in whole just as it was canceled.
+  Test: DownloadStartTests.aLaterDownloadKeepsThePartUnderANameAnEarlierOneHad
+  Test: DownloadStartTests.removingACanceledDownloadLeavesAnotherAppsFile
+  Test: DownloadStartTests.aPartOnADiskThatWentAwayGoesWithItsRow
+  Test: DownloadStartTests.aFileThatCameInWholeOutlivesItsCanceledRow
+- A server whose certificate you chose to trust → sends its files too, also one paused, stopped or failed and started again; any other certificate no Mac trusts still stops the download.
+  Test: DownloadStartTests.aServerYouTrustSendsItsFiles
+- A file that needs a name and password → asks for them as the site's page would, also when it's started again, or you chose Download Linked File on another site's page. A download another site's page starts by itself never asks, nor does an AI app's.
+  Test: DownloadStartTests.aDownloadThatNeedsASignInAsks
+  Test: DownloadStartTests.aResumedDownloadThatNeedsASignInAsks
+  Test: DownloadStartTests.aFileOnAnotherSiteAsksOnlyWhenYouChoseIt
+  Test: DownloadStartTests.anAIAppsDownloadNeverAsksToSignIn
+- A download you started again, or from a page's menu → asks over its site's page when that's in front, else over the whole window: the one it was started from, or your front one of its kind (private or not), never one that's minimized or closed.
+  Test: DownloadStartTests.aDownloadTriedAgainAsksInAWindowYouCanSee
+- A download that doesn't get the sign-in it needs → saves nothing, never the site's error page under the file's name: canceled in the sheet it's canceled, and one that couldn't ask fails, both with Try Again.
+  Test: DownloadStartTests.aDownloadCanceledAtItsSignInSavesNothing
+  Test: DownloadStartTests.anAIAppsDownloadNeverAsksToSignIn
+- A download paused, canceled or removed from its row while it asks for a sign-in or a certificate → its sheet goes too; a page waiting for the same answer asks for itself.
+  Test: DownloadStartTests.aDownloadStoppedFromItsRowTakesItsSignInAlong
+  Test: SiteSignInTests.aPageWaitingOnADownloadsSignInAsksForItself
+- A download gone on with that stops before more of the file has come, canceled at its sign-in included → keeps the part it had and what it needs to go on from there; canceled at its sign-in it's paused again.
+  Test: DownloadStartTests.aResumedDownloadCanceledAtItsSignInKeepsItsPart
 - An extension's "overwrite" → replaces only the file that same extension saved itself, and only while that file is still the one there; a file that took the name since (its download failed, or you made one) keeps its place, and the download is saved under a new name beside it.
   Test: ExtensionDownloadOwnershipTests.onlyAFinishedDownloadsFileIsItsOwn
   Test: DownloadBesideTests.aFileThatTookTheNameMeanwhileKeepsItsPlace
@@ -72,8 +102,14 @@
   Test: PageDownloadsTests.aBlockForTheFramesSiteOrThePagesStopsAFramesFile
   Test: DownloadPolicyTests.aFramesFileAnswersToTheFramesOwnSites
 
+## Choosing files to upload
+- A page's upload field that lists what it takes → other files are grayed out in the file picker; a group such as images or text takes every kind of it. A list with a type macOS doesn't know → any file can be chosen.
+  Test: FilePickerTypesTests.aGroupOfTypesTakesEachOfThem
+  Test: FilePickerTypesTests.aTypeMacOSDoesNotKnowLetsAnyFileBeChosen
+  Test: FilePickerTypesTests.aListOfKnownTypesStillNarrows
+
 ## The downloads panel
-- The sidebar's download button → the downloads from the last hour and any under way or paused, newest at the top, at most five, or the newest alone when none is that recent; Show All Downloads at the bottom for the earlier ones, or Open Downloads Folder when there are none.
+- The sidebar's download button → the downloads that came in within the last hour, counted from when each was done, and any under way or paused, newest at the top, at most five, or the newest alone when none is that recent; Show All Downloads at the bottom for the earlier ones, or Open Downloads Folder when there are none.
   Test: DownloadsPanelListTests.openedYourselfItListsTheRecentOnesNewestFirst
 - Show All Downloads → every download, newest at the top, as many as fit above the button (five at least, twelve at most), and Open Downloads Folder at the bottom.
   Test: DownloadsPanelListTests.showAllListsAsManyAsFitNewestFirst
@@ -84,12 +120,21 @@
   Test: DownloadsRingTests.theRingAndItsTrackLieOnTheIconsCircle
   Test: DownloadsRingTests.theProgressReadsOnEverySpaceColor
   Test: DownloadsRingTests.theTrackShowsAndTheProgressStandsApartFromIt
+- The last download under way canceled, paused or failed → its ring fades where it stands and the arrow stays: the full ring and the check are for a file that has arrived. The next download's ring starts from empty.
+  Test: DownloadsRingTests.onlyAFileThatArrivedShowsTheCheck
+  Test: DownloadsRingTests.theNextRingStartsFromEmpty
 - A download starting → as it lands in the Downloads button, the panel opens on just that one with its progress, and Show All Downloads for the rest, in the window it was clicked in, key yet or not; it closes six seconds after the file is done unless you're using it. Over the command bar or another panel it doesn't open, and a panel left open in another window or on its way out gives way to it.
   Test: DownloadStartTests.aLandingDownloadOpensThePanelOnIt
   Test: DownloadStartTests.aLandingOpensThePanelInItsOwnWindow
+- Download Again, or a Try Again that starts over → flies, shows in the panel and asks where to save in the window it was clicked in, as a new download does, whichever window opened first; from the edge sidebar, in the browser window behind it.
+  Test: DownloadStartTests.downloadAgainShowsInTheWindowItWasClickedIn
+  Test: DownloadStartTests.tryAgainInTheEdgeSidebarAsksOnTheBrowserWindow
+  Test: DownloadStartTests.tryAgainOnTheNoticeShowsInItsWindow
+- A download done or failed while no panel in its window shows it → a notice says so once for each try, with Show or Try Again.
+  Test: DownloadStartTests.eachTrySaysHowItEnded
 - A download clicked on a site slow to answer → shown at once (with Ask Each Time, once its place is chosen), before the site sends the file, its row saying Starting…; it isn't shown a second time when its file is chosen.
   Test: DownloadStartTests.aClickedDownloadShowsBeforeTheServerAnswers
-- The same download clicked again in the same tab while it's still starting → no second download; the panel shows the one already coming.
+- The same download clicked again in the same tab while it's still starting → no second download; the panel shows the one already coming. In a pop-up window, no second download either.
   Test: DownloadStartTests.aSecondClickWhileStartingDoesNotDownloadTwice
 - The same download clicked again once the first has its file → downloaded again, under a name of its own.
   Test: DownloadStartTests.aRepeatAfterTheFirstStartedDownloadsAgain
@@ -106,6 +151,15 @@
   Test: DownloadStartTests.aWindowClosedUnderItsSaveSheetCancelsTheDownload
 - A download finishing in the window you're using → the panel opens again on just that file, marked Just downloaded, with any still coming in and Show All Downloads for the rest; it closes six seconds later unless you're using it. Over the command bar or another panel it doesn't open.
   Test: DownloadsPanelListTests.aFinishedDownloadIsShownAloneWithTheRestBehindShowAll
+- A second download done while the panel is still up for the first → it's the one marked Just downloaded, though it may have begun earlier, and the six seconds are its own.
+  Test: DownloadsPanelLayoutTests.theLatestDownloadsTimeIsTheOneThatCounts
+  Test: DownloadsPanelListTests.aLongDownloadCountsFromItsEnd
+- The window made taller or shorter with Downloads or the Minis open → the panel stays just above its button.
+  Test: DownloadsPanelLayoutTests.thePanelStaysAboveItsButtonAsTheWindowIsResized
+- With the sidebar hidden, a download started as the button standing in for Downloads is leaving → the button stays, the file lands in it, and an update's card moves above it.
+  Test: DownloadsPanelLayoutTests.theStandInButtonComesBackOnItsWayOut
+- Drag a finished download out of the panel → it goes as a file from Finder does, to another app or onto a page in Zigzag.
+  No test yet.
 - The panel's width → wide enough for every label, at the narrowest sidebar, in English and Chinese.
   Test: DownloadsPanelLayoutTests.everyLabelFitsAtTheNarrowestSidebar
 - The panel's size with downloads in it → one width whatever its rows say, a long name shortened in the middle and a long status wrapped onto up to three lines, its row taller for it; taller with each row until no more fit above the button, then the rows scroll inside it (#740).
@@ -170,14 +224,38 @@
   Test: DownloadStoreVersionTests.anUnreadableRulesFileIsSetAsideAndSaid
 - Each rule in Settings › Downloads → a box headed by its name, switch, Change and Delete, its saved answers inside; dragging the box changes the order, and a rule with no answers is a box with no chevron.
   Test: SettingsLazyBuildTests.eachDownloadRuleIsABoxWithItsAnswersInside
+- A rule or file type turned on or off → its switch flips where it is, and the keyboard stays on it.
+  Test: SettingsLazyBuildTests.aRulesSwitchStaysPutWhenFlipped
+- × on a saved answer in a rule's box → that answer alone is forgotten, and the rules stay where they are, ready for the next click.
+  Test: SettingsLazyBuildTests.forgettingARulesAnswerKeepsTheListLaidOut
+- Another profile chosen in Settings → each rule's box lists that profile's answers, and × forgets the one listed.
+  Test: SettingsLazyBuildTests.theRulesListTheAnswersOfTheProfileChosen
 - A rule that hands downloads to an app, a script or a service → asks first: Don't Allow, Save in Zigzag or Hand Off.
   No test yet.
+- A download its rule couldn't hand off (the app or script is gone, the service can't be reached) → Zigzag says so and saves the file as any other, without trying the rule again for it; one copy, though its link was clicked again meanwhile.
+  Test: PageDownloadsTests.aDownloadThatCouldNotBeHandedOffIsSaved
+  Test: PageDownloadsTests.aDownloadClickedTwiceThatCouldNotBeHandedOffIsSavedOnce
+  Test: DownloadRuleTests.aDownloadNobodyTakesIsSavedForItsLastClick
 - Always for the rule on that question → the answer holds on every site.
   Test: DownloadRuleTests.aRulesOwnAnswerStandsForEverySite
 - A tab in the background or Zigzag behind another app → no question; the file saves in Zigzag unless an answer was kept.
   Test: DownloadRuleTests.aQuestionIsOnlyAskedWhereItCanBeSeen
+- A clicked link that redirects to a sign-in → signs in in its tab, whatever Links and Downloads rule covers the sign-in's site; a redirect anywhere else is still the rule's.
+  Test: ClickedLinkTests.aRedirectToASignInIsNeverTakenByALinkRule
+- Hand Off kept on an Open URL rule that still asks where to open → where that question can't be seen (a tab in the background, a pop-up, Zigzag behind another app) the link opens or the file saves in Zigzag, as with no answer kept.
+  Test: DownloadRuleTests.aKeptHandOffThatAsksWhereNeedsItsQuestionSeen
+  Test: PageDownloadsTests.aPopupsFileIsSavedWhenItsRuleStillAsksWhere
+- A file from another server than the page's → its handoff is asked about, and answered, for the page's site, through redirects too, and in the tab, window or Zigzag Mini its link opens of its own; an address you typed is asked about for the site it ends at.
+  Test: PageDownloadsTests.aFileOnAnotherServerIsHandedOffForItsPage
+  Test: PageDownloadsTests.aPopupsFileOnAnotherServerIsHandedOffForItsPage
+  Test: PageDownloadsTests.thePagesAnswerCoversAFileOnAnotherServer
+  Test: PageDownloadsTests.aLinkOpenedInATabOfItsOwnIsHandedOffForItsPage
+  Test: DownloadCoordinatorTests.aLinkGoesWithItsOwnAddressOnce
 - A site's cookies → go along only for the page's own site or a link you clicked.
   Test: DownloadRuleTests.cookiesGoOnlyToThePagesOwnSiteOrAClick
+  Test: PageDownloadsTests.aFileOnAnotherServerIsHandedOffForItsPage
+  Test: PageDownloadsTests.aLinkOpenedInATabOfItsOwnIsHandedOffForItsPage
+  Test: PageDownloadsTests.aNewTabLinksFileIsHandedOffAsClicked
 - A file type rule → saves those files to its folder, or saves them and opens them in the Mac's app.
   Test: DownloadRuleTests.aDestinationIsTheFirstThatMatches
 - An Open rule's Keep in → the downloads folder, by the name Save downloads to shows, the first choice and what older rules read, follows Save downloads to; Temporary Files uses Zigzag's own `0o700` folder inside the system temporary folder; Other Folder saves to the rule's own folder. The note under the fields says where the file goes for what's picked.
@@ -187,10 +265,14 @@
   Test: DownloadRuleTests.theOpenPlaceChoiceIsOnlyForOpen
 - An Open rule's Other Folder that's gone (deleted, its disk ejected) → the file is saved where Save downloads to says and still opens.
   Test: DownloadRuleTests.aDestinationIsReadAsAPlaceToSave
-- An Open rule on Temporary Files for a file that won't open (a private window the rule isn't allowed in, or no app for it) → it's saved where Save downloads to says instead, not left where macOS clears it.
+- An Open rule on Temporary Files for a file that won't open (a private window the rule isn't allowed in, no app for it, or resumed after a quit) → it's saved where Save downloads to says instead, not left where macOS clears it.
   Test: DownloadRuleTests.aTemporaryOpenThatWontOpenIsSavedToDownloads
+  Test: HandoffFolderTests.anOpenRulesFileThatWontOpenMovesToDownloads
 - A handoff rule by file type → sends every download whose own name ends in one of its extensions, whatever its address says; links have no name, so they never match.
   Test: DownloadRuleTests.aFileTypeHandoffMatchesTheDownloadsNameAndNeverALink
+- An Open URL rule set to Zigzag Mini → opens it for a link in a pop-up too, on the pop-up's profile, and for a magnet link kept in the sidebar, in the window's space. Where nothing can open, the link carries on as if no rule had matched.
+  Test: PageDownloadsTests.aPopupsLinkOpensInZigzagMini
+  Test: PageDownloadsTests.aLinkWithNoPageOpensInZigzagMini
 - A rule's Hand off set to File → Zigzag saves the download in Downloads first, then hands the saved file to the action; a link still hands off its address.
   Test: DownloadRuleTests.onlyDownloadsHandOffASavedFile
 - A File handoff rule's Save handoffs to → the downloads folder, by the name Save downloads to shows, which stores nothing, so a rule that predates this saves exactly as before, or Temporary Files, the system's temporary folder. A row names the place once, inside the rule's own sentence, and only Temporary Files names it; a rule that also catches links says in a sentence of its own that only the download is saved first, and where.
@@ -200,8 +282,13 @@
   Test: HandoffPlaceTests.aFileHandoffRowNamesThePlaceInItsOwnSentence
 - Hand off switched in a rule's sheet → Save handoffs to shows for File and hides for URL, at once.
   Test: DownloadRuleTests.switchingHandOffShowsWhereHandoffsAreSaved
-- A rule's sheet → says what File does right under Hand off, and what a service's parameters take right under Parameters.
+- A rule's sheet → says what File does right under Hand off, and what a service's parameters take right under Parameters, `{secret}` for the Token field's text included.
   Test: DownloadRuleTests.theSheetsNotesSitUnderWhatTheyExplain
+- Opens in, in an Open URL rule's sheet → its tooltip says Ask lets you choose where each web address opens.
+  Test: DownloadRuleTests.theOpensInTooltipNamesAsk
+- A service rule whose Endpoint has no `http://` or `https://`, or whose Parameters aren't a JSON array → Add and Save stay greyed, following the typing, and their tooltip and the marked field's say what's needed; a rule already saved keeps running as it is until it's edited.
+  Test: DownloadRuleTests.aServiceRuleThatCouldNeverWorkIsHeldBack
+  Test: DownloadRuleTests.theParametersAreCheckedAsTheyAreTyped
 - A rule's sheet taller than its window → its fields scroll, with a line over the buttons while there's more below and one under the heading while there's more above.
   Test: FormSheetTests.aTallFormShowsThereIsMoreToScroll
 - A File handoff under Default → its file is saved where Save downloads to puts downloads, as before; under Temporary Files it waits in the temporary folder, which macOS clears, so there is no copy in Downloads to clean up afterwards. A handoff that fails or is declined moves its file to the downloads folder.
@@ -221,6 +308,9 @@
   Test: PageDownloadsTests.anUnnamedResponseIsHandedOffAsAGuess
   Test: PageDownloadsTests.aClickedDownloadLinkIsHandedOffAsAGuess
   Test: PageDownloadsTests.aDownloadStartedDirectlyIsHandedOffUnderWebKitsName
+- A handoff's `{mime}` → the type the server sent, for every download that has an answer from it: one the page starts itself, Download Linked File, or a File handoff answered at the click.
+  Test: PageDownloadsTests.aDownloadStartedDirectlyIsHandedOffWithItsType
+  Test: PageDownloadsTests.aClickedDownloadLinkHandsOffItsFileWithItsType
 - A JSON-RPC or XML-RPC rule's parameter that is only `{filename}`, when the name is a guess → left out, the member with its key or the item from its list, so the service names the file itself (aria2's `out`); a known name is sent.
   Test: DownloadRuleTests.aKnownNameIsSentAndAGuessedOneIsLeftToTheService
 - A guessed name inside a longer value, in a script's arguments or `ZIGZAG_FILENAME`, an Open URL template or a folder → used as it is; a call's own parameters, the outermost list, are read by place, so none is left out.
@@ -232,6 +322,12 @@
   Test: DownloadRuleTests.theTestAddressPreviewIsWhatTheHandoffBuilds
 - The same link or download clicked again in the same tab or pop-up while its rule's question is still up or its handoff is still being sent → handed off once, and both clicks get that one's answer; once it is done, a click hands it off again.
   Test: DownloadRuleTests.aSecondClickWhileHandingOffIsNotHandedOffAgain
+  Test: PageDownloadsTests.aNewTabLinkClickedTwiceIsHandedOffOnce
+- A link that opens a tab or Zigzag Mini of its own (its page's doing, ⌘, ⇧, a pinned page's link to another site), left in the browser at its rule's question, put off included → it opens there, and that rule isn't asked again for the file it turns out to be; another rule still may take it.
+  Test: PageDownloadsTests.aNewTabLinkLeftInTheBrowserIsNotAskedAboutAgain
+  Test: PageDownloadsTests.aPinnedPagesLinkLeftInTheBrowserIsNotAskedAboutAgain
+  Test: PageDownloadsTests.aNewTabLinksQuestionPutOffIsAskedOnce
+  Test: PageDownloadsTests.aResultsNewTabKeepsWhatWasAskedAboutItsLink
 - A token in a rule's folder → one folder's name: a `/`, `:` or leading dot in the server's file name or type, the space's name or the address can't climb out of the folder or pick another.
   Test: DownloadRuleTests.aFoldersTokensCantClimbOut
 - `{file_raw}` → the saved file's own bytes, base64, for a service that loads the metafile itself; an XML-RPC body sends it as `<base64>` and a JSON-RPC body as base64 text.
@@ -267,7 +363,16 @@
 
 ## Private windows
 - A private window's downloads → listed only in private windows, gone from the list when the last one closes; the files stay.
-  No test yet.
+  Test: QuitDownloadsTests.closingTheLastPrivateWindowTakesItsParts
+- A private download paused, canceled or failed when the last private window closes, or cut off after that → the part it left goes too.
+  Test: QuitDownloadsTests.closingTheLastPrivateWindowTakesItsParts
+  Test: DownloadStartTests.aPrivateDownloadThatFailsAfterItsWindowLeavesNoPart
+  Test: QuitDownloadsTests.anotherAppsFileUnderAPartsNameStays
+- A private download still coming in when the last private window closes → it goes on and its file is saved, but no later private window lists it or shows it as done.
+  Test: DownloadStartTests.aPrivateDownloadThatOutlivesItsWindowIsListedNowhere
+- A private download tried again, or a private link being handed off, as the last private window closes → no private window opened later lists it.
+  Test: DownloadStartTests.aPrivateDownloadTriedAgainAsItsWindowClosesIsListedNowhere
+  Test: HandoffPanelTests.aPrivateHandoffThatOutlivesItsWindowIsListedNowhere
 - A download rule → runs in private windows only when allowed there.
   Test: DownloadRuleTests.privateWindowsRunOnlyTheRulesLetIn
 - Allow with Remember on a private window's download question → holds for that page; nothing is kept for the site.
@@ -277,9 +382,16 @@
 - Quit while files download → the sheet counts the ones that will be in Downloads after the next launch, pauses them where they are and writes them down before Zigzag ends; a finished download whose list save is still queued is on disk too.
   Test: QuitDownloadsTests.quittingPausesAndKeepsWhatItCanResume
   Test: QuitDownloadsTests.theListIsOnDiskBeforeZigzagEnds
+- A paused download with more than 50 newer ones finished or handed off → still listed after the next launch; only those stop at the newest 50.
+  Test: QuitDownloadsTests.aPausedDownloadIsKeptUnderFiftyNewerOnes
+- A paused download whose disk isn't connected → still listed, its row saying which folder is on a disk that isn't connected; Resume leaves it paused until the disk is back, then it goes on where it stopped.
+  Test: DownloadFolderTests.aPausedDownloadWaitsForItsDisk
 - A download that can't be kept (a file the page made itself, one still waiting for its place, or a private window's) → the quit sheet says it will be cancelled instead of promising it resumes, and AI apps' downloads are never counted.
   Test: QuitDownloadsTests.theQuitSheetCountsOnlyDownloadsThatComeBack
   Test: QuitDownloadsTests.theQuitSheetSaysWhatWillBeLost
+- Quit → the part of a canceled download, of one the quit sheet says it cancels, and of a private one that isn't done goes; the part of any other paused or failed download, every whole file, and a file another app has under a part's name since stay.
+  Test: QuitDownloadsTests.quittingTakesThePartsOfDownloadsItGivesUp
+  Test: QuitDownloadsTests.anotherAppsFileUnderAPartsNameStays
 - Quit from another app, with Zigzag hidden or with its windows in the Dock, while files download → Zigzag comes to the front and a window back out of the Dock, to ask there. With no browser window in sight, a Zigzag Mini, an installed app's window or a pop-up in sight asks, but never a Mini over a page or beside the edge sidebar. With no window at all it quits.
   Test: QuitDownloadsTests.theQuitSheetFindsAWindowYouCanSee
   Test: QuitDownloadsTests.theWindowThatAsksComesOutOfTheDock

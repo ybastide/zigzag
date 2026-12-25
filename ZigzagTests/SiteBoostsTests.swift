@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 import WebKit
@@ -110,6 +111,24 @@ struct SiteBoostsTests {
         let result = try await selector(for: "document.querySelector('.content-body')", in: webView)
         #expect(result.1)
         #expect(result.0 == "div.content-body.container", "got \(result.0 ?? "nil")")
+    }
+
+    /// Class names and ids a kept selector can't hold, like Tailwind's `@container`, are left out of it (#1057).
+    @Test func namesASelectorCantHoldAreLeftOut() async throws {
+        let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 600, height: 400))
+        await load(#"""
+        <html><body>
+          <div class="@container/card-header grid"><p>Header</p></div>
+          <div class="before:content-['']">Quotes</div>
+          <div id='say-"hi"'>Id</div>
+        </body></html>
+        """#, in: webView)
+        for (query, wanted) in [("querySelector('.grid')", "div.grid"), ("querySelector('p')", "div.grid > p"),
+                                ("querySelector('[class^=before]')", "body > div:nth-of-type(2)"), ("querySelector('[id]')", "body > div:nth-of-type(3)")] {
+            let made = try await selector(for: "document.\(query)", in: webView)
+            #expect(made == (wanted, true))
+            #expect(made.0.map(SiteBoosts.isPlainSelector) == true)
+        }
     }
 
     @Test func zapsAreKeptForTheSite() async throws {
@@ -325,6 +344,33 @@ struct SiteBoostsTests {
         }
     }
 
+    /// A page whose policy blocks inline styles keeps its zaps hidden too, and shows one again as it comes off (#1057).
+    @Test func aPageThatBlocksInlineStylesKeepsItsZaps() async throws {
+        try await withDefaults {
+            let server = try LocalPageServer { _, _ in
+                var reply = LocalPageServer.Reply.html("<!doctype html><title>strict</title><body><div id='promo'>Promo</div></body>")
+                reply.headers["Content-Security-Policy"] = "style-src 'self'"
+                return reply
+            }
+            defer { server.stop() }
+            let address = try await server.start()
+            let site = try #require(SiteBoosts.site(of: address))
+            SiteBoosts.zap("#promo", forSite: site)
+            let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 600, height: 400))
+            PageBoosts.prepare(webView, for: address, privateStore: nil, errorPage: false)
+            webView.load(URLRequest(url: address))
+            let loaded = await waitFor { !webView.isLoading && webView.title == "strict" }
+            #expect(loaded)
+            let display = "getComputedStyle(document.getElementById('promo')).display"
+            #expect(try await webView.evaluateJavaScript(display) as? String == "none")
+            for (css, wanted) in [("", "block"), ("#promo { display: none }", "none")] {
+                _ = try await webView.evaluateJavaScript(PageBoosts.source(css: css, site: site) + "\n;true", in: nil, contentWorld: PageBoosts.world)
+                #expect(try await webView.evaluateJavaScript(display) as? String == wanted)
+            }
+            #expect(try await webView.evaluateJavaScript("document.adoptedStyleSheets.length") as? Int == 1)
+        }
+    }
+
     @Test func thePickerLeavesThePageAsItWas() async throws {
         let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 600, height: 400))
         await load("<html><body><button id='b' onclick='window.clicks = (window.clicks || 0) + 1'>Go</button></body></html>", in: webView)
@@ -343,6 +389,212 @@ struct SiteBoostsTests {
         #expect(try await webView.evaluateJavaScript("window.clicks || 0") as? Int == 1)
         #expect(try await webView.evaluateJavaScript("document.querySelectorAll('zigzag-zap').length") as? Int == 0)
         #expect(try await webView.evaluateJavaScript("document.documentElement.style.cursor") as? String == "")
+    }
+
+    private final class Picked: NSObject, WKScriptMessageHandler {
+        var messages: [[String: Any]] = []
+        func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+            if let body = message.body as? [String: Any] { messages.append(body) }
+        }
+    }
+
+    private func waitFor(_ seconds: Double = 10, _ done: () async -> Bool) async -> Bool {
+        let end = Date().addingTimeInterval(seconds)
+        while Date() < end {
+            if await done() { return true }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        return await done()
+    }
+
+    /// Zap Element's picker on a page in a window off screen.
+    @MainActor
+    private final class PickerPage {
+        let picked = Picked()
+        let webView: WKWebView
+        private let window = NSWindow(contentRect: NSRect(x: -6000, y: 200, width: 600, height: 400), styleMask: .borderless, backing: .buffered, defer: false)
+
+        init() {
+            let configuration = WKWebViewConfiguration()
+            configuration.userContentController.add(picked, contentWorld: PageBoosts.world, name: ZapPicker.messageName)
+            webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 600, height: 400), configuration: configuration)
+            // Off screen it counts as hidden, and gets no frames, unless WebKit is told not to look.
+            let occlusion = NSSelectorFromString("_setWindowOcclusionDetectionEnabled:")
+            if webView.responds(to: occlusion) {
+                typealias Setter = @convention(c) (AnyObject, Selector, Bool) -> Void
+                unsafeBitCast(webView.method(for: occlusion), to: Setter.self)(webView, occlusion, false)
+            }
+            window.isReleasedWhenClosed = false
+            window.contentView = webView
+            window.orderFrontRegardless()
+        }
+
+        func close() { window.close() }
+
+        func run(_ script: String) async throws -> Any? {
+            try await webView.evaluateJavaScript(script, in: nil, contentWorld: PageBoosts.world)
+        }
+
+        /// The id of what's outlined.
+        func outlined() async throws -> String? { try await run("window.__zigzagZap.target().id") as? String }
+
+        /// What the page has on top at a point.
+        func top(x: Int, y: Int) async throws -> String? { try await run("document.elementFromPoint(\(x), \(y)).localName") as? String }
+
+        /// What WebKit tells the page as the pointer comes to a point. After a real click WebKit has a place for the
+        /// pointer and tells the page of it by itself, so these come before one.
+        func point(_ event: String, x: Int, y: Int) async throws {
+            _ = try await run("""
+            document.elementFromPoint(\(x), \(y)).dispatchEvent(new MouseEvent('\(event)', { clientX: \(x), clientY: \(y), bubbles: true, composed: true }));
+            """)
+        }
+
+        func click(x: Double, y: Double) throws {
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                let event = try #require(NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: 400 - y), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                            windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+                if type == .leftMouseDown { webView.mouseDown(with: event) } else { webView.mouseUp(with: event) }
+            }
+        }
+
+        /// A step of the wheel, 20 points down. Made from a CGEvent, the event has no window: its place reads as in the
+        /// window when given as if the window were at the screen's corner.
+        func wheel(x: Double, y: Double) throws {
+            let cg = try #require(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: -20, wheel2: 0, wheel3: 0))
+            cg.location = CGPoint(x: x, y: (NSScreen.screens.first?.frame.height ?? 0) - (400 - y))
+            webView.scrollWheel(with: try #require(NSEvent(cgEvent: cg)))
+        }
+    }
+
+    private func withPicker(on html: String, _ body: (PickerPage) async throws -> Void) async throws {
+        let page = PickerPage()
+        defer { page.close() }
+        await load(html, in: page.webView)
+        let sized = await waitFor { (try? await page.webView.evaluateJavaScript("innerWidth")) as? Int == 600 }
+        #expect(sized)
+        _ = try await page.run(PageBoosts.pickerSource(accent: "#3366ff", hint: "Pick") + "\n;true")
+        try await body(page)
+    }
+
+    /// A frame that says when it's pressed.
+    private static func frame(_ attributes: String) -> String {
+        #"<iframe \#(attributes) frameborder="0" srcdoc="<script>onmousedown = () => { parent.pressed = true }</script>Ad"></iframe>"#
+    }
+
+    /// WebKit gives a frame the clicks over it: the picker covers the one the pointer is on, so the click zaps it and
+    /// never reaches it (#1057). On a page whose policy blocks inline styles too.
+    @Test(arguments: ["", #"<meta http-equiv="Content-Security-Policy" content="style-src 'self'">"#])
+    func aFrameIsZappedRatherThanClicked(policy: String) async throws {
+        try await withPicker(on: """
+        <!doctype html><html><head>\(policy)</head><body>
+        <p id="text">Text</p>
+        \(Self.frame(#"id="ad" title="Advertisement" width="300" height="140""#))
+        </body></html>
+        """) { page in
+            try await page.point("mousemove", x: 20, y: 25)
+            #expect(try await page.outlined() == "text")
+            try await page.point("mouseover", x: 100, y: 120)
+            #expect(try await page.outlined() == "ad")
+            #expect(try await page.top(x: 100, y: 120) == "zigzag-zap")
+            // Off the frame, it isn't covered any more.
+            try await page.point("mousemove", x: 20, y: 25)
+            #expect(try await page.outlined() == "text")
+            #expect(try await page.top(x: 100, y: 120) == "iframe")
+            try await page.point("mouseover", x: 100, y: 120)
+            try page.click(x: 100, y: 120)
+            let zapped = await waitFor { !page.picked.messages.isEmpty }
+            #expect(zapped)
+            #expect(page.picked.messages.first?["zap"] as? String == "#ad")
+            #expect(page.picked.messages.first?["name"] as? String == "Advertisement")
+            #expect(try await page.webView.evaluateJavaScript("window.pressed === undefined") as? Bool == true)
+            _ = try await page.run(PageBoosts.stopSource + "\n;true")
+            #expect(try await page.top(x: 100, y: 120) == "iframe")
+        }
+    }
+
+    /// Frames in a shadow root go with the element they're in, as the rest of that element does, whichever of them the
+    /// click is on (#1057).
+    @Test func framesInAShadowRootAreZappedRatherThanClicked() async throws {
+        let inside = #"<div style="padding:20px">"# + Self.frame(#"style="display:none""#)
+            + Self.frame(#"style="display:block" width="300" height="90""#) + Self.frame(#"style="display:block" width="300" height="90""#) + "</div>"
+        for y in [60, 150] {
+            try await withPicker(on: """
+            <!doctype html><html><body style="margin:0"><ad-slot id="slot" style="display:block"></ad-slot><script>
+            document.getElementById('slot').attachShadow({ mode: 'open' }).innerHTML = \(PageFilters.jsString(inside));
+            </script></body></html>
+            """) { page in
+                try await page.point("mousemove", x: 5, y: 5)
+                #expect(try await page.outlined() == "slot")
+                try page.click(x: 100, y: Double(y))
+                let zapped = await waitFor { !page.picked.messages.isEmpty }
+                #expect(zapped, "the frame at \(y)")
+                #expect(page.picked.messages.first?["zap"] as? String == "#slot")
+                #expect(try await page.webView.evaluateJavaScript("window.pressed === undefined") as? Bool == true)
+            }
+        }
+    }
+
+    /// The wheel over an outlined frame scrolls the list the frame is in, else the page (#1057).
+    @Test func theWheelOverAnOutlinedFrameStillScrolls() async throws {
+        let rows = Self.frame(#"id="ad" style="display:block" width="300" height="300""#) + #"<div style="height:3000px"></div>"#
+        for (body, scrolled) in [(#"<div id="list" style="height:400px;overflow:auto">\#(rows)</div>"#, "document.getElementById('list').scrollTop"),
+                                 (rows, "scrollY")] {
+            try await withPicker(on: #"<!doctype html><html><body style="margin:0">\#(body)</body></html>"#) { page in
+                try await page.point("mouseover", x: 100, y: 120)
+                #expect(try await page.top(x: 100, y: 120) == "zigzag-zap")
+                // WebKit's scrolling hears of the cover with the next frame.
+                _ = try await page.webView.callAsyncJavaScript("""
+                await new Promise((done) => { requestAnimationFrame(() => requestAnimationFrame(done)); setTimeout(done, 1000); }); return true
+                """, arguments: [:], in: nil, contentWorld: .page)
+                let moved = await waitFor {
+                    try? page.wheel(x: 100, y: 120)
+                    return (try? await page.run(scrolled)) as? Int ?? 0 > 0
+                }
+                #expect(moved, "\(scrolled)")
+            }
+        }
+    }
+
+    /// An element whose selector is too long to keep says it can't be zapped, instead of nothing (#1057).
+    @Test func anElementThatCantBeKeptSaysSo() async throws {
+        try await withDefaults {
+            let name = String(repeating: "panel-", count: 6)
+            let deep = String(repeating: "<div class='\(name)a \(name)b'>", count: 8) + "<b>Deep</b>" + String(repeating: "</div>", count: 8)
+            let html = "<!doctype html><title>deep</title><body><div id='one'>\(deep)</div><div id='two'>\(deep)</div></body>"
+            let server = try LocalPageServer { _, _ in LocalPageServer.Reply.html(html) }
+            defer { server.stop() }
+            let address = try await server.start()
+            let before = Library.shared.snapshot
+            defer { Library.shared.restore(before) }
+            let space = Library.shared.spaces[0].id
+            let manager = TabManager(spaceID: space)
+            defer { manager.invalidate() }
+            let tab = Tab(url: nil, title: "Deep", spaceID: space)
+            manager.adopt([tab], in: space)
+            manager.select(tab)
+            let controller = BrowserWindowController(tabManager: manager, frame: NSRect(x: -6000, y: 200, width: 900, height: 600))
+            defer {
+                ZapPicker.current?.stop()
+                controller.window?.close()
+            }
+            _ = tab.load(address)
+            let webView = tab.ensureWebView()
+            let loaded = await waitFor { !webView.isLoading && webView.title == "deep" && !tab.isLoading }
+            #expect(loaded)
+            func says() -> String? {
+                controller.root.overlay.subviews.compactMap { $0 as? ToastView }.last { !$0.dismissing }?.label.stringValue
+            }
+            ZapPicker.start(in: tab, controller: controller)
+            #expect(says() == ZapPicker.hint)
+            let pick = "if (!window.__zigzagZap) return false; window.__zigzagZap.pick(document.querySelector('#two b')); return true"
+            let picked = await waitFor {
+                (try? await webView.callAsyncJavaScript(pick, arguments: [:], in: nil, contentWorld: PageBoosts.world)) as? Bool == true
+            }
+            #expect(picked)
+            let said = await waitFor { says()?.hasPrefix("That can’t be zapped.") == true }
+            #expect(said)
+            #expect(SiteBoosts.sites.isEmpty)
+        }
     }
 
     @Test func zapsAreNamedByWhatTheElementSays() async throws {

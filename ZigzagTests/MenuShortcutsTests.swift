@@ -295,6 +295,220 @@ import Testing
         #expect(Shortcuts.latinKey(typed: typed, withCommand: withCommand, keyCode: code) == key, "\(layout)")
     }
 
+    /// Runs on the menu bar's own items, then puts back their keys and the shortcuts saved.
+    static func changingShortcuts(_ body: () throws -> Void) rethrows {
+        let store = "ShortcutOverrides", saved = UserDefaults.standard.object(forKey: store)
+        let before = Shortcuts.allItems.map { ($0, $0.keyEquivalent, $0.keyEquivalentModifierMask) }
+        defer {
+            for (item, key, mask) in before { (item.keyEquivalent, item.keyEquivalentModifierMask) = (key, mask) }
+            UserDefaults.standard.set(saved, forKey: store)
+            ShortcutRow.lastTaken = nil
+        }
+        try body()
+    }
+
+    private func item(_ action: Selector) throws -> NSMenuItem { try #require(Shortcuts.item(for: action)) }
+
+    /// A key as a keyboard sends it: `code` is its place, `typed` what it types there, ⇧ counted.
+    private func press(_ code: UInt16, _ modifiers: NSEvent.ModifierFlags, typed: String, type: NSEvent.EventType = .keyDown) throws -> NSEvent {
+        try #require(NSEvent.keyEvent(with: type, location: .zero, modifierFlags: modifiers, timestamp: 0, windowNumber: 0, context: nil,
+                                      characters: typed, charactersIgnoringModifiers: typed, isARepeat: false, keyCode: code))
+    }
+
+    /// A U.S. keyboard's ⇧2 types "@". Given to Show Reader, ⇧⌘2 is Reader's as the menu bar writes it, and Capture…,
+    /// which had it, is left with none and named on the row; so are ⇧⌘\'s and ⌃⇧='s items.
+    @Test func keysWithShiftAndASignAreTakenFromTheItemThatHasThem() throws {
+        try Self.changingShortcuts {
+            let reader = try item(#selector(BrowserWindowController.toggleReader(_:)))
+            for (code, modifiers, typed, key, owner) in [
+                (19, [.command, .shift], "@", "2", #selector(BrowserWindowController.takePageScreenshot(_:))),
+                (42, [.command, .shift], "|", "\\", #selector(BrowserWindowController.toggleDeskView(_:))),
+                (24, [.control, .shift], "+", "=", #selector(BrowserWindowController.newSplitView(_:))),
+            ] as [(UInt16, NSEvent.ModifierFlags, String, String, Selector)] {
+                let other = try item(owner), event = try press(code, modifiers, typed: typed)
+                try #require(other.keyEquivalent == key && other.keyEquivalentModifierMask == modifiers)
+                let row = ShortcutRow(title: "Show Reader", item: reader)
+                row.debugRecord()
+                row.debugPress(event)
+                #expect(reader.keyEquivalent == key && reader.keyEquivalentModifierMask == modifiers)
+                #expect(other.keyEquivalent.isEmpty)
+                #expect(ShortcutRow.lastTaken?.from == (other.title.hasSuffix("…") ? String(other.title.dropLast()) : other.title))
+                #expect(BrowserWindow.menuItem(for: event, in: NSApp.mainMenu) === reader)
+            }
+        }
+    }
+
+    /// ⇧⌘; runs Show Spelling and Grammar, ":" with ⌘ in the menu bar. Given to Show Reader it's Reader's, and Reset gives
+    /// it back. ⇧⌘= leaves Zoom In ⌘+, which a keypad types.
+    @Test func aSignTheMenuBarWritesWithoutShiftIsTakenToo() throws {
+        try Self.changingShortcuts {
+            let reader = try item(#selector(BrowserWindowController.toggleReader(_:)))
+            let spelling = try item(#selector(NSText.showGuessPanel(_:))), zoom = try item(#selector(BrowserWindowController.zoomIn(_:)))
+            @MainActor func give(_ code: UInt16, _ typed: String) throws {
+                let row = ShortcutRow(title: "Show Reader", item: reader)
+                row.debugRecord()
+                row.debugPress(try press(code, [.command, .shift], typed: typed))
+            }
+            try #require(spelling.keyEquivalent == ":" && spelling.keyEquivalentModifierMask == .command)
+            try give(41, ":")
+            #expect(reader.keyEquivalent == ";" && reader.keyEquivalentModifierMask == [.command, .shift])
+            #expect(spelling.keyEquivalent.isEmpty)
+            #expect(ShortcutRow.lastTaken?.from == spelling.title)
+
+            Shortcuts.reset(spelling)
+            #expect(spelling.keyEquivalent == ":" && spelling.keyEquivalentModifierMask == .command)
+            #expect(reader.keyEquivalent.isEmpty)
+
+            try give(24, "+")
+            #expect(reader.keyEquivalent == "=" && reader.keyEquivalentModifierMask == [.command, .shift])
+            #expect(zoom.keyEquivalent == "+" && zoom.keyEquivalentModifierMask == .command)
+            #expect(ShortcutRow.lastTaken?.from == nil)
+        }
+    }
+
+    /// A key that types a sign with ⇧, what it types without it, and the key an item given it has.
+    @Test(arguments: [
+        ("U.S.", "@", "2", "2"), ("U.S.", "|", "\\", "\\"), ("U.S.", "+", "=", "="), ("U.S.", "t", "t", "t"),
+        ("French", "2", "é", "2"), ("French", "%", "ù", "%"), ("German", "/", "7", "7"), ("German", "?", "ß", "?"),
+        ("Hebrew", "q", "/", "q"), ("F5", "\u{F708}", "\u{10}", "\u{F708}"), ("Delete", "\u{7F}", "\u{8}", "\u{7F}"),
+    ])
+    func aSignWithShiftIsGivenAsTheMenuBarWritesIt(layout: String, typed: String, withoutShift: String, key: String) {
+        let shift = NSEvent.ModifierFlags([.command, .shift]).rawValue
+        let spellings = Shortcuts.spellings(typed: Shortcuts.Combo(key: typed, modifiers: shift), withoutShift: withoutShift)
+        #expect(Shortcuts.menuSpelling(of: spellings) == Shortcuts.Combo(key: key, modifiers: shift), "\(layout)")
+    }
+
+    /// A shortcut saved as it was typed (⇧⌘@) keeps working, and so does Quit's, whichever way it's written.
+    @Test func aShortcutSavedAsASignStillWorks() throws {
+        let menu = MainMenu.build(), saved = NSMenuItem(title: "Yours", action: #selector(NSText.selectAll(_:)), keyEquivalent: "#")
+        saved.keyEquivalentModifierMask = [.command, .shift]
+        menu.items[1].submenu?.addItem(saved)
+        #expect(BrowserWindow.menuItem(for: try press(20, [.command, .shift], typed: "#"), in: menu) === saved)
+        let shift = NSEvent.ModifierFlags([.command, .shift]).rawValue
+        for (code, typed, key) in [(42, "|", "\\"), (42, "|", "|"), (19, "@", "2"), (19, "@", "@")] as [(UInt16, String, String)] {
+            let quit = Shortcuts.Combo(key: key, modifiers: shift)
+            #expect(AppDelegate.isQuitKey(try press(code, [.command, .shift], typed: typed), combo: quit), "\(key)")
+            #expect(!AppDelegate.isQuitKey(try press(code, .command, typed: typed), combo: quit), "\(key)")
+        }
+    }
+
+    /// ⌘⌫ given to Show Reader is written as the menu bar has ⌫, U+0008, and one saved before is too; Zigzag still
+    /// reads it as ⌘⌫. ⌘⌦ keeps the key it types, which the menu bar takes.
+    @Test func commandDeleteRunsTheItemItsGivenTo() throws {
+        try Self.changingShortcuts {
+            let reader = try item(#selector(BrowserWindowController.toggleReader(_:)))
+            let delete = try press(51, .command, typed: "\u{7F}")
+            let row = ShortcutRow(title: "Show Reader", item: reader)
+            row.debugRecord()
+            row.debugPress(delete)
+            #expect(reader.keyEquivalent == "\u{8}" && reader.keyEquivalentModifierMask == .command)
+            #expect(Shortcuts.caps(reader) == ["⌘", "⌫"])
+            #expect(BrowserWindow.menuItem(for: delete, in: NSApp.mainMenu) === reader)
+            #expect(AppDelegate.isQuitKey(delete, combo: Shortcuts.combo(of: reader)))
+            // Saved in Settings as it was typed: the same after the next launch, and in an installed app's menus.
+            reader.keyEquivalent = "\u{7F}"
+            let menu = MainMenu.build()
+            Shortcuts.applySaved(to: menu)
+            #expect(BrowserWindow.menuItem(for: delete, in: menu)?.keyEquivalent == "\u{8}")
+
+            row.debugRecord()
+            row.debugPress(try press(117, [.command, .function], typed: "\u{F728}"))
+            #expect(reader.keyEquivalent == "\u{F728}")
+            #expect(Shortcuts.caps(reader) == ["⌘", "⌦"])
+        }
+    }
+
+    /// Why keys weren't taken stays in the field as they're let go, one at a time too, until another modifier goes down.
+    @Test func theReasonKeysArentTakenStaysOnceTheyreLetGo() throws {
+        let row = ShortcutRow(title: "Show Reader", item: try item(#selector(BrowserWindowController.toggleReader(_:))))
+        func hold(_ modifiers: NSEvent.ModifierFlags) throws { row.debugPress(try press(55, modifiers, typed: "", type: .flagsChanged)) }
+        row.debugRecord()
+        #expect(row.debugField == "Type a shortcut")
+        try hold(.command)
+        #expect(row.debugField == "⌘ …")
+        row.debugPress(try press(18, .command, typed: "1"))
+        #expect(row.debugField == "Used for “Tab 1”")
+        try hold([])
+        #expect(row.debugField == "Used for “Tab 1”")
+        try hold(.option)
+        #expect(row.debugField == "⌥ …")
+        try hold([])
+        #expect(row.debugField == "Type a shortcut")
+
+        row.debugPress(try press(0, .shift, typed: "A"))
+        #expect(row.debugField == "Add ⌘, ⌥ or ⌃")
+        try hold([])
+        #expect(row.debugField == "Add ⌘, ⌥ or ⌃")
+
+        row.debugPress(try press(30, [.command, .shift], typed: "}"))
+        #expect(row.debugField == "Used for “Next Tab”")
+        try hold(.command)
+        #expect(row.debugField == "Used for “Next Tab”")
+        try hold([.command, .option])
+        #expect(row.debugField == "⌥⌘ …")
+        row.debugPress(try press(53, [], typed: "\u{1b}"))
+        row.debugRecord()
+        #expect(row.debugField == "Type a shortcut")
+        row.debugPress(try press(53, [], typed: "\u{1b}"))
+    }
+
+    /// "Taken from “Pin Tab”" stays on Show Reader's row until the next change to a shortcut, on whichever row: other
+    /// keys, a reset or a removal.
+    @Test func whereKeysWereTakenFromIsSaidUntilTheNextChange() throws {
+        try Self.changingShortcuts {
+            let reader = try item(#selector(BrowserWindowController.toggleReader(_:))), pin = try item(#selector(BrowserWindowController.toggleBookmark(_:)))
+            @MainActor func readersNote() -> String? {
+                let row = ShortcutRow(title: "Show Reader", item: reader)
+                row.showTakenNoteIfNeeded()
+                return row.debugNote
+            }
+            @MainActor func give(_ item: NSMenuItem, _ code: UInt16, _ typed: String, _ modifiers: NSEvent.ModifierFlags) throws {
+                let row = ShortcutRow(title: item.title, item: item)
+                row.debugRecord()
+                row.debugPress(try press(code, modifiers, typed: typed))
+            }
+            @MainActor func click(_ button: (ShortcutRow) -> IconButton, of item: NSMenuItem) {
+                let row = ShortcutRow(title: item.title, item: item)
+                withExtendedLifetime(row) { button(row).onClick?(NSEvent()) }
+            }
+            let changes: [@MainActor () throws -> Void] = [
+                { try give(pin, 38, "j", [.command, .option, .control]) },
+                { click({ $0.debugReset }, of: pin) },
+                { click({ $0.debugRemove }, of: reader) },
+            ]
+            for change in changes {
+                Shortcuts.reset(pin)
+                try give(reader, 2, "d", .command)
+                #expect(pin.keyEquivalent.isEmpty)
+                #expect(readersNote() == "Taken from “\(pin.title)”, which has no shortcut now")
+                try change()
+                #expect(readersNote() == nil)
+            }
+        }
+    }
+
+    /// Switch Space… on ⇧⌘2: pressed again with its list up, it steps to the next space.
+    @Test func theSpaceListStepsOnItsOwnKeysWithShiftAndANumber() async throws {
+        try await inWindow([nil]) { controller, _ in
+            while Library.shared.yourSpaces.count < 2 { _ = Library.shared.addSpace(name: "Keys") }
+            try Self.changingShortcuts {
+                let item = try item(#selector(BrowserWindowController.showSpaceSwitcher(_:)))
+                // Given in Settings, so Capture…, which has these keys, lets go of them.
+                let row = ShortcutRow(title: item.title, item: item)
+                row.debugRecord()
+                row.debugPress(try press(19, [.command, .shift], typed: "@"))
+                try #require(item.keyEquivalent == "2" && item.keyEquivalentModifierMask == [.command, .shift])
+                let switcher = controller.spaceSwitcher
+                switcher.toggle()
+                #expect(switcher.isActive)
+                #expect(switcher.handle(try press(19, [.command, .shift], typed: "@")))
+                #expect(switcher.isActive)
+                #expect(switcher.handle(try press(53, [], typed: "\u{1b}")))
+                #expect(!switcher.isActive)
+            }
+        }
+    }
+
     @Test func onlyTheQuitKeyAsksButDownloadsAlwaysDo() {
         // The menu and the Dock quit at once; the key asks while the setting is on.
         #expect(AppDelegate.asks(fromKey: true, setting: true, downloading: 0))
@@ -407,6 +621,27 @@ import Testing
                 #expect(answers.last == answer)
             }
             #expect(answers.count == 4)
+        }
+    }
+
+    /// The same once a name was typed in the sidebar, with the keyboard back in Settings under the form.
+    @Test func aFormOverSettingsHasTheKeysOnceANameIsTyped() async throws {
+        try await inWindow([nil]) { controller, _ in
+            SettingsPage.open(in: controller)
+            #expect(await until { controller.tabManager.selectedTab?.settingsView?.window != nil })
+            let tab = try #require(controller.tabManager.selectedTab), window = try #require(controller.window)
+            let enter = try NSEvent.key(36, typed: "\r", in: window)
+            var answers: [Bool] = []
+            let form = FormSheet.show(in: try #require(tab.settingsView), title: "Add a Site", rows: [.init(label: nil, view: FilledField(placeholder: "Name"))],
+                                      confirmTitle: "Add") { answers.append($0) }
+            controller.sidebar.list.reload(animated: false)
+            controller.sidebar.layoutSubtreeIfNeeded()
+            controller.sidebar.list.beginRenaming(tab: tab.id)
+            let editor = try #require(window.firstResponder as? NSTextView)
+            #expect(!editor.isDescendant(of: form))
+            editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+            #expect(form.handle(enter, in: window) == nil)
+            #expect(answers == [true])
         }
     }
 
@@ -619,6 +854,30 @@ import Testing
         }
     }
 
+    /// With no page to print, zoom or copy, on an empty tab or on Settings, the items are gray.
+    @Test func itemsWithNothingToTakeAreGray() async throws {
+        typealias C = BrowserWindowController
+        try await inWindow([nil]) { controller, _ in
+            func lit(_ action: Selector) -> Bool { controller.validateMenuItem(NSMenuItem(title: "", action: action, keyEquivalent: "")) }
+            for action in [#selector(C.copyPageURL(_:)), #selector(C.copyPageURLAsMarkdown(_:)), #selector(C.printPage(_:)), #selector(C.exportAsPDF(_:)),
+                           #selector(C.useSelectionForFind(_:)), #selector(C.jumpToSelection(_:))] {
+                #expect(!lit(action), "\(action) on an empty tab")
+            }
+            #expect(lit(#selector(C.duplicateTab(_:))))
+            SettingsPage.open(in: controller)
+            #expect(await until { controller.tabManager.selectedTab?.settingsView?.window != nil })
+            let tab = try #require(controller.tabManager.selectedTab)
+            for action in [#selector(C.printPage(_:)), #selector(C.exportAsPDF(_:)), #selector(C.zoomIn(_:)), #selector(C.zoomOut(_:)), #selector(C.actualSize(_:))] {
+                #expect(!lit(action), "\(action) on Settings")
+            }
+            #expect(lit(#selector(C.copyPageURL(_:))))
+            let zoom = tab.webView?.pageZoom
+            controller.zoomIn(nil)
+            #expect(tab.webView?.pageZoom == zoom)
+            #expect(tab.url.map(ZoomLevels.hasOwnZoom) == false)
+        }
+    }
+
     /// ⌘D pins the page at the end of the space's pinned pages, with no question.
     @Test func commandDPinsAtTheEndOfPinnedWithoutAsking() async throws {
         #expect(keys(#selector(BrowserWindowController.toggleBookmark(_:))) == ["⌘d"])
@@ -646,6 +905,36 @@ import Testing
             #expect(!CommandRanker.contextActions(CommandRanker.context(for: controller.tabManager)).contains { $0.id == "site-controls" })
             controller.showSiteControls(nil)
             #expect(!SitePanel.isOpen(in: controller.window))
+        }
+    }
+
+    /// With the sidebar folded to its icons, where no address shows, Site Controls opens in the page's corner beside the
+    /// column, whichever side it's on, inside the page.
+    @Test(arguments: [false, true]) func siteControlsOpensBesideTheFoldedSidebar(onRight: Bool) async throws {
+        let side = BrowserRootView.sidebarOnRight, place = BrowserRootView.addressBarPlace
+        defer { BrowserRootView.sidebarOnRight = side; BrowserRootView.addressBarPlace = place }
+        BrowserRootView.sidebarOnRight = onRight
+        BrowserRootView.addressBarPlace = .off
+        try await inWindow([URL(string: "https://site-controls-menu.example.com/")]) { controller, _ in
+            let root = controller.root
+            root.setSidebarOnRight(onRight, animated: false)
+            controller.placeAddress()
+            root.setSidebarForm(.folded, animated: false)
+            root.layoutSubtreeIfNeeded()
+            controller.showSiteControls(nil)
+            let panel = try #require(SitePanel.shown), page = root.cardFrame, margin = Tokens.Space.x3
+            defer { SitePanel.closeCurrent() }
+            #expect(panel.frame.minY == page.minY + margin)
+            #expect(onRight ? panel.frame.maxX == page.maxX - margin : panel.frame.minX == page.minX + margin, "\(panel.frame) in \(page)")
+            // It keeps to that corner as the window is resized.
+            let width = root.frame.width
+            for change in [CGFloat(-160), 90] {
+                root.frame.size.width = width + change
+                root.layoutSubtreeIfNeeded()
+                let page = root.cardFrame
+                #expect(onRight ? panel.frame.maxX == page.maxX - margin : panel.frame.minX == page.minX + margin, "\(panel.frame) in \(page)")
+            }
+            root.frame.size.width = width
         }
     }
 }

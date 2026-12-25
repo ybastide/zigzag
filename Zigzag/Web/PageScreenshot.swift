@@ -42,7 +42,7 @@ enum PageScreenshot {
         }
         let page = await prepare(webView)
         let data = await draw(webView, height: page?.height)
-        restore(webView, page: page)
+        await restore(webView, page: page)
         return (data, page?.scrollsInside == true)
     }
 
@@ -72,20 +72,22 @@ enum PageScreenshot {
         let script = """
         const sleep = (ms) => new Promise((done) => setTimeout(done, ms));
         const root = document.scrollingElement || document.documentElement;
+        // At once, also on a page with smooth scrolling.
+        const go = (y) => window.scrollTo({ left: 0, top: y, behavior: 'instant' });
         const start = { x: window.scrollX, y: window.scrollY };
         const limit = window.innerHeight * \(maxViewports);
         document.querySelectorAll('img[loading="lazy"], iframe[loading="lazy"]').forEach((el) => { el.loading = 'eager'; });
         const step = Math.max(200, window.innerHeight * 0.85);
         for (let y = 0; y < Math.min(root.scrollHeight, limit); y += step) {
-          window.scrollTo(0, y);
+          go(y);
           await sleep(80);
         }
-        window.scrollTo(0, Math.min(root.scrollHeight, limit));
+        go(Math.min(root.scrollHeight, limit));
         await sleep(250);
         const pending = Array.from(document.images).filter((img) => !img.complete);
         await Promise.race([Promise.all(pending.map((img) => img.decode().catch(() => {}))), sleep(3000)]);
         if (document.fonts) { await Promise.race([document.fonts.ready, sleep(1000)]); }
-        window.scrollTo(0, 0);
+        go(0);
         await sleep(150);
         return { height: Math.min(root.scrollHeight, limit), x: start.x, y: start.y,
                  inside: root.scrollHeight <= window.innerHeight + 2 };
@@ -95,7 +97,7 @@ enum PageScreenshot {
         return Page(height: number("height"), x: number("x"), y: number("y"), scrollsInside: (result["inside"] as? Bool) ?? false)
     }
 
-    /// The page as one tall PDF page, drawn into a picture.
+    /// The page as one tall PDF, drawn into a picture.
     private static func draw(_ webView: WKWebView, height: CGFloat?) async -> Data? {
         let configuration = WKPDFConfiguration()
         // Past the ceiling an endless feed is cut off where the scroll-through stopped.
@@ -109,11 +111,13 @@ enum PageScreenshot {
         return await Task.detached(priority: .userInitiated) { render(pdf, backing: backing) }.value
     }
 
-    /// The one-page PDF drawn into a PNG, at the screen's sharpness within the ceilings.
+    /// The PDF drawn into a PNG, at the screen's sharpness within the ceilings. WebKit splits a long one into pages of
+    /// 14,400 points; here they're one again.
     nonisolated static func render(_ pdf: Data, backing: CGFloat) -> Data? {
-        guard let provider = CGDataProvider(data: pdf as CFData), let document = CGPDFDocument(provider), let page = document.page(at: 1) else { return nil }
-        let box = page.getBoxRect(.mediaBox)
-        let size = box.size
+        guard let provider = CGDataProvider(data: pdf as CFData), let document = CGPDFDocument(provider) else { return nil }
+        let pages = (0..<document.numberOfPages).compactMap { document.page(at: $0 + 1) }
+        let boxes = pages.map { $0.getBoxRect(.mediaBox) }
+        let size = CGSize(width: boxes.map(\.width).max() ?? 0, height: boxes.reduce(0) { $0 + $1.height })
         let area = size.width * size.height
         guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0, area.isFinite, area > 0 else { return nil }
         // At least half size for a sharp enough picture, but the ceilings come last: they're what keeps it drawable.
@@ -129,8 +133,14 @@ enum PageScreenshot {
         context.setFillColor(CGColor(gray: 1, alpha: 1))
         context.fill(CGRect(x: 0, y: 0, width: pixelsWide, height: pixelsHigh))
         context.scaleBy(x: scale, y: scale)
-        context.translateBy(x: -box.minX, y: -box.minY)
-        context.drawPDFPage(page)
+        var bottom = size.height
+        for (page, box) in zip(pages, boxes) {
+            bottom -= box.height
+            context.saveGState()
+            context.translateBy(x: -box.minX, y: bottom - box.minY)
+            context.drawPDFPage(page)
+            context.restoreGState()
+        }
         guard let image = context.makeImage() else { return nil }
         return png(image, scale: scale)
     }
@@ -146,10 +156,11 @@ enum PageScreenshot {
         return data as Data
     }
 
-    /// Back where you were reading.
-    private static func restore(_ webView: WKWebView, page: Page?) {
+    /// Back where you were reading, and drawn there: the still over the page goes next.
+    private static func restore(_ webView: WKWebView, page: Page?) async {
         guard let page else { return }
-        webView.evaluateJavaScript("window.scrollTo(\(page.x), \(page.y))", in: nil, in: .defaultClient, completionHandler: nil)
+        _ = await run("window.scrollTo({ left: x, top: y, behavior: 'instant' });\n" + waitUntilDrawn, arguments: ["x": page.x, "y": page.y],
+                      in: nil, of: webView, timeout: 1)
     }
 
     // MARK: Pages that scroll inside
@@ -227,13 +238,19 @@ enum PageScreenshot {
         return CGRect(x: numbers[0], y: numbers[1], width: numbers[2], height: numbers[3])
     }
 
-    /// Scrolls the box through once so what loads on sight loads, then pictures it a screenful at a time from the
-    /// top, each piece placed where the box says it scrolled to. What stays put while the rest scrolls (a header,
-    /// a message box) is left out of the pieces in between, so it shows once at the top and once at the bottom.
+    /// Scrolls the box through once so what loads on sight loads, pictures it, and puts it back where it was.
     private static func captureScroller(_ scroller: Scroller, in webView: WKWebView) async -> Data? {
         guard let json = await run(prepareScrollerScript, arguments: ["viewports": maxViewports], in: scroller.frame, of: webView, timeout: 30),
               let prepared = try? JSONDecoder().decode(Prepared.self, from: Data(json.utf8)) else { return nil }
-        defer { webView.callAsyncJavaScript(restoreScrollerScript, arguments: ["y": prepared.start], in: scroller.frame, in: .defaultClient, completionHandler: nil) }
+        let data = await stitched(scroller, prepared, in: webView)
+        _ = await run(restoreScrollerScript, arguments: ["y": prepared.start], in: scroller.frame, of: webView, timeout: 1)
+        return data
+    }
+
+    /// The box pictured a screenful at a time from the top, each piece placed where the box says it scrolled to. What
+    /// stays put while the rest scrolls (a header, a message box) is left out of the pieces in between, so it shows
+    /// once at the top and once at the bottom.
+    private static func stitched(_ scroller: Scroller, _ prepared: Prepared, in webView: WKWebView) async -> Data? {
         let view = scroller.view, window = scroller.window
         // Lengths are in the frame's own (CSS) pixels; the picture has `perPixel` of its pixels to each.
         let shown = window.height
@@ -427,13 +444,16 @@ enum PageScreenshot {
     return JSON.stringify({ start, height: Math.min(el.scrollHeight, limit), client: el.clientHeight });
     """
 
+    /// Two frames, or 200 ms on a page that draws none.
+    private static let waitUntilDrawn = "await Promise.race([new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))), new Promise((done) => setTimeout(done, 200))]);"
+
     /// Scrolls the box to `y` and waits for it to be drawn, then says where it really went and how much at its top
     /// and bottom stays put (sticky or fixed) as it scrolls.
     private static let stepScript = """
     const el = window.__zigzagShot && window.__zigzagShot.deref();
     if (!el || !el.isConnected) return null;
     el.scrollTo({ top: y, behavior: 'instant' });
-    await Promise.race([new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))), new Promise((done) => setTimeout(done, 200))]);
+    \(waitUntilDrawn)
     await new Promise((done) => setTimeout(done, 50));
     const [x0, y0, w, h] = area;
     const pinned = (node) => {
@@ -459,7 +479,7 @@ enum PageScreenshot {
     const el = window.__zigzagShot && window.__zigzagShot.deref();
     window.__zigzagShot = null;
     if (el && el.isConnected) el.scrollTo({ top: y, behavior: 'instant' });
-    """
+    """ + "\n" + waitUntilDrawn
 }
 
 /// Every frame on a page says hello as it starts, so a picture can later reach into the one that scrolls, even

@@ -81,6 +81,40 @@ import WebKit
         tab.close()
     }
 
+    /// A page kept in the window for its sound isn't in the mini player: it says it plays sound, and paused it sleeps.
+    @Test func aPageKeptForItsSoundIsntCalledTheMiniPlayers() {
+        let tab = restored()
+        tab.ensureWebView()
+        tab.isInMiniPlayer = true
+        tab.isKeptForSound = true
+        #expect(tab.isInUse)
+        #expect(tab.staysAwake == nil)
+        tab.suspend(because: "test")
+        #expect(tab.isLoaded, "it never sleeps on its own while it's kept")
+        var refused: [Tab.StaysAwake] = []
+        tab.suspend(because: "test", chosen: true) { refused.append($0) }
+        #expect(refused.isEmpty && tab.isAsleep)
+        tab.close()
+    }
+
+    /// The page a sign-in window reports back to stays awake while that window is open.
+    @Test func aTabStaysAwakeWhileAPopUpItOpenedIsOpen() {
+        let tab = restored()
+        tab.ensureWebView()
+        #expect(!tab.isInUse)
+        let popup = PopupWindowController.open(configuration: WKWebViewConfiguration(), features: WKWindowFeatures(), parent: nil, opener: tab)
+        #expect(tab.isInUse)
+        popup.window?.close()
+        #expect(!tab.isInUse)
+        tab.close()
+    }
+
+    /// WebKit still says whether a page shares the screen.
+    @Test func aPageSharingTheScreenIsKnown() {
+        #expect(WKWebView.instancesRespond(to: WKWebView.displayCaptureSelector))
+        #expect(!WKWebView(frame: .zero, configuration: WKWebViewConfiguration()).isSharingScreen)
+    }
+
     @Test func aPageHoldingAPickedFileSaysWhy() {
         #expect(Tab.StaysAwake.chosenFile.note == "Not put to sleep while it has a file you picked")
     }
@@ -180,6 +214,46 @@ import WebKit
         manager.select(sleeper)
         #expect(sleeper.isLoaded && !sleeper.isAsleep)
         #expect(await until { sleeper.webView?.url == second && sleeper.canGoBack })
+    }
+
+    /// Back and Forward go by the history the tab has now: none once an extension's page takes the place of a website's,
+    /// or once another Mac moved it while it slept. Opened by a link, its Back is the page that opened it again.
+    @Test(arguments: [false, true]) func aTabThatLostItsHistoryOffersNoBack(moved: Bool) async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("history-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let pages = ["first", "second", "third"].map { folder.appendingPathComponent("\($0).html") }
+        for page in pages { try "<title>Page</title><p>page".write(to: page, atomically: true, encoding: .utf8) }
+        let space = Library.shared.spaces[0].id
+        let manager = TabManager(spaceID: space)
+        defer { manager.invalidate() }
+        let opener = Tab(url: nil, title: "Opener", spaceID: space), tab = Tab(url: pages[0], title: "Page", spaceID: space)
+        manager.adopt([opener, tab], in: space)
+        tab.ensureWebView()
+        func shows(_ page: URL) async -> Bool { await until { tab.webView?.url == page && tab.webView?.isLoading == false } }
+        try #require(await shows(pages[0]))
+        for page in pages.dropFirst() {
+            tab.load(page)
+            try #require(await shows(page))
+        }
+        tab.goBack()
+        try #require(await shows(pages[1]))
+        try #require(await until { tab.canGoBack && tab.canGoForward })
+        tab.opener = opener
+        #expect(tab.backAction == .history)
+        var heard = 0
+        let token = tab.changed.observe { if $0 == .navigation { heard += 1 } }
+        if moved {
+            tab.debugSleepNow()
+            #expect(tab.canGoBack && tab.canGoForward, "asleep, it keeps its history")
+            tab.moveUnloaded(to: pages[0], title: "Page")
+        } else {
+            tab.load(try #require(URL(string: "webkit-extension://\(UUID().uuidString)/page.html")))
+        }
+        #expect(!tab.canGoBack && !tab.canGoForward)
+        #expect(tab.backAction == .returnToOpener)
+        #expect(heard > 0, "the buttons hear of it")
+        _ = token
     }
 
     /// Click a sleeping tab, then ⌘T or ⌘L at once: the field keeps the keyboard while the page loads again (#739).
@@ -335,7 +409,8 @@ import WebKit
 
     /// Gone back to as it goes to sleep, once its page has answered: it stays awake, its page as it was. The window is
     /// one of `WindowManager`'s, which knows the tabs you see.
-    @Test func aTabGoneBackToAsItGoesToSleepStaysAwake() async throws {
+    @Test(arguments: [false, true])
+    func aTabGoneBackToAsItGoesToSleepStaysAwake(forEnergy: Bool) async throws {
         // Earlier systems wait for nothing between the page's answer and its sleep.
         guard #available(macOS 26.0, *) else { return }
         let server = try VersionServer()
@@ -351,7 +426,7 @@ import WebKit
         #expect(await until { sleeper.webView?.title == "v1" && sleeper.webView?.isLoading == false })
         let awake = try #require(sleeper.webView)
         manager.newTab(url: URL(string: "about:blank"), select: true)
-        sleeper.suspend(because: TabSleep.memoryReason)
+        sleeper.suspend(because: forEnergy ? EnergyWatch.sleepReason : TabSleep.memoryReason)
         // Answered right after what it's asked as it goes to sleep.
         var went = false
         sleeper.readPageState { _ in

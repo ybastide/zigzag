@@ -26,17 +26,22 @@
   const frameAllow = own(window.HTMLIFrameElement && HTMLIFrameElement.prototype, 'allow');
   const H = window.HTMLElement && HTMLElement.prototype;
   const showPopover = H && H.showPopover, hidePopover = H && H.hidePopover;
+  const Watcher = window.MutationObserver;
+  const scrollBox = Element.prototype.scrollTo;
+  // Taken before the page can put its own in their place: a page that read the handler's name could post to it itself.
+  const handlers = window.webkit && window.webkit.messageHandlers;
+  const send = handlers && handlers.__HANDLER__ && handlers.__HANDLER__.postMessage;
 
   // A recent user gesture, which WebKit full screen requires.
   const activated = () => {
     try { return userActivation && activeNow ? !!call(activeNow.get, call(userActivation.get, navigator)) : true; } catch (e) { return false; }
   };
 
-  const E = Element.prototype, D = Document.prototype, V = window.HTMLVideoElement && HTMLVideoElement.prototype;
+  const E = Element.prototype, D = Document.prototype, R = ShadowRoot.prototype, V = window.HTMLVideoElement && HTMLVideoElement.prototype;
   const native = {
     request: E.requestFullscreen, webkitRequest: E.webkitRequestFullscreen, webkitRequestS: E.webkitRequestFullScreen,
     exit: D.exitFullscreen, webkitExit: D.webkitExitFullscreen, webkitCancel: D.webkitCancelFullScreen,
-    element: own(D, 'fullscreenElement'), webkitElement: own(D, 'webkitFullscreenElement'),
+    element: own(D, 'fullscreenElement'), webkitElement: own(D, 'webkitFullscreenElement'), rootElement: own(R, 'fullscreenElement'),
     webkitCurrent: own(D, 'webkitCurrentFullScreenElement'), webkitIs: own(D, 'webkitIsFullScreen'), fullscreen: own(D, 'fullscreen'),
     videoEnter: V && V.webkitEnterFullscreen, videoEnterS: V && V.webkitEnterFullScreen,
     videoExit: V && V.webkitExitFullscreen, videoExitS: V && V.webkitExitFullScreen,
@@ -73,8 +78,8 @@
   };
 
   // The element filling the page (in the page around a frame, the frame), whether it came from a video's own
-  // full screen, and what was in its style and its ancestors' before.
-  let current = null, viaVideo = false, saved = [], sheet = null, lifted = false;
+  // full screen, what was in its style and its ancestors' before, and the sheets added for it.
+  let current = null, viaVideo = false, saved = [], sheet = null, adopted = [], lifted = false;
 
   const fill = {
     position: 'fixed', top: '0', right: '0', bottom: '0', left: '0', width: '100vw', height: '100vh',
@@ -120,7 +125,8 @@
       lifted = true;
     } catch (e) { el.removeAttribute('popover'); return; }
     const kept = popoverLook.map((p, i) => (look.getPropertyValue(p) === before[i] ? '' : `${p}: ${before[i]}`)).filter(Boolean);
-    if (kept.length && sheet) { try { sheet.sheet.insertRule(`:where([${MARK}][popover]) { ${kept.join('; ')} }`, sheet.sheet.cssRules.length); } catch (e) {} }
+    const inTree = adopted.find(([root]) => root === el.getRootNode());
+    if (kept.length) addRules(inTree ? inTree[1] : sheet.sheet, [`:where([${MARK}][popover]) { ${kept.join('; ')} }`]);
   };
   const drop = (el) => {
     if (!lifted) return;
@@ -130,8 +136,58 @@
   };
   const parentOf = (el) => el.parentElement || (el.getRootNode && el.getRootNode() instanceof ShadowRoot ? el.getRootNode().host : null);
 
+  // Where the page and the boxes around the element were scrolled before anything filled it, and the viewport's size
+  // then: without the element in it, a page can be too short to stay there.
+  let scrolled = null;
+  const readScroll = (el) => {
+    const around = (a) => a.assignedSlot || parentOf(a);
+    const boxes = new Set([document.scrollingElement || document.documentElement]);
+    for (let a = around(el); a; a = around(a)) boxes.add(a);
+    const places = [...boxes].map((box) => ({ box, left: box.scrollLeft, top: box.scrollTop })).filter((at) => at.left || at.top);
+    return { places, width: window.innerWidth, height: window.innerHeight, address: location.href };
+  };
+  // Where each one is now (x, y).
+  const settle = (was) => { for (const at of was.places) { at.x = at.box.scrollLeft; at.y = at.box.scrollTop; } };
+  // Drops the places the page or you scrolled away from since, and all of them once the page is at another address. A
+  // page too short for one only takes it along.
+  const forgetMoved = (was) => {
+    const within = (at, room) => Math.sign(at) * Math.min(Math.abs(at), room);
+    was.places = was.places.filter((at) => {
+      at.x = within(at.x, at.box.scrollWidth - at.box.clientWidth);
+      at.y = within(at.y, at.box.scrollHeight - at.box.clientHeight);
+      return location.href === was.address && Math.abs(at.box.scrollLeft - at.x) <= 2 && Math.abs(at.box.scrollTop - at.y) <= 2;
+    });
+  };
+  const scrollBack = (was) => {
+    for (const { box, left, top } of was.places) { try { call(scrollBox, box, { left, top, behavior: 'instant' }); } catch (e) {} }
+    settle(was);
+  };
+  // After The Whole Screen the window gets its old size back a moment later, and until then the page can be too short:
+  // scrolled back once more at that size, unless it was scrolled or you pressed something first.
+  const scrollBackAtOldSize = (was) => {
+    const isOldSize = () => window.innerWidth === was.width && window.innerHeight === was.height;
+    if (isOldSize()) return;
+    const uses = ['wheel', 'keydown', 'pointerdown'];
+    const stop = () => {
+      window.removeEventListener('resize', resized);
+      for (const type of uses) window.removeEventListener(type, used, true);
+    };
+    // An Esc still held down is no new press.
+    const used = (event) => { if (!event.repeat) stop(); };
+    const resized = () => {
+      if (current) { stop(); return; }
+      forgetMoved(was);
+      if (!isOldSize()) return;
+      stop();
+      scrollBack(was);
+    };
+    window.addEventListener('resize', resized);
+    for (const type of uses) window.addEventListener(type, used, { capture: true, passive: true });
+    setTimeout(stop, 5000);
+  };
+
   // The page's own :fullscreen rules, matched through the mark: each same-origin sheet's rules that name it,
-  // copied with the mark in its place (in @media and @supports as they were).
+  // copied with the mark in its place, inside what they were in (@media, @layer, @container, another rule).
   const pseudo = /:(?:-webkit-)?full-?screen-ancestor\b|:-webkit-full-screen-document\b|:(?:-webkit-)?full-?screen\b/gi;
   const rewrite = (selector) => selector.replace(pseudo, (m) => {
     const name = m.toLowerCase();
@@ -141,14 +197,12 @@
   });
   const copyRules = (rules, out) => {
     for (const rule of rules) {
-      if (rule instanceof CSSStyleRule) {
-        pseudo.lastIndex = 0;
-        if (pseudo.test(rule.selectorText)) out.push(`${rewrite(rule.selectorText)} { ${rule.style.cssText} }`);
-      } else if ((window.CSSMediaRule && rule instanceof CSSMediaRule) || (window.CSSSupportsRule && rule instanceof CSSSupportsRule)) {
-        const inner = [];
-        try { copyRules(rule.cssRules, inner); } catch (e) {}
-        if (inner.length) out.push(`${rule instanceof CSSMediaRule ? '@media ' + rule.media.mediaText : '@supports ' + rule.conditionText} { ${inner.join('\n')} }`);
-      }
+      pseudo.lastIndex = 0;
+      if (rule.selectorText && pseudo.test(rule.selectorText)) { out.push(rewrite(rule.cssText)); continue; }
+      if (!rule.cssRules || !rule.cssRules.length) continue;
+      const inner = [];
+      copyRules(rule.cssRules, inner);
+      if (inner.length) out.push(`${rule.cssText.slice(0, rule.cssText.indexOf('{'))}{ ${inner.join('\n')} }`);
     }
   };
   const base = [
@@ -156,16 +210,42 @@
     `video[${MARK}] { object-fit: contain !important; }`,
     `iframe[${MARK}] { border: 0 !important; }`,
   ];
-  const addSheet = () => {
+  const copied = (root) => {
     const rules = base.slice();
-    for (const s of document.styleSheets) {
+    for (const s of [...root.styleSheets, ...root.adoptedStyleSheets]) {
       try { copyRules(s.cssRules, rules); } catch (e) {}
     }
+    return rules;
+  };
+  const addRules = (to, rules) => {
+    for (const rule of rules) { try { to.insertRule(rule, to.cssRules.length); } catch (e) {} }
+  };
+  // The document's sheets don't reach into a shadow tree: each one around the element gets its own, and so does the
+  // element's. Its host is marked too, as :fullscreen matches it.
+  const addSheets = (el) => {
+    const rules = copied(document);
     const style = document.createElement('style');
     style.setAttribute(MARK + '-style', '');
     (document.head || document.documentElement).appendChild(style);
-    for (const rule of rules) { try { style.sheet.insertRule(rule, style.sheet.cssRules.length); } catch (e) {} }
+    addRules(style.sheet, rules);
     sheet = style;
+    const roots = el.shadowRoot ? [el.shadowRoot] : [];
+    for (let root = el.getRootNode(); root instanceof ShadowRoot; root = root.host.getRootNode()) roots.push(root);
+    for (const root of roots) {
+      const own = new CSSStyleSheet();
+      addRules(own, copied(root));
+      root.adoptedStyleSheets = [...root.adoptedStyleSheets, own];
+      root.host.setAttribute(MARK, '');
+      adopted.push([root, own]);
+    }
+  };
+  const removeSheets = () => {
+    if (sheet) { sheet.remove(); sheet = null; }
+    for (const [root, own] of adopted) {
+      root.adoptedStyleSheets = [...root.adoptedStyleSheets].filter((s) => s !== own);
+      root.host.removeAttribute(MARK);
+    }
+    adopted = [];
   };
 
   const tell = (target, type) => {
@@ -180,18 +260,35 @@
     try { window.dispatchEvent(new Event('resize')); } catch (e) {}
   };
   const report = () => {
-    if (!isTop) return;
-    try { window.webkit.messageHandlers.__HANDLER__.postMessage(!!current); } catch (e) {}
+    if (!isTop || !send) return;
+    try { call(send, handlers.__HANDLER__, !!current); } catch (e) {}
   };
-  const frameFor = (source) => {
-    for (const f of document.querySelectorAll('iframe, frame')) { if (f.contentWindow === source) return f; }
+  // The frame a message came from, in the page or in a shadow tree of it.
+  const frameFor = (source, root = document) => {
+    for (const f of root.querySelectorAll('iframe, frame')) { if (f.contentWindow === source) return f; }
+    for (const el of root.querySelectorAll('*')) {
+      const frame = el.shadowRoot && frameFor(source, el.shadowRoot);
+      if (frame) return frame;
+    }
     return null;
+  };
+  // The element taken out of the page ends its full screen, as in WebKit, and so does one put where it no longer shows:
+  // moving it closes its popover. Each parent up to the document is watched, through the shadow trees around it.
+  let watcher = null;
+  const unwatch = () => { if (watcher) watcher.disconnect(); watcher = null; };
+  const watch = () => {
+    unwatch();
+    watcher = new Watcher(() => {
+      const shows = !lifted || current.matches(':popover-open') || current.getClientRects().length;
+      if (current.isConnected && shows) watch(); else leave();
+    });
+    for (let a = current.parentNode; a; a = a.parentNode || a.host) watcher.observe(a, { childList: true });
   };
   const post = (target, type, extra) => { try { target.postMessage(Object.assign({ [MESSAGE]: type }, extra || {}), '*'); } catch (e) {} };
 
   function enter(el, video) {
     if (current === el) return;
-    if (current) leave({ quiet: true });
+    if (current) leave({ quiet: true }); else scrolled = readScroll(el);
     current = el;
     viaVideo = !!video;
     el.setAttribute(MARK, '');
@@ -203,8 +300,10 @@
       a.setAttribute(ANCESTOR, '');
       setStyle(a, freed);
     }
-    addSheet();
+    addSheets(el);
     lift(el);
+    settle(scrolled);
+    watch();
     if (!isTop) post(window.parent, 'enter');
     changed(el, viaVideo, true);
     report();
@@ -216,17 +315,24 @@
     const video = viaVideo;
     current = null;
     viaVideo = false;
+    unwatch();
+    forgetMoved(scrolled);
     drop(el);
+    for (const a of document.querySelectorAll(`[${ANCESTOR}]`)) a.removeAttribute(ANCESTOR);
+    for (const [a] of saved) a.removeAttribute(ANCESTOR);
     restoreStyles();
     el.removeAttribute(MARK);
-    for (const a of document.querySelectorAll(`[${ANCESTOR}]`)) a.removeAttribute(ANCESTOR);
-    for (let a = parentOf(el); a; a = parentOf(a)) a.removeAttribute(ANCESTOR);
     document.documentElement.removeAttribute(PAGE);
-    if (sheet) { sheet.remove(); sheet = null; }
+    removeSheets();
     // A frame filling the page leaves with it; the page around a frame that left leaves too.
     if (el.tagName === 'IFRAME' || el.tagName === 'FRAME') { if (!(options && options.fromChild)) post(el.contentWindow, 'exit'); }
     if (!isTop && !(options && options.fromParent)) post(window.parent, 'exit');
-    if (!(options && options.quiet)) changed(el, video, false);
+    if (!(options && options.quiet)) {
+      scrollBack(scrolled);
+      scrollBackAtOldSize(scrolled);
+      scrolled = null;
+      changed(el, video, false);
+    }
     report();
   }
 
@@ -276,6 +382,8 @@
   define(D, 'webkitExitFullscreen', method(exited(native.webkitExit)));
   define(D, 'webkitCancelFullScreen', method(exited(native.webkitCancel)));
   define(D, 'fullscreenElement', getter(read(native.element)));
+  // A player in a web component asks the shadow tree it sits in.
+  define(R, 'fullscreenElement', getter(read(native.rootElement)));
   define(D, 'webkitFullscreenElement', getter(read(native.webkitElement)));
   define(D, 'webkitCurrentFullScreenElement', getter(read(native.webkitCurrent)));
   define(D, 'webkitIsFullScreen', getter(function () { return !!seen(this) || !!(native.webkitIs && native.webkitIs.get.call(this)); }));
@@ -346,12 +454,12 @@
       if (type === 'exit' && current) leave({ fromParent: true });
       return;
     }
-    const frame = frameFor(event.source);
-    if (!frame) return;
+    if (type === 'exit' && current && current.contentWindow === event.source) leave({ fromChild: true });
+    if (type !== 'enter' || !mayFill()) return;
     // A frame fills the page only if allowed full screen and on a user gesture (which reaches the parent pages too); the
     // message alone could come from anyone.
-    if (type === 'enter' && mayFill() && frameMayFill(frame)) enter(frame, false);
-    if (type === 'exit' && current === frame) leave({ fromChild: true });
+    const frame = frameFor(event.source);
+    if (frame && frameMayFill(frame)) enter(frame, false);
   });
 
   // A page that starts is never in full screen, whatever the one before it was.

@@ -28,7 +28,8 @@ final class WebNotifications: NSObject, WKScriptMessageHandlerWithReply, UNUserN
     private var entries: [String: Entry] = [:]
     /// Sites whose question was put off in a tab (Esc): not asked again there this session.
     private var putOff: Set<String> = []
-    private var authorized: Bool?
+    /// macOS's own question came back without a yes: not asked again this launch.
+    private var askedWithoutYes = false
     private var started = false
 
     /// Adds the page script, plus site answers in Zigzag's own world, so `Notification.permission` is right before
@@ -124,6 +125,9 @@ final class WebNotifications: NSObject, WKScriptMessageHandlerWithReply, UNUserN
     }
 
     private static func state(_ allowed: Bool?) -> String { allowed.map { $0 ? "granted" : "denied" } ?? "default" }
+
+    /// Set to Ask, or reset: a question put off in any tab may come again.
+    func forgetPutOff(origin: String) { putOff = putOff.filter { !$0.hasSuffix("|\(origin)") } }
 
     /// The answer for `origin` changed: its page in `webView` hears it in every frame, since a page told no never asks
     /// again by itself, and a question put off there may come again.
@@ -222,7 +226,6 @@ final class WebNotifications: NSObject, WKScriptMessageHandlerWithReply, UNUserN
 
     /// Asks macOS once, the first time a site you've allowed has something to show.
     private func authorize() async -> Bool {
-        if let authorized { return authorized }
         let center = UNUserNotificationCenter.current()
         if !started {
             started = true
@@ -230,16 +233,20 @@ final class WebNotifications: NSObject, WKScriptMessageHandlerWithReply, UNUserN
             let category = UNNotificationCategory(identifier: Self.category, actions: [], intentIdentifiers: [], options: [.customDismissAction])
             center.setNotificationCategories([category])
         }
-        let settings = await center.notificationSettings()
-        let granted: Bool
-        switch settings.authorizationStatus {
-        case .authorized, .provisional: granted = true
-        case .notDetermined: granted = (try? await center.requestAuthorization(options: [.alert, .sound])) ?? false
-        default: granted = false
+        return await mayNotify(status: { await center.notificationSettings().authorizationStatus },
+                               ask: { (try? await center.requestAuthorization(options: [.alert, .sound])) ?? false })
+    }
+
+    /// macOS's answer, read each time: System Settings can change it while Zigzag runs.
+    func mayNotify(status: () async -> UNAuthorizationStatus, ask: () async -> Bool) async -> Bool {
+        switch await status() {
+        case .authorized, .provisional: return true
+        case .notDetermined where !askedWithoutYes:
+            let granted = await ask()
+            askedWithoutYes = !granted
+            return granted
+        default: return false
         }
-        // Turned off in System Settings later: asked again next launch rather than remembered as yes.
-        authorized = granted ? nil : false
-        return granted
     }
 
     /// The page's icon (or the site's own), as the picture beside the text.
@@ -249,15 +256,19 @@ final class WebNotifications: NSObject, WKScriptMessageHandlerWithReply, UNUserN
         var data: Data?, type = UTType.png
         // A data: icon is the page's own bytes; one on the web only from a public address (`IconAddress`), as
         // fetched by Zigzag, never from this Mac or its network. Otherwise the site's own icon stands in.
+        let route = ProfileProxy.pageFetchRoute(profile: profile)
         var fetches = icon?.scheme?.lowercased() == "data"
-        if let icon, !fetches { fetches = await IconAddress.mayFetch(icon) }
+        if let icon, !fetches { fetches = await IconAddress.mayFetch(icon, secureDNS: route.secureDNS) }
         if let icon, fetches {
             var request = URLRequest(url: icon, timeoutInterval: 4)
             request.setValue(WebKitSetup.applicationNameForUserAgent, forHTTPHeaderField: "User-Agent")
             // Read by the sandboxed picture helper and handed on as a PNG of its pixels, never as the site's bytes.
             // Through the profile's Secure DNS while it's in use there.
-            let session = SecureDNSRoutes.fetchRoute(for: profile) == nil ? Self.session : SecureDNSRoutes.cookielessSession(for: profile)
-            if let (bytes, response) = try? await session.data(for: request, delegate: Self.redirects), bytes.count < 4_000_000,
+            let configuration = URLSessionConfiguration.cookieless
+            configuration.proxyConfigurations = route.proxies
+            let session = route.proxies.isEmpty ? Self.session : URLSession(configuration: configuration)
+            defer { if session !== Self.session { session.finishTasksAndInvalidate() } }
+            if let (bytes, response) = try? await session.data(for: request, delegate: IconRedirects(secureDNS: route.secureDNS)), bytes.count < 4_000_000,
                let mime = response.mimeType, let found = UTType(mimeType: mime), [UTType.png, .jpeg, .gif].contains(found),
                let picture = await SafePictures.shared.decode(bytes, maxSide: 256) {
                 data = SafePictures.png(picture.image)
@@ -276,7 +287,6 @@ final class WebNotifications: NSObject, WKScriptMessageHandlerWithReply, UNUserN
 
     /// No cookies or cache: an icon is fetched like a stranger would.
     private static let session = URLSession(configuration: .cookieless)
-    private static let redirects = IconRedirects()
 
     private func remove(_ keys: [String]) {
         guard !keys.isEmpty else { return }
@@ -310,7 +320,7 @@ final class WebNotifications: NSObject, WKScriptMessageHandlerWithReply, UNUserN
     }
 
     /// A click brings its tab forward, wherever it is, then tells the page. Swiping it away just tells the page.
-    private func answered(key: String, dismissed: Bool) {
+    func answered(key: String, dismissed: Bool) {
         // An extension's: it decides what a click does.
         if key.hasPrefix(SignInRequests.notificationPrefix) {
             if !dismissed { SignInRequests.shared.openedFromNotification() }
@@ -322,15 +332,7 @@ final class WebNotifications: NSObject, WKScriptMessageHandlerWithReply, UNUserN
         }
         let entry = entries[key]
         entries[key] = nil
-        if !dismissed {
-            NSApp.activate()
-            let tabID = entry?.tabID ?? key.split(separator: "|").first.flatMap { UUID(uuidString: String($0)) }
-            if let tabID, let tab = WindowManager.shared.openTabs.first(where: { $0.id == tabID }), let controller = WindowManager.shared.window(of: tab) {
-                if controller.window?.isMiniaturized == true { controller.window?.deminiaturize(nil) }
-                controller.window?.makeKeyAndOrderFront(nil)
-                controller.tabManager.select(tab)
-            }
-        }
+        if !dismissed { bringForward(tabID: entry?.tabID ?? key.split(separator: "|").first.flatMap { UUID(uuidString: String($0)) }) }
         guard let entry, let webView = entry.webView else { return }
         let source = "const tell = \(PageCalls.find("notification")); if (tell) tell(id, type);"
         let arguments: [String: Any] = ["id": entry.id, "type": dismissed ? "close" : "click"]
@@ -340,6 +342,26 @@ final class WebNotifications: NSObject, WKScriptMessageHandlerWithReply, UNUserN
             webView.runOwnScript(source, asFunction: true, arguments: arguments, in: entry.frame, world: .page)
         } else {
             webView.callAsyncJavaScript(source, arguments: arguments, in: entry.frame, in: .page, completionHandler: nil)
+        }
+    }
+
+    /// The window with the tab: a browser window, an installed app's or a Mini's.
+    private func bringForward(tabID: UUID?) {
+        // These two activate Zigzag for their own window alone, so before anything else activates it.
+        if let app = WebAppWindowController.all.first(where: { $0.tab.id == tabID }) { app.bringForward(); return }
+        if let tabID, MiniWindowController.bringForward(tabID: tabID) { return }
+        NSApp.activate()
+        let tab = WindowManager.shared.openTabs.first { $0.id == tabID }
+        // A Mini in a page comes up with the browser window it's over.
+        let docked = MiniWindowController.all.first { $0.tab.id == tabID && $0.isDockedInPage }
+        guard let controller = tab.flatMap({ WindowManager.shared.window(of: $0) }) ?? docked?.source else { return }
+        if controller.window?.isMiniaturized == true { controller.window?.deminiaturize(nil) }
+        controller.window?.makeKeyAndOrderFront(nil)
+        if let tab {
+            controller.tabManager.select(tab)
+        } else if let mini = docked?.window, mini.isVisible {
+            // Not while the sidebar covers it.
+            mini.makeKeyAndOrderFront(nil)
         }
     }
 
@@ -475,7 +497,9 @@ final class WebNotifications: NSObject, WKScriptMessageHandlerWithReply, UNUserN
 /// address the name resolves to, and again for any redirect.
 nonisolated enum IconAddress {
     /// Whether `url` may be fetched: http or https, on a host that's a public address or resolves only to them.
-    static func mayFetch(_ url: URL) async -> Bool {
+    /// `secureDNS`: through Secure DNS's tunnel (`PageFetchRoute`), so judged by name here and by address there.
+    static func mayFetch(_ url: URL, secureDNS: Bool = false) async -> Bool {
+        if secureDNS { return mayFetchByName(url) }
         guard ["http", "https"].contains(url.scheme?.lowercased() ?? ""), let host = url.host(percentEncoded: false), isPublicName(host) else { return false }
         if let literal = bytes(of: host) { return isPublic(literal) }
         let addresses = await addresses(of: host)
@@ -490,12 +514,14 @@ nonisolated enum IconAddress {
         await mayFetchForPage(url, proxied: proxied)
     }
 
-    /// The same by the address as written alone, never by what DNS answers. Only for a fetch through a proxy that
-    /// answers names itself (in fake-IP mode, Clash and the like, every name is 198.18.0.0/15), where a lookup here
-    /// answers nothing or answers the proxy's address: a name judged on its own can answer anything.
+    /// The same by the address as written alone, never by what DNS answers. Only for a fetch through Secure DNS's tunnel,
+    /// which checks the address it connects to (`ProxyTunnel.publicUsername`), or through a proxy that answers names
+    /// itself (in fake-IP mode, Clash and the like, every name is 198.18.0.0/15), where a lookup here answers nothing or
+    /// answers the proxy's address: a name judged on its own can answer anything.
     static func mayFetchByName(_ url: URL) -> Bool {
         guard ["http", "https"].contains(url.scheme?.lowercased() ?? ""), let host = url.host(percentEncoded: false), isPublicName(host) else { return false }
-        if let literal = bytes(of: host) { return isPublic(literal) }
+        // "127.0.0.1." is still an address.
+        if let literal = bytes(of: host.trimmingCharacters(in: CharacterSet(charactersIn: "."))) { return isPublic(literal) }
         return true
     }
 
@@ -536,14 +562,20 @@ nonisolated enum IconAddress {
     /// Whether two addresses are on the same site, by registrable domain.
     static func sameSite(_ a: URL, _ b: URL) -> Bool {
         guard let one = a.host(percentEncoded: false)?.lowercased(), let other = b.host(percentEncoded: false)?.lowercased() else { return false }
-        return (PublicSuffix.registrableDomain(one) ?? one) == (PublicSuffix.registrableDomain(other) ?? other)
+        return sameSite(one, other)
+    }
+
+    /// The same for two hosts, in lowercase.
+    static func sameSite(_ one: String, _ other: String) -> Bool {
+        (PublicSuffix.registrableDomain(one) ?? one) == (PublicSuffix.registrableDomain(other) ?? other)
     }
 
     /// For fetches a page asks Zigzag to make for it, its styles (Dark Pages reads them) and its icons: checks every
     /// resolved address like `mayFetch`, except that a proxy fake-IP range address (198.18.0.0/15, never a LAN
     /// device) counts as the public site it stands for. `proxied`: whether the fetch uses a proxy (the profile's, set
-    /// by an extension); nil checks system settings only.
-    static func mayFetchForPage(_ url: URL, proxied: Bool? = nil) async -> Bool {
+    /// by an extension); nil checks system settings only. `secureDNS`: as for `mayFetch`.
+    static func mayFetchForPage(_ url: URL, proxied: Bool? = nil, secureDNS: Bool = false) async -> Bool {
+        if secureDNS { return mayFetchByName(url) }
         guard ["http", "https"].contains(url.scheme?.lowercased() ?? ""), let host = url.host(percentEncoded: false), isPublicName(host) else { return false }
         if let literal = bytes(of: host) { return isPublic(literal) }
         let addresses = await addresses(of: host)
@@ -688,9 +720,13 @@ nonisolated enum IconAddress {
 
 /// Follows an icon's redirect only to where the icon itself could have been.
 nonisolated final class IconRedirects: NSObject, URLSessionTaskDelegate, Sendable {
+    let secureDNS: Bool
+    init(secureDNS: Bool) { self.secureDNS = secureDNS }
+
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
         guard let url = request.url else { completionHandler(nil); return }
-        Task { completionHandler(await IconAddress.mayFetch(url) ? request : nil) }
+        let secureDNS = secureDNS
+        Task { completionHandler(await IconAddress.mayFetch(url, secureDNS: secureDNS) ? request : nil) }
     }
 }

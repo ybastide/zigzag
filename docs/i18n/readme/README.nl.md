@@ -89,7 +89,7 @@ Hoi, ik ben Zigao, een middelbare scholier in Shanghai. Ik gebruikte Arc elke da
 | **Downloads** | Stuur bestanden van een bepaald type naar een eigen map, of open veilige, zoals pdf's, zodra ze zijn bewaard. Regels geven een link of een download door aan een app, een script of een downloadmanager zoals aria2, en vragen eerst om jouw toestemming. Zie [docs/download-rules.md](../../../docs/download-rules.md). |
 | **Automatisering** | AppleScript, Opdrachten en `osascript` kunnen tabbladen weergeven en openen en pagina's lezen, geschreven zoals Safari en Chrome ze accepteren. Zie [docs/automation.md](../../../docs/automation.md). |
 | **AI-apps** | Uit tot je het aanzet: AI-apps op je Mac kunnen je tabbladen gebruiken via MCP, nooit privévensters of wachtwoorden. Zie [docs/automation.md](../../../docs/automation.md#ai-apps-mcp). |
-| **Jouw gegevens** | Archief › Exporteer je gegevens… bewaart je bladwijzers als standaard HTML-bestand dat elke browser importeert, en een volledige Zigzag-reservekopie die je op een andere Mac kunt terugzetten. |
+| **Jouw gegevens** | Archief › Exporteer je gegevens… bewaart je vastgezette tabbladen en favorieten als standaard HTML-bestand dat elke browser importeert, en een volledige Zigzag-reservekopie, inclusief bladwijzers, die je op een andere Mac kunt terugzetten. |
 | **Talen** | Engels, vereenvoudigd Chinees, traditioneel Chinees, Japans, Koreaans, Duits, Frans, Italiaans, Spaans, Braziliaans Portugees, Russisch, Nederlands, Pools en Turks. |
 | **En** | Reader, pdf-viewer, Handoff naar je iPhone, iPad of andere Mac, Opname van een gebied, een deel van de pagina of de hele pagina (⇧⌘2), vertalen op het apparaat, zoeken op pagina dat elke treffer markeert, een menu Geschiedenis met Recent gesloten en de laatste zeven dagen, een standaardzoom voor pagina's, een adresbalk boven de pagina als je die liever hebt, Beeld-in-beeld, privévensters, Webinspector. |
 
@@ -101,6 +101,7 @@ Het is mijn dagelijkse browser, maar Zigzag is jong en je zult bugs vinden. Ding
 - Space-pictogrammen komen niet mee uit Arc; kies ze opnieuw in Zigzag. Space-kleuren worden overgenomen als de dichtstbijzijnde Zigzag-kleur.
 - Geen Easels of Notes, en Boosts zijn alleen CSS (Verberg element en Wijzig stijl, geen scripts per website). Geen AI ingebouwd in de browser: AI-apps kunnen Zigzag alleen via MCP gebruiken als je dat aanzet.
 - Een paar API's voor Chrome-extensies ontbreken nog: de API voor tabbladgroepen, debugger-instellingen, de eigen aanmelding van Chrome met een Google-account (`identity.getAuthToken`) en de oude request-blokkering webRequest. Proxy-extensies kunnen een vaste HTTP-, HTTPS- of SOCKS5-proxy instellen, maar geen PAC-script, dus de modus Proxy by Patterns van FoxyProxy werkt niet.
+- Websites kunnen je alleen meldingen sturen zolang ze in een tabblad openstaan. Web Push, voor meldingen van een gesloten website, wordt nog niet ondersteund.
 - EasyList en de andere ingebouwde blokkeerlijsten worden samen met Zigzag bijgewerkt, niet zelf; alleen de lijsten van uBlock Origin doen dat.
 - Alleen macOS 15.4 of nieuwer.
 
@@ -135,7 +136,7 @@ Geen account, geen analytics, geen telemetrie. Niets over hoe je browset wordt n
 - **Websitepictogrammen.** Pictogrammen komen van de websites zelf, ook voor vastgezette tabbladen, favorieten en geïmporteerde bladwijzers die je nog niet hebt geopend.
 - **Filterlijsten.** Bij het starten en daarna zodra ze verlopen, om de paar uur tot eens per dag, downloadt Zigzag de filterlijsten van uBlock Origin van de eigen adressen van uBlock Origin (GitHub Pages, Cloudflare Pages of jsDelivr) en de scriptlets ervan van de CDN van Ghostery. Ook downloadt het Zigzags eigen korte lijst met websitefixes van zigzagbrowser.com. De verzoeken bevatten geen cookies en niets over jou of je browsen.
 - **Extensies.** Een extensie installeren downloadt hem uit de Chrome Web Store. Bij het starten, hooguit eens per dag, vraagt Zigzag de store of je extensies updates hebben, waarbij hun ID's en versies naar Google gaan.
-- **Configuratie.** De welkomstschermen tonen een paar websitepictogrammen van de pictogramdienst van Google en laden de voorpagina van Wikipedia als voorbeeld.
+- **Configuratie.** De welkomstschermen tonen een paar websitepictogrammen van de pictogramdienst van Google.
 
 Vertalen gebeurt op je Mac, met de Vertaling van Apple op het apparaat. Waarschuwingen voor frauduleuze websites zijn die van WebKit zelf, dezelfde als die van Safari. Wachtwoorden blijven in de sleutelhanger van je Mac en synchroniseren alleen via je eigen iCloud-sleutelhanger. Help › Meld een probleem schrijft een rapport dat je eerst kunt lezen, en er wordt niets verstuurd tenzij jij het verstuurt. De lijst Wachtwoorden van de Mac houdt een klein logboek van zijn stappen bij in `~/Library/Logs/Zigzag/passwords.log`, nooit een aanmelding of een website, en het blijft op je Mac. Je Zigzag-kaart wordt op je Mac gemaakt van de naam van je account en de dag waarop Zigzag voor het eerst draaide, en de afbeelding bevat alleen wat de kaart toont.
 

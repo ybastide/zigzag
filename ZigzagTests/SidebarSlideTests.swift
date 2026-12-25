@@ -209,7 +209,9 @@ struct SidebarSlideTests {
         // No window of Zigzag's casts a shadow around a wholly clear background, and one without a shadow stays clear.
         let blank = EdgeBlankPage()
         defer { blank.window.close() }
-        for shown in NSApp.windows + [window, panel, blank.window] where !shown.isOpaque && shown.hasShadow {
+        // AppKit's own (a tooltip's, a popover's left by another test) aren't Zigzag's.
+        for shown in NSApp.windows + [window, panel, blank.window]
+        where !shown.isOpaque && shown.hasShadow && !"\(type(of: shown))".hasPrefix("_NS") {
             #expect(shown.backgroundColor.alphaComponent > 0, "\(type(of: shown))")
         }
         panel.setSeeThrough(shadow: false)
@@ -259,6 +261,96 @@ struct SidebarSlideTests {
         #expect(layer.animationKeys() == ["backgroundColor"])
     }
 
+    /// The tab list glides as a row of favorites comes or goes above it, or a row or card under it; another space's
+    /// tiles are in place at once.
+    @Test func theListGlidesAsRowsAroundItComeAndGo() throws {
+        Tokens.Motion.debugAnimationsOn = true
+        defer { Tokens.Motion.debugAnimationsOn = false }
+        try inWindow { controller in
+            let library = Library.shared, sidebar = controller.sidebar, space = controller.tabManager.currentSpaceID
+            let scroll = try #require(sidebar.list.enclosingScrollView)
+            func settle() { RunLoop.main.run(until: Date() + 0.4); sidebar.layoutSubtreeIfNeeded() }
+            /// Whether `change` moved the list, and whether it glided there, another layout right after it or not.
+            @MainActor func moved(_ change: () -> Void) -> (moved: Bool, glided: Bool) {
+                settle()
+                let before = scroll.frame
+                change()
+                sidebar.needsLayout = true
+                sidebar.layoutSubtreeIfNeeded()
+                let atOnce = scroll.frame
+                settle()
+                return (scroll.frame != before, scroll.frame != before && atOnce == before)
+            }
+            let first = moved {
+                if let page = library.addBookmark(url: URL(string: "https://example.com/tile")!, title: "Tile", to: space) {
+                    library.makeFavorite(page.id, in: library.profileID(ofSpace: space))
+                }
+                controller.reloadPinnedTiles()
+            }
+            #expect(first.moved && first.glided, "the first row")
+            let tab = try #require(controller.tabManager.selectedTab)
+            let playing = moved { sidebar.setNowPlaying([(tab: tab, paused: false)]) }
+            #expect(playing.moved && playing.glided, "a playing row")
+            #expect(!moved { sidebar.setNowPlaying([(tab: tab, paused: true)]) }.moved, "the same row")
+            let card = moved { sidebar.setUpdateCard(.ready(version: "9.9")) }
+            #expect(card.moved && card.glided, "the update card")
+            let other = library.addSpace(name: "Tiles").id
+            let elsewhere = moved { sidebar.tilesReloaded(for: other) }
+            #expect(!elsewhere.glided)
+        }
+    }
+
+    /// What hangs from the sidebar goes as it folds or hides, and as it comes back whole; opened from the stand-in
+    /// button with the sidebar hidden, Downloads stays.
+    @Test func whatHangsFromTheSidebarGoesWithIt() throws {
+        try inWindow { controller in
+            let root = controller.root, sidebar = controller.sidebar
+            defer { DownloadsPanel.closeCurrent(); MiniListPanel.closeCurrent(); SpaceEditorPanel.current?.close(); IconPickerPanel.current?.close() }
+            /// One on its way out is no longer open, though it's still on screen.
+            @MainActor func downloads() -> Bool { root.overlay.subviews.contains { ($0 as? DownloadsPanelView)?.dismissing == false } }
+            for form in [BrowserRootView.SidebarForm.folded, .hidden] {
+                root.setSidebarForm(.full, animated: false)
+                DownloadsPanel.show(from: sidebar.downloadsAnchor, in: controller)
+                try #require(downloads(), "\(form)")
+                root.setSidebarForm(form, animated: false)
+                #expect(!downloads(), "\(form)")
+                root.setSidebarForm(.full, animated: false)
+                SpaceEditorPanel.toggle(spaceID: controller.tabManager.currentSpaceID, in: controller)
+                try #require(SpaceEditorPanel.current != nil)
+                root.setSidebarForm(form, animated: false)
+                #expect(SpaceEditorPanel.current == nil, "\(form)")
+            }
+            root.setSidebarForm(.hidden, animated: false)
+            let standIn = NSView(frame: NSRect(x: 8, y: 8, width: 24, height: 24))
+            root.overlay.addSubview(standIn)
+            DownloadsPanel.show(from: standIn, in: controller)
+            root.setSidebarForm(.full, animated: false)
+            #expect(downloads())
+        }
+    }
+
+    /// The icons beside a row go when the space changes or what they're for is closed or removed.
+    @Test func theIconPanelGoesWithItsRow() throws {
+        try inWindow { controller in
+            let manager = controller.tabManager, library = Library.shared
+            defer { IconPickerPanel.current?.close() }
+            let space = manager.currentSpaceID, other = library.addSpace(name: "Icons").id
+            let tab = try #require(manager.selectedTab)
+            let extra = Tab(url: URL(string: "https://example.com/icons")!, title: "B", spaceID: space)
+            manager.adopt([extra], in: space)
+            controller.sidebar.list.reload(animated: false)
+            controller.chooseIcon(for: extra)
+            try #require(IconPickerPanel.current != nil)
+            manager.close([extra])
+            #expect(IconPickerPanel.current == nil)
+            controller.sidebar.list.reload(animated: false)
+            controller.chooseIcon(for: tab)
+            try #require(IconPickerPanel.current != nil)
+            manager.switchToSpace(other)
+            #expect(IconPickerPanel.current == nil)
+        }
+    }
+
     /// The update card's bar slides only while it shows, waiting for a size; hidden, as it is in every window until
     /// an update downloads, it holds still.
     @Test func theUpdateBarSlidesOnlyWhileItShows() {
@@ -281,5 +373,21 @@ struct SidebarSlideTests {
         window.contentView?.isHidden = false
         bar.removeFromSuperview()
         #expect(!bar.isSliding)
+    }
+
+    /// With Reduce Motion, a bar with no size to fill to stands still and dimmed, and fills as usual once it has one.
+    @Test func theUpdateBarStandsStillWithReduceMotion() throws {
+        Tokens.Motion.debugReduceMotion = true
+        defer { Tokens.Motion.debugReduceMotion = false }
+        let window = NSWindow(contentRect: NSRect(x: -6000, y: 0, width: 300, height: 40), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let bar = UpdateBar(frame: NSRect(x: 0, y: 0, width: 200, height: UpdateBar.height))
+        window.contentView?.addSubview(bar)
+        bar.share = nil
+        let fill = try #require(bar.layer?.sublayers?.first?.sublayers?.first)
+        #expect(!bar.isSliding && fill.frame.width == 200 && fill.opacity == 0.5)
+        bar.share = 0.25
+        #expect(fill.frame.width == 50 && fill.opacity == 1)
     }
 }

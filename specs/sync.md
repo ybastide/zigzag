@@ -18,6 +18,8 @@
   Test: SyncTests.turningSyncOffKeepsEverythingHereAndICloudsCopy
 - Remove from iCloud…, then Remove → iCloud's copy is removed for every Mac and sync turns off; this Mac keeps everything. Another Mac syncing with it turns sync off too and keeps its own.
   Test: SyncTests.removeFromICloudRemovesItForEveryMacAndBothKeepTheirOwn
+- iCloud is busy, out of reach or refuses to remove it → a toast says it couldn't be removed; sync, its status and Remove from iCloud… stay as they were.
+  Test: SyncTests.aRemovalICloudRefusesLeavesSyncAsItWas
 
 ## What syncs
 - Spaces → their name, color, glass, icon, order and profile.
@@ -65,6 +67,9 @@
 - A kind turned on again → merged as a first sync is: nothing is removed, what's in both takes iCloud's version, what's only here is added; something another Mac removed meanwhile is removed here too.
   Test: SyncEverythingTests.favoritesTurnedOffNeitherGoUpNorComeDown
   Test: SyncEverythingTests.turningOpenTabsOnOnASecondMacAddsItsTabsAndClosesNothing
+  Test: SyncEverythingTests.aFavoriteRemovedWhileTheyWereOffStaysRemoved
+- Two kinds off, then turned on one after the other → each still matches what it did before they were off, even renamed on another Mac meanwhile.
+  Test: SyncEverythingTests.turningOneKindOnKeepsTheMatchesOfAnother
 - Open tabs belong to spaces → with Spaces and pinned tabs off, open tabs don't sync either and their switch is dimmed. Profiles travel while Spaces and pinned tabs or Favorites does.
   Test: SyncEverythingTests.spacesTurnedOffKeepThisMacsPinsAndItsTabs
 
@@ -89,6 +94,8 @@
   Test: SyncTabsHostTests.aNameFromAnotherMacIsTakenAndNotSentBackAsAChangeHere
   Test: SyncTabsHostTests.twoWindowsReadBackLaidOutAsOfTheOtherMacsOrder
   Test: SyncTabsHostTests.aPageThatGoesOnAfterAnotherMacMovedItIsntSentBack
+- A sleeping tab another Mac moved to another page → it has nothing of the last page: no picture of it, and on another site that site's icon, or the globe until it loads.
+  Test: SyncTabsHostTests.aSleepingTabMovedFromAnotherMacDropsTheLastPagesPictureAndIcon
 - Two Macs with different tabs in a space (both turned on, or both used offline) → both keep theirs and get the other's.
   Test: SyncEverythingTests.twoMacsWithDifferentTabsBothKeepTheirs
   Test: SyncEverythingTests.twoOpenTabsRecordsMeetAsAUnion
@@ -109,9 +116,15 @@
   Test: SyncTabsHostTests.aClosedWindowsTabsArentClosesForTheOtherMacs
 - Every window closed with Zigzag still running, then a new one → iCloud's open tabs are laid out on it, the closed window's and what came in meanwhile.
   Test: SyncTabsHostTests.aWindowAfterNoneHasICloudsTabsLaidOutAgain
-- A tab on screen, or playing sound, closed or moved on another Mac → stays as it is here, and isn't sent back; what you do with it next wins.
+- A tab group renamed or folded on another Mac → it's so here too, in whichever window its tabs are.
+  Test: SyncTabsHostTests.aGroupInAnotherWindowIsRenamedAndFoldedThere
+- Tabs from another Mac in several spaces at once → they come in together, each in its group, and the sidebar redraws once.
+  Test: SyncTabsHostTests.tabsArrivingInSeveralSpacesRedrawTheWindowOnce
+  Test: SyncTabsHostTests.aTabMovedToAnotherSpaceArrivesInItsGroup
+- A tab on screen, playing sound, in a call, sharing your screen or in the mini player, closed or moved on another Mac → stays as it is here, and isn't sent back; what you do with it next wins.
   Test: SyncEverythingTests.aTabOnScreenIsntClosedFromAnotherMac
   Test: SyncTabsHostTests.aTabOnScreenOrPlayingIsNeverClosedOrMovedFromAnotherMac
+  Test: SyncTabsHostTests.aTabInUseIsNeverClosedFromAnotherMac
   Test: SyncTabsHostTests.whatsOnScreenIsReadAsProtected
   Test: SyncEverythingTests.aTabOnScreenMovedToAnotherSpaceElsewhereIsntSentBack
   Test: SyncEverythingTests.aTabOnScreenMovedToAnotherSpaceElsewhereKeepsItsPlace
@@ -168,6 +181,8 @@
 ## The first sync
 - A second Mac with its own library → put together with iCloud's, nothing removed: a space of the same name on the same profile, a folder of the same name in the same place and a pinned page with the same address in the same place are one, as iCloud has them, and what's only on this Mac is added beside where it was.
   Test: SyncTests.theFirstSyncMergesDuplicatesByNameAndAddress
+- This Mac's pinned splits and favorites side by side, in a space or profile iCloud also has → still side by side, and on the other Macs too, unless iCloud has one of the pages beside another. Also when a kind is turned on again.
+  Test: SyncTests.turningSyncOnKeepsPagesSideBySide
   Test: SyncTests.aSecondMacsFirstSpaceIsMatchedByNameNotCopied
 - Something this Mac and iCloud both have under the same ID → matched by that ID before anything is matched by name or address, so another item's match never takes its record; the merge comes out the same whatever order it reads them in.
   Test: SyncTests.aFolderWithTheSameIDKeepsItsRecordWhateverTheOrder
@@ -196,6 +211,10 @@
   Test: SyncTests.aPinMovedSinceTheFirstSyncIsntMatchedWhereItWas
 - Something iCloud doesn't have → added to iCloud, never removed from this Mac.
   Test: SyncTests.theFirstSyncNeverRemovesWhatIsOnlyHere
+- A page only on this Mac, in a folder iCloud has in another space → it stays in the folder, in that space, and is added to iCloud. Also when Spaces and pinned tabs is turned on again.
+  Test: SyncTests.aPageOnlyHereStaysInItsFolderAtAFirstSync
+  Test: SyncTests.aPageOnlyHereStaysInAFolderThatWaitsAtAFirstSync
+  Test: SyncEverythingTests.aPageOnlyHereStaysInItsFolderWhenSpacesAreTurnedOnAgain
 - iCloud's copy reset, or sync turned on again after it was removed from iCloud → merged again, and nothing is added twice. A Mac that was offline during a reset matches its items as before the reset, even renamed ones, and nothing is copied; but as in any first sync, iCloud's version of what matched wins, so what that Mac changed offline is lost, and what it removed offline comes back from the Mac that sent first.
   Test: SyncTests.aResetWhileAnotherMacWasOfflineAddsNoCopies
   Test: SyncTests.turningSyncOnAgainAddsNothingTwice
@@ -230,6 +249,9 @@
   Test: SyncTests.aMoveChangesOnlyThePlaceOfWhatMoved
 - Edits made offline → sent when the Mac is back online, merged with what changed meanwhile.
   Test: SyncTests.editsMadeOfflineArriveWhenBackOnline
+- Something removed here while offline, or while sync was off, and still on iCloud → it stays removed and goes from the other Macs too. Edited on another Mac after it was removed here → the edit counts: it comes back, and the old removal isn't sent.
+  Test: SyncTests.aPageRemovedWhileSyncWasOffStaysRemoved
+  Test: SyncTests.aRemovalMadeOfflineMeetsAnEdit
 - Something removed on one Mac → removed on the other.
   Test: SyncTests.removalsReachTheOtherMac
 - A folder removed on one Mac while a page is filed into it on another → the page stays, at the top level of its space.
@@ -259,6 +281,8 @@
   Test: SyncTests.aSmallerValueFromAnotherMacIsTakenWhileOverTheLimit
 - A pinned page too big for iCloud (a long data: address) → stays on this Mac and isn't sent, without asking iCloud again and again; under Last synced, Settings says how many of what stay on this Mac.
   Test: SyncTests.aRecordTooBigForICloudIsntSentAndStaysHere
+- One of those in a Mac's first sync → the first sync is done once everything else is up, so a second Mac gets the rest at once.
+  Test: SyncEverythingTests.aPageTooBigForICloudDoesntHoldUpTheFirstSync
 - Thousands removed within 30 days, more removal notes than one record holds (or site rules bigger than a record) → that record isn't sent from this Mac, and Settings says some of what syncs is too big to send; the removals themselves, pins and spaces still sync.
   Test: SyncTests.aRemovalsRecordTooBigIsntSentAndRemovalsStillArrive
 - Nothing changed → nothing is sent.
@@ -285,7 +309,8 @@
   Test: SyncTests.theSyncLogKeepsTwoHundredStepsByKindNeverAddresses
 - The log's status lines → only changes that matter: Syncing… isn't noted, nor Synced again after Synced, so routine fetches and sends don't crowd out older steps.
   Test: SyncTests.theSyncLogLeavesOutRoutineSyncingAndSynced
-- Last synced → the last time a fetch or send went through, even when nothing changed; kept across relaunches.
+- Last synced → the last time a fetch or send went through, even when nothing changed; kept across relaunches. One iCloud never answered doesn't count.
+  Test: SyncTests.aFetchICloudNeverAnswersIsntASync
   Test: SyncTests.lastSyncedMovesAfterAnEmptyFetch
 - Syncing… → only for the first sync, after turning sync on, or a fetch or send still going after 1.5 seconds. A quick catch-up (coming back to Zigzag, a wake, the timer, a retry, a push) leaves the line as it was.
   Test: SyncTests.aQuickCatchUpDoesntSaySyncing
@@ -307,7 +332,9 @@
   Test: SyncTests.iCloudRefusingOrLosingARequestShowsItTriesAgain
   Test: SyncTests.theNetworkComingBackTriesAtOnceButNotInALoop
   Test: SyncTests.turningSyncOffStopsTryingAgain
-- iCloud full → says so; changes wait on this Mac and are sent again after the same waits as when iCloud can't be reached, never at once.
+  Test: SyncTests.turningSyncOffWhileItConnectsLeavesNothingBehind
+- iCloud full → says so, until everything that waited has gone up; changes wait on this Mac and are sent again after the same waits as when iCloud can't be reached, never at once.
+  Test: SyncTests.aFullICloudWaitsLongerEachTimeAndSaysSoUntilThereIsRoom
   Test: SyncTests.aFullICloudIsTriedAgainWithTheUsualWaits
   Test: SyncTests.aFullICloudInsideAPartialFailureSaysFull
 - Not signed in, iCloud restricted, or a Zigzag iCloud can't take → says so and doesn't try again on its own until the account or the network changes, or the Mac wakes.
@@ -336,6 +363,29 @@
   Test: SyncTests.aPageArrivingBeforeItsSpaceWaitsForIt
 - A folder moved to another space, read before its pages → the pages wait until they've moved too; nothing is left behind or sent back.
   Test: SyncTests.aFolderMovedToAnotherSpaceAndReadInPartsKeepsItsPages
+  Test: SyncTests.aFolderMovedToAnotherSpaceAndReadAfterItsPagesKeepsThem
+- The rest of a folder's move doesn't come within a minute (the other Mac went to sleep halfway) → its pages follow the folder here. While more of it keeps coming, or the zone can't be read, they wait.
+  Test: SyncTests.aFoldersMoveStillArrivingIsntPutRightHalfway
+- A page pinned in a folder, or a folder put in it, while another Mac moves that folder to another space → a minute or so after the move is read, it's in the folder, in its new space, on every Mac. The page's own later move still wins. A page an earlier Zigzag left hidden this way comes back the same way.
+  Test: SyncTests.aPagePinnedInAFolderWhileAnotherMacMovesItGoesWithIt
+  Test: SyncTests.aFolderChangedWhileItsPageWaitsWithItKeepsThePage
+  Test: SyncTests.aPageLeftHiddenByItsFoldersMoveComesBackInIt
+  Test: SyncTests.aPagesOwnMoveWinsOverFollowingItsFolder
+  Test: SyncTests.aMacWithSpacesOffLeavesAPageItsFolderLeftBehind
+- Pages side by side in such a folder → still side by side where the folder is, whichever Mac moved, folded or renamed it.
+  Test: SyncTests.aSplitPinnedInAFolderWhileAnotherMacMovesItStaysASplit
+  Test: SyncTests.aSplitInAFolderFoldedAfterAnotherMacMovedItStaysASplit
+- A picture icon chosen on this Mac for a pinned page or folder → still there after it waited for its folder or space, also when Zigzag quit meanwhile.
+  Test: SyncTests.aPictureIconStaysOnAPageAndAFolderThatWaited
+- A page waits for its folder, and that folder is moved back or removed on this Mac → the page shows in the folder, or at the top of its space. It isn't taken for removed.
+  Test: SyncTests.aPageWaitingForAFolderThatIsMovedBackOrRemovedStays
+  Test: SyncTests.aPageThatShowsOnlyAsZigzagQuitsIsSavedInTheLibrary
+- A folder folded or renamed later than another Mac moved it to another space → the later change wins, as for any item, and what's in the folder stays in it.
+  Test: SyncTests.aFolderFoldedAfterAnotherMacMovedItKeepsItsPages
+- A folder inside another is folded or renamed on one Mac after another Mac moved the outer one to another space → it stays in the outer one, in the new space, with its pages.
+  Test: SyncTests.aFolderInsideAMovedOneFoldedLaterKeepsItsPages
+- Folders inside folders that say different spaces → all are in the outermost one's.
+  Test: SyncTests.aFoldersSpaceIsItsOutermostFoldersAndALoopHasOne
 - A split (or favorites side by side) read before its pages → the split shows once they arrive, and isn't sent back without them meanwhile.
   Test: SyncTests.aSplitReadBeforeItsPagesIsKept
 - Something inside a space, folder or profile only a newer Zigzag can read → left as it is, never moved or rewritten here.

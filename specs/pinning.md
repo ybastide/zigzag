@@ -11,6 +11,8 @@
   Test: ItemConsistencyTests.everyActionComesOutTheSame
 - Move to Space in a group of tabs' menu, and in a folder's when it's picked with other rows → that same item: one name, one symbol, the spaces but the one it's in.
   Test: ItemConsistencyTests.moveToSpaceIsOneItemInEveryMenu
+- Move to Space from any of those menus → a toast says where it went, with Undo; dropped on a space's dot, it says nothing.
+  Test: TabCloseSelectionTests.movingAPinnedPageOrAGroupFromItsMenuSaysWhere
 - Move to Space on the pinned page you're on → you stay in this space, on the tab that was beside it, else the page you were on before, as when it closes; ⌘Z brings it back in front.
   Test: TabCloseSelectionTests.movingThePinnedPageYouAreOnToAnotherSpaceGoesOnAsClosingItDoes
   Test: SharedTabsTests.aPinnedPageMovedToAnotherSpaceLeavesTheTabBesideIt
@@ -20,12 +22,21 @@
   Test: ItemConsistencyTests.everyActionComesOutTheSame
 - Dragging an item to a place and its menu's item for that place → one move: a row let go among the tabs, the pinned pages, in a folder, on a space, on the favorites or the pinned tiles, and a tile let go in either grid or over the list, land with every page, in order, where they're let go, in one ⌘Z. Several rows let go on a grid are one ⌘Z too.
   Test: ItemConsistencyTests.everyActionComesOutTheSame
-- A loaded page moved, dropped on a middle or pulled out of its split into a space on another profile, by a menu, a drag or a key → a sheet asks first, as Move to Space does, since the page reloads there; Cancel leaves everything as it was, and one answer covers the whole change.
+- A loaded page moved, dropped on a middle or pulled out of its split into a space on another profile, by a menu, a drag or a key → a sheet asks first, as Move to Space does, since the page reloads there; Cancel leaves everything as it was, and one answer covers the whole change. A page kept there goes there in every window, so one loaded only in another window asks too. A favorite made a tab leaves other windows' pages where they are, so those don't count.
   Test: ItemConsistencyTests.aPageFromAnotherProfileAsksBeforeItComesOver
+  Test: ItemConsistencyTests.aPinnedPageLoadedOnlyInAnotherWindowAsksFirst
+  Test: ItemConsistencyTests.aFavoriteLoadedOnlyInAnotherWindowAsksWhereItStaysKept
+- While that sheet is up the page closes, goes to another window, or the space is deleted → Move and Reload moves only what's still there; a closed tab never comes back as a row. The toast counts what went, and none comes up when nothing did.
+  Test: ItemConsistencyTests.nothingGoneWhileTheSheetAskedIsMoved
 - A pinned page or favorite dragged to another window's list, by its row or its tile → it lands where it's let go and its open page goes along, still loaded. With that window on another profile, the sheet comes up there first, and Cancel leaves the page open in the window it came from.
+  Test: FolderRowClickTests.aPinnedPageDraggedDownFromElsewhereLandsOnTheLine
   Test: ItemConsistencyTests.aKeptPageCarriedToAnotherWindowAsksFirstOnAnotherProfile
+- The same with the page open in both windows → the one you dragged closes and the one there stays. With changes it may lose it asks “Leave this page?” first, and Stay leaves everything where it was.
+  Test: LeavePageTests.aPinDraggedToAWindowThatHasItOpenAsks
 - A pinned row let go on another window's favorites or pinned tiles → it becomes a tile there, or joins the tile whose middle it's on. With that window on another profile and its page loaded, the sheet comes up there first, and Cancel leaves the page as it was.
   Test: ItemConsistencyTests.aKeptPageCarriedToAnotherWindowAsksFirstOnAnotherProfile
+- Duplicate Tab on a pinned page → the copy is a tab where a new tab opens.
+  No test yet.
 - A pinned page's or favorite's menu while its page is loaded → Reload Page and Duplicate Tab lead the page's items, as in a tab's.
   Test: SidebarRowMenuTests.aPinnedPageOnItsAddressOffersNoWayBack
 - A tab's menu → Move Tab to New Window and Open in Zigzag Mini under Open in Split View; a private window's has neither.
@@ -54,6 +65,8 @@
   Test: PinLinkTests.aTitleBesideItsPictureNamesTheLink
 - Pin Link on a link that's already pinned → its pin keeps its name; with ⇧, it takes the one in the sheet.
   Test: SavePathTests.aLinkPinnedAgainKeepsItsPinsName
+- Pin Link on a link that differs from a pin only after the # (another view of a web app) → a pin of its own.
+  Test: SavePathTests.aLinkToAnotherViewMakesItsOwnPin
 - ⌘D or Pin Group on a tab in a group → the whole group is pinned as one folder named after it; one ⌘Z brings the group back.
   Test: PinnedGroupTests.commandDSavesTheWholeGroupAndUndoes
 - Pin Split View on a page of a split → both pages are pinned and stay a split.
@@ -81,8 +94,12 @@
   Test: SavePathTests.pinTabsOwnKeysNeverAsk
 - The sheet → offers Top of Pinned, the folders of the space you're in (never another space's) and New Folder…, opening on the last folder you used there.
   Test: SavePathTests.thePickerOffersOnlyThisSpacesFolders
+- A plain ⌘D or the star after the sheet → the sheet still opens on the folder you last chose in it, each space on its own.
+  Test: SavePathTests.aQuickPinLeavesThePickersFolderAlone
 - The sheet's title → Pin Page, Pin Split View or Pin Group; a page or split also gets an Add to Favorites switch, a group doesn't.
   Test: SavePathTests.thePickerNamesWhatItPins
+- Add to Favorites on, then off again → the folder menu is back as it was; the new folder's field shows only if you had chosen New Folder….
+  Test: SavePathTests.favoritesOnAndOffPutsTheFoldersBack
 
 ## The Pinned toast
 - After a pin → a Pinned toast whose menu lists Add to Favorites, Top of Pinned and the space's folders, ticked where the pin is, then New Folder… and Unpin Tab.
@@ -115,14 +132,20 @@
   Test: ShutFolderRowsTests.thePageYouAreOnStillShows
   Test: ShutFolderRowsTests.aPageOpenedSinceItWasShutShows
   Test: ShutFolderRowsTests.shuttingHidesThePagesOpenThen
+- ⌘Z after a folder was opened or shut → it takes back the step before that, and the folder stays open or shut as it is now; opening and shutting are no steps of their own. A folder the step itself opened shuts again.
+  Test: SidebarRowMenuTests.aStepStillUndoesAfterAFolderOpensOrShuts
+  Test: SidebarRowMenuTests.aStepStillUndoesAfterAPageInAShutFolderOpens
+  Test: SidebarRowMenuTests.aFolderAMoveOpenedShutsAgainWithUndo
 - ⌘W or the × on a page shown under a shut folder, the pointer on the sidebar → its row stays there, unloaded, until the pointer leaves the sidebar; it goes sooner if you switch to another space or open or shut that folder again (Expand All and Collapse All too). With the pointer away, it goes at once.
   Test: ShutFolderClosedPinTests.aClosedPageStaysUnderItsShutFolderUntilYouLeaveTheSpace
   Test: ShutFolderClosedPinTests.aClosedPageGoesOnceThePointerLeaves
   Test: ShutFolderClosedPinTests.aClosedPageGoesWhenItsFolderIsOpenedAndShutAgain
   Test: ShutFolderClosedPinTests.anotherFolderOpenedOrShutKeepsTheClosedPage
   Test: EverydayFlowsTests.aClosedPinnedTabStaysWhereItShows
-- Rest the pointer on a shut folder for a moment → a panel beside it lists the folder's pages in its order, each with its icon and name, the pages of a folder inside it set in under that folder's name; a folder with nothing in it shows none. Never while something is dragged, a menu is open, a mouse button is down, or after the click that shut it until the pointer leaves the row (#671). With a panel open, the pointer onto another shut folder → that folder's panel at once; crossing it on the way to the open panel, as a menu's item on the way to its submenu, only once it rests there. Never while the lists slide between spaces; an open one goes when its row moves (scrolled, slid, resized). In a window too narrow for it beside the sidebar it stays inside the window.
+- Rest the pointer on a shut folder for a moment → a panel beside it lists the folder's pages in its order, each with its icon and name, each page of a pinned split on a line of its own, the pages of a folder inside it set in under that folder's name; a folder with nothing in it shows none. Never while something is dragged, a menu is open, a mouse button is down, or after the click that shut it until the pointer leaves the row (#671). With a panel open, the pointer onto another shut folder → that folder's panel at once; crossing it on the way to the open panel, as a menu's item on the way to its submenu, only once it rests there. Never while the lists slide between spaces; an open one goes when its row moves (scrolled, slid, resized). In a window too narrow for it beside the sidebar it stays inside the window.
   Test: FolderPeekTests.restingOnAShutFolderListsItsPages
+  Test: FolderPeekTests.aPinnedSplitListsEveryPage
+  Test: FolderPeekTests.aFolderInsideKeepsItsPlaceBelowPinnedSplits
   Test: FolderPeekTests.anOpenOrEmptyFolderShowsNoPanel
   Test: FolderPeekTests.neverDuringADragAMenuOrAfterTheClickThatShutIt
   Test: FolderPeekTests.movingToAnotherShutFolderShowsItsPanel
@@ -132,13 +155,16 @@
 - Click a page in that panel → it opens as its row would, the panel goes and the folder stays shut. The pointer off both the folder and the panel → the panel goes.
   Test: FolderPeekTests.pickingAPageOpensItAndLeavesTheFolderShut
   Test: FolderPeekTests.thePanelGoesOnceThePointerLeaves
-- A folder with more than 8 pages → the panel has a filter at the top, which takes the keyboard once the pointer is on the panel, unless a page or text being typed has it (then a click on the filter takes it): typing leaves the pages with every word in their name or address, ↑ and ↓ move, Return opens the lit page, Esc closes the panel.
+- A folder with more than 8 pages → the panel has a filter at the top, which takes the keyboard once the pointer is on the panel, unless a page or text being typed has it (then a click on the filter takes it): typing leaves the pages with every word in their name or address, ↑ and ↓ move, Return opens the lit page, Esc closes the panel. As you type or move by key, a row that comes under a pointer at rest isn't lit until the pointer moves, and the lit one stays lit as it scrolls out from under it.
   Test: FolderPeekTests.aBigFolderHasAFilterThatNarrowsByNameAndAddress
   Test: FolderPeekTests.arrowsAndReturnPickAndEscCloses
+  Test: FolderPeekTests.aRestingPointerLeavesTheLitPageToTheKeys
   Test: FolderPeekTests.textBeingTypedKeepsTheKeyboard
   Test: FolderPeekTests.aPageWithTheKeyboardKeepsItUntilTheFilterIsClicked
 
 ## Nesting
+- Nothing pinned yet, or only as tiles, and a tab or a tile carried above New Tab → the line shows under the space's name, where the first row would be, and it's pinned there.
+  Test: DragTargetTests.theLineShowsWhereTheFirstPinnedRowWouldBe
 - Drag a pinned page or folder below a row → the line and the drop take the row's level. Moving the pointer right does not change the level, except at the boundary gap below.
 - A folder row's top strip is the gap above the folder. Its bottom strip is the top inside it, above its first child, at any sideways position. The gap after the folder's whole block is aimed at below its last row.
   Test: PinnedDropTests.aFolderRowsBottomStripIsTheTopInsideIt
@@ -163,12 +189,16 @@
   Test: ArcFolderTests.importingAgainGainsSplitViews
 - Importing again where those pages were moved apart or into another folder → they stay where they are, not split.
   Test: ArcFolderTests.importingAgainLeavesMovedPagesApart
+- Importing into a space already here → pinned pages whose addresses differ only after the # (a web app's views) each come in, once.
+  Test: DiaImportTests.pinsThatDifferOnlyAfterTheHashAllComeOver
 
 ## Importing from Dia
 - Spaces and Pinned Tabs and Bookmarks from Dia → each Dia profile's pinned tabs are pinned in the space its bookmarks go in, in Dia's order; its favorites become favorites.
   Test: DiaImportTests.pinnedTabsAndFavoritesComeOver
 - A split view pinned in Dia → a pinned split view of the same pages, up to four.
   Test: DiaImportTests.splitTabsStaySplit
+- Pinned tabs whose addresses differ only after the # (a web app's views), or a split view of two → each is pinned, the split view too.
+  Test: DiaImportTests.pinsThatDifferOnlyAfterTheHashAllComeOver
 - Tabs that aren't web pages and parts of Dia's sidebar Zigzag doesn't know → stay behind; the rest still comes over.
   Test: DiaImportTests.unknownPartsStayBehind
 - Importing from Dia again → nothing is added twice.
@@ -185,6 +215,12 @@
   Test: PageItemTests.aKeptPagesMenuIsTheSameInPinnedAndFavorites
 - Rename on any page of a pinned split's or group's row, the first or a later one → the name is typed in that page's own part of the row and goes to that page alone.
   Test: PageItemTests.renameIsTypedInThePagesOwnPartOfTheRow
+- Change Icon… on any page of a pinned split's or group's row → the icon grid opens for that page.
+  Test: PageItemTests.theCommandBarPutsTheIconGridAndRenameAway
+- A pinned split ended, or a page taken out of it, elsewhere while you type a name in its row → the name still goes to the page it was begun on.
+  Test: PageItemTests.aNameGoesToThePageItWasBegunOnWhateverBecomesOfTheSplit
+- Rename on a pinned page that went to another page → the pin's own name is the one typed over, not the title of the page it's on.
+  Test: PageItemTests.renameOnAPinThatWentElsewhereEditsThePinsName
 - Move to Pinned on a favorite → it goes to the end of this space's Pinned, a split whole; Add to Favorites takes it back; each one ⌘Z.
   Test: PageItemTests.aKeptPageGoesBetweenPinnedAndFavoritesAndBackFromItsMenu
 - Move to Tabs on a favorite → it becomes a tab of the space you're in; Remove from Favorites → it's gone and its page closes.
@@ -198,6 +234,13 @@
 ## Pinned tabs
 - ⌘W on a pinned tab → it unloads and stays pinned.
   Test: EverydayFlowsTests.aClosedPinnedTabStaysWhereItShows
+- Double-click the × of a pinned tab or favorite → its page unloads, once: the pinned tab's name isn't opened for typing and the favorite's page doesn't open again.
+  Test: EverydayFlowsTests.aDoubleClickOnAPinsCloseButtonOnlyUnloadsIt
+  Test: FavoriteGroupTileTests.aDoubleClickOnTheCloseButtonDoesntOpenItAgain
+- A link on a pinned page or a favorite, or in an installed app, that redirects to a sign-in on another site → signs in right there; one that redirects anywhere else on another site opens beside it, or in the browser from an app.
+  Test: ClickedLinkTests.aRedirectToASignInStaysInAPageThatKeepsItsSite
+- That sign-in goes on through other pages of its own site, on any host, or through another sign-in service → still in that tab, until it sends you back.
+  Test: NavigationKindTests.aSignInsRedirectsAreItsOwnUntilItSendsYouBack
 - A pinned tab, pinned tile or favorite whose page is loaded → its row or tile has the same soft wash, with no edge, wherever the sidebar draws it: plain to see beside a closed one on any space's color or glass, by day and at night, a step stronger under the pointer, and always nearer to a closed one than to the page you're on. Only the page you're on has the selected card. Not loaded, it sits flat with no mark on its icon, in the sidebar, the floating sidebar and the sidebar from the screen edge. Icons and names are at full strength either way.
   Test: PinnedGroupTests.onlyALoadedPinsRowHasTheOpenCard
   Test: FavoriteTileStateTests.aTileHasTheOpenCardOnlyWhileItsPageIsLoaded
@@ -205,12 +248,26 @@
   Test: SidebarIconsTests.onlyTheFavoriteYoureOnHasTheCard
 - A pinned tab that wandered off its address → its menu leads with Back to Pinned Page, Set Current Page as Pinned and Separate from Pinned Tab.
   Test: SidebarRowMenuTests.aPinnedPageThatWanderedOffLeadsWithGoingBackOrKeepingIt
+- Rest on it, or on a pinned tab split with a tab that leads → the page preview names each page it shows: the pinned name is only for the pinned page.
+  Test: SidebarIconsTests.thePreviewIsNamedForThePageItShows
 - Separate from Pinned Tab, or Separate from Favorite → the page it wandered to becomes a tab of its own and the pinned page or favorite stays, unloaded; one ⌘Z puts the page back in it, and in its split.
   Test: ItemConsistencyTests.everyActionComesOutTheSame
 - The × on a pinned tab that wandered off → it says Back to Pinned Page and goes back; a middle-click still unloads.
-  No test yet.
+  Test: EverydayFlowsTests.aPinsRowFollowsItsPageInTheBackground
+- A site that sends a pinned page on as it loads (calendar.google.com) → that's its page too: its row never says it wandered.
+  Test: EverydayFlowsTests.aPinSentOnAsItLoadsHasntWandered
+- Double-click Back to Pinned Page → the page goes back and stays loaded; a click on the × after that unloads it.
+  Test: EverydayFlowsTests.aDoubleClickOnBackToPinnedPageOnlyGoesBack
+- A pinned tab wanders off its address, or gets back to it, while you're on another tab → its row and its × say so at once.
+  Test: EverydayFlowsTests.aPinsRowFollowsItsPageInTheBackground
+  Test: EverydayFlowsTests.aPinnedSplitsRowFollowsItsPagesInTheBackground
 - Unpin Tab → it goes back among the tabs, at the top; Remove Pinned Page → it's gone and its page closes, with Undo on the toast.
   No test yet.
+- ⌘Z after pinned pages leave (Unpin Tab, Remove Pinned Page, Delete Live Folder) → they come back where they were, every folder and pinned split in the place it had, and ⌘Z again takes back the step before.
+  Test: FolderRankTests.pagesPutBackLeaveEveryFolderOnItsRow
+  Test: FolderRankTests.aPagePutBackAfterAnotherWasPinnedKeepsItsSideOfAFolder
+  Test: FolderRankTests.aLiveFolderPutBackKeepsOtherFoldersOnTheirRow
+  Test: SidebarRowMenuTests.theStepBeforeARemovedSplitStillUndoes
 - Unpin a page of a pinned group → the whole group comes back as a group of tabs.
   Test: PinnedGroupTests.pinningAGroupOfTabsKeepsItWholeAsOneFolder
 - The pinned section folded with the chevron by the space's name → only the pinned pages that are open and the page you're on show, each under the folders on its way; one asleep or not loaded since Zigzag reopened doesn't.
@@ -242,19 +299,31 @@
   Test: SidebarMenuTests.plusOffersTabFolderThenSpace
 - A site's address instead of its feed's → the feed its page links to is found, used and kept.
   Test: LiveFoldersTests.aSitesAddressFindsItsFeed
+- A feed given or linked as http, on a site out on the web → read over https; the address stays as typed. One on this Mac or its network → read over http.
+  Test: LiveFoldersTests.aFeedGivenAsHTTPIsReadOverHTTPS
 - A live folder → its feed's pages, newest first, at most its count (10, 25 or 50), each new one with a dot.
   Test: LiveFoldersTests.aFetchFillsTheFolderNewestFirstWithDots
 - A GitHub live folder → one of five lists for a username: pull requests opened, issues assigned, review requests, or the open issues or pull requests in repositories they own, whoever opened them.
   Test: LiveFeedTests.asksGitHubForTheListsOfAUser
 - A live folder in the sidebar → its site's icon (GitHub's for a GitHub list) with a small live chip; the plain folder with the chip until an icon is there.
   Test: LiveFoldersTests.itWearsItsSitesIcon
-- Opening one of its pages → it opens in place as a pinned page does, and its dot goes; Mark All as Read takes every dot off. A private window shows no live folders and reads nothing.
+- Opening one of its pages → it opens in place as a pinned page does, and its dot goes; Mark All as Read takes every dot off. A private window shows no live folders and reads nothing: a folder with one inside lists only its own pages there, and Open All in Tabs opens only those.
   Test: LiveFoldersTests.openingAPageReadsIt
+  Test: FolderPeekTests.aPrivateWindowsPanelHasNoLiveFolder
 - A feed entry whose only link is a magnet link → it is in the folder, titled by the link's name; opening it goes to a matching link rule or the app for magnet links, with no tab opened.
   Test: LiveFoldersTests.openingAMagnetEntryHandsItOffWithNoTab
+- A feed entry with a second title beside its own, as podcasts (itunes:title) and galleries (media:title) have → its own is the one shown.
+  Test: LiveFeedTests.anEntrysOwnTitleWinsOverAPrefixedOne
+- A live folder's count raised, in its sheet or on another Mac → it fills up to the new count at its next fetch, even when the feed hasn't changed.
+  Test: LiveFoldersTests.aRaisedCountFillsTheFolderAtOnce
+- A live folder's source changed on another Mac → it's fetched within a minute or so, whatever the old one's schedule was, also when it was changed back meanwhile; changed in its sheet, even during a fetch, at once.
+  Test: LiveFoldersTests.aSourceChangedElsewhereStartsOver
+  Test: LiveFoldersTests.aSourceChangedAndBackIsFetchedInFull
+  Test: LiveFoldersTests.anEditDuringAFetchIsFetchedRightAfter
 - A page that leaves the feed and comes back → it isn't new again.
   Test: LiveFoldersTests.newPagesAreUnreadOnceAndStayReadWhenTheyComeBack
-- Feeds are fetched every half hour in the background, at most hourly in Low Power Mode, and later and later after failures; each fetch asks only for what changed.
+- Feeds are fetched every half hour in the background, at most hourly in Low Power Mode, and later and later after failures; each fetch asks only for what changed, or for everything while the folder has no pages.
+  Test: LiveFoldersTests.aFolderBackWithoutItsPagesIsFetchedInFull
   Test: LiveFoldersTests.fetchesEveryHalfHourAndBacksOffAfterFailures
 - A GitHub list with an access token → fetched every 5 minutes, still at most hourly in Low Power Mode; without one it keeps the half hour, as a feed does whatever the token.
   Test: LiveFoldersTests.aGitHubListWithAnAccessTokenIsFetchedEveryFiveMinutes
@@ -262,8 +331,21 @@
   Test: LiveFoldersTests.fetchesAgainOnlyForWhatChanged
 - A fetch that fails → no alert; the folder's menu says Couldn’t Refresh with the reason and Try Again.
   Test: SidebarRowMenuTests.aLiveFoldersMenuReadsRefreshesEditsAndDeletes
-- Dragging a page out of a live folder → it's pinned where it's dropped, and the folder keeps its own; nothing can be dropped into one.
+- A fetch while the Mac is offline, or one that's due then → its menu says so the same way, no failure counts against the feed, and it's fetched as soon as the network is back.
+  Test: LiveFoldersTests.whatOfflineHeldUpIsFetchedOnceBackOnline
+  Test: LiveFoldersTests.aFolderDueWhileOfflineSaysSo
+  Test: LiveFoldersTests.aConnectionLostWithTheMacsOwnIsOffline
+- The × of a live folder's page → unloads the page; once it isn't loaded, another click takes it out of the folder, and the folder's next fetches leave it out. A double-click only unloads it.
+  Test: EverydayFlowsTests.aLiveFoldersPageIsUnloadedThenTakenOut
+  Test: LiveFoldersTests.aDismissedPageStaysOut
+  Test: LiveFoldersTests.aDismissedPageStaysOutAsTheFeedIsFoundAgain
+- Dragging a page out of a live folder → it's pinned where it's dropped, and the folder keeps its own; nothing can be dropped into one. A tab, or a folder, let go on one in another window goes back to its row.
   Test: LiveFoldersTests.itsPagesAreItsFeedsAlone
+- New Live Folder or an edit in its sheet, then ⌘Z → the new folder goes, or what the edit changed of its name, icon, source and count is back, also once its feed has been fetched; whatever else changed since stays. A source put back has its pages fetched again, the ones read still read; ⇧⌘Z does it again.
+  Test: SidebarRowMenuTests.aNewLiveFolderIsUndoneOnceItsFeedCame
+  Test: SidebarRowMenuTests.anEditedLiveFolderIsUndoneOnceItsFeedCame
+  Test: SidebarRowMenuTests.undoingALiveFolderEditKeepsWhatChangedSince
+  Test: SidebarRowMenuTests.aLiveFolderChangeIsUndoneExactlyBeforeItsFetch
 - Delete Live Folder → the folder and its pages go; ⌘Z brings them back.
   Test: SidebarRowMenuTests.aLiveFoldersMenuReadsRefreshesEditsAndDeletes
 - A GitHub list → open pull requests, issues or review requests in public repositories for that username; when GitHub asks to wait, it waits.
@@ -288,7 +370,11 @@
   Test: SidebarRowMenuTests.theLiveFolderSheetSaysWhenTheKeychainRefusesTheAccessToken
 - A live folder's page's menu → the one any pinned page in a folder has, made from what the page can do: Mark as Read or Mark as Unread, Copy Link, Bookmark Page…, Add to Favorites and Open in Split View, and once its page is loaded Reload Page, Suspend Page, Duplicate Tab, Mute Tab and Unload Page. Nothing renames, files, moves or removes it: its feed does.
   Test: ItemConsistencyTests.aFeedsPageHasTheItemsMenu
+  Test: PageItemTests.aDoubleClickNeverRenamesALiveFoldersPage
   Test: SidebarRowMenuTests.aLiveFoldersMenuReadsRefreshesEditsAndDeletes
+- Pages of a live folder among the picked rows → Remove and ⌫ leave them, and count only the others; ⌘Z after unpinning some puts them back in the folder, with no copies beside it.
+  Test: SidebarRowMenuTests.pickedPagesOfALiveFolderArentRemoved
+  Test: SidebarRowMenuTests.unpinnedPagesOfALiveFolderGoBackWithNoCopies
 - A live folder's menu → first a line that can't be clicked saying when it last fetched, like Updated 5 Minutes Ago, or Updating… while it fetches; the last good time stays after a failure and is kept on disk.
   Test: LiveFoldersTests.itSaysWhenItWasLastUpdated
 - Refresh Now in a live folder's menu → it fetches at once, and its menu says Updating… until it's done.
@@ -309,10 +395,20 @@
   Test: AppearanceSwitchesTests.onPagesOutsideFoldersAreTilesUnderTheFavorites
 - The favorites look the same in every space, however many tiles the space has: each group fills the row by its own count, Favorites per row the most in a row.
   Test: AppearanceSwitchesTests.theFavoritesKeepTheirLookWhateverTheSpacesTiles
+- A row of favorites or pinned tiles added or gone → the list below glides to its new place, as it does when a playing row, the docked video or the update card comes or goes under it.
+  Test: SidebarSlideTests.theListGlidesAsRowsAroundItComeAndGo
 - A tile → a click opens it, × or a middle-click unloads the page it's on, and right-click has the pinned tab's menu.
   Test: AppearanceSwitchesTests.aTileOpensUnloadsAndHasThePinnedTabsMenu
 - Drag a tile among the tiles → it moves among the pinned pages, in one ⌘Z; out of the grid it goes into a folder, among the tabs, into Favorites, onto a space or another window, as its row would.
   Test: AppearanceSwitchesTests.draggingATileReordersThePinnedPages
+- A tile let go on a closed folder's row, in this window or another → it goes into the folder; on a live folder, which fills itself, it goes back to its place.
+  Test: PageItemTests.aTileLetGoOnAShutFolderGoesIn
+- A pinned tile let go on the page, or on the bookmarks bar → it opens beside the page, or is bookmarked there, as its row would.
+  Test: PageItemTests.aPinnedTileLetGoOnThePageOpensBesideIt
+- Hold a carried row over the dot of a space on another profile until it opens → the favorites above it are that profile's too, so it's dropped among the ones you see.
+  Test: DragScrollTests.aSpaceOpenedWhileCarryingShowsItsOwnFavorites
+- Carry a tile to another space (hold it on the space's dot until it opens) and drop it between that space's tiles → it's a tile there, where the bar shows, in one ⌘Z.
+  Test: PageItemTests.aPinnedTileCarriedIntoAnotherSpacesTilesLandsThere
 - A row dropped between tiles → pinned there, out of any folder; on a tile's middle, the two open side by side.
   Test: AppearanceSwitchesTests.aFoldersPageDroppedOnTheTilesIsPinnedThereOutOfItsFolder
 - A favorite dropped between tiles → pinned there; it leaves Favorites.
@@ -341,5 +437,13 @@
   Test: DragTargetTests.theFirstFavoritesPlaceOpensAboveTheTiles
 - Let go anywhere in the sidebar → it's kept where the mark was: a favorite, a tile, a pinned row or a tab.
   Test: DragTargetTests.itLandsWhereTheMarkIs
+- The line, bar, or lit row, tile or half that marks a drop → the accent of the window's space as it is now; in the sidebar from the screen edge, of the space it shows.
+  Test: DragTargetTests.theMarksTakeTheSpacesColor
+  Test: EdgeSidebarTests.aDragsBarsInThePanelTakeItsSpacesColor
+- The list changing while something is carried (a live folder's new pages, another Mac, a tab that closes itself) → the rows and the line stay as they are, and what's let go lands between the rows the line showed.
+  Test: DragTargetTests.itLandsWhereTheLineIsWhenTheListChangedMeanwhile
+- Let go on a folder deleted meanwhile, on another Mac or in another window → what's carried stays where it was.
+  Test: DragTargetTests.heldOverAFolderThatGoesItStaysWhereItWas
+  Test: FolderSelectionTests.aDropIntoADeletedFolderIsRefused
 - A pinned split → a tile or a row as one, whichever page's menu set it.
   Test: AppearanceSwitchesTests.aPinnedSplitIsATileOrARowAsOne

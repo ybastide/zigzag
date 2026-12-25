@@ -89,7 +89,7 @@ Merhaba, ben Zigao, Şanghay’da lise öğrencisiyim. Her gün Arc kullanıyord
 | **İndirilenler** | Bir türdeki dosyaları kendi klasörlerine gönderin veya PDF gibi güvenli olanları kaydedildikten sonra açın. Kurallar bir bağlantıyı veya indirmeyi bir uygulamaya, bir betiğe ya da aria2 gibi bir indirme yöneticisine devreder; önce size sorarak. Bkz. [docs/download-rules.md](../../../docs/download-rules.md). |
 | **Otomasyon** | AppleScript, Kısayollar ve `osascript` sekmeleri listeleyebilir, açabilir ve sayfaları okuyabilir; Safari ve Chrome’un kabul ettiği biçimde yazılır. Bkz. [docs/automation.md](../../../docs/automation.md). |
 | **Yapay zekâ uygulamaları** | Siz açana kadar kapalı: Mac’inizdeki yapay zekâ uygulamaları sekmelerinizi MCP üzerinden kullanabilir; özel pencereleri veya parolaları asla. Bkz. [docs/automation.md](../../../docs/automation.md#ai-apps-mcp). |
-| **Verileriniz** | Dosya › Verilerinizi Dışa Aktar…, yer işaretlerinizi her tarayıcının içe aktarabildiği standart bir HTML dosyası olarak ve başka bir Mac’te geri yükleyebileceğiniz tam bir Zigzag yedeği olarak kaydeder. |
+| **Verileriniz** | Dosya › Verilerinizi Dışa Aktar…, sabitlenmiş sekmelerinizi ve favorilerinizi her tarayıcının içe aktarabildiği standart bir HTML dosyası olarak, yer işaretleri dahil her şeyi de başka bir Mac’te geri yükleyebileceğiniz tam bir Zigzag yedeği olarak kaydeder. |
 | **Diller** | İngilizce, Basitleştirilmiş Çince, Geleneksel Çince, Japonca, Korece, Almanca, Fransızca, İtalyanca, İspanyolca, Brezilya Portekizcesi, Rusça, Felemenkçe, Lehçe ve Türkçe. |
 | **Ve** | Okuyucu, PDF görüntüleyici, iPhone’unuza, iPad’inize veya başka bir Mac’e Handoff, bir alanın, sayfanın bir bölümünün veya tüm sayfanın yakalanması (⇧⌘2), cihaz üzerinde çeviri, her eşleşmeyi işaretleyen sayfada bul, Son Kapatılanlar ve son yedi günü içeren bir Geçmiş menüsü, varsayılan sayfa yakınlaştırması, isterseniz sayfanın üstünde bir adres çubuğu, Pencere İçinde Pencere, özel pencereler, Web Denetçisi. |
 
@@ -101,6 +101,7 @@ Günlük tarayıcım bu, ama Zigzag genç ve hatalarla karşılaşacaksınız. A
 - Space simgeleri Arc’tan gelmez; Zigzag’de yeniden seçin. Space renkleri en yakın Zigzag rengi olarak gelir.
 - Easel’lar veya Notlar yok, Boosts yalnızca CSS (“Öğeyi Gizle” ve “Stili Düzenle”; site başına betik yok). Tarayıcıya yerleşik yapay zekâ yok: yapay zekâ uygulamaları Zigzag’i yalnızca siz açarsanız MCP üzerinden kullanabilir.
 - Birkaç Chrome genişletme API’si henüz yok: sekme grupları API’si, hata ayıklayıcı ayarları, Chrome’un kendi Google hesabı girişi (`identity.getAuthToken`) ve eski istek engelleme webRequest. Vekil sunucu genişletmeleri sabit bir HTTP, HTTPS veya SOCKS5 vekil sunucusu ayarlayabilir ama PAC betiği ayarlayamaz; bu yüzden FoxyProxy’nin Proxy by Patterns kipi çalışmaz.
+- Siteler yalnızca bir sekmede açıkken bildirim gönderebilir. Kapalı bir sitenin bildirimleri için gereken Web Push henüz desteklenmiyor.
 - EasyList ve yerleşik diğer engelleme listeleri kendi kendine değil, Zigzag ile güncellenir; yalnızca uBlock Origin’in listeleri kendiliğinden güncellenir.
 - Yalnızca macOS 15.4 veya sonrası.
 
@@ -135,7 +136,7 @@ Hesap yok, analiz yok, telemetri yok. Gezinme biçiminize dair hiçbir şey bana
 - **Site simgeleri.** Simgeler, sabitlenmiş sekmeler, favoriler ve henüz açmadığınız içe aktarılmış yer işaretleri için de her sitenin kendisinden gelir.
 - **Filtre listeleri.** Açılışta ve sonra süreleri doldukça, birkaç saatte bir ile günde bir arasında, Zigzag uBlock Origin’in filtre listelerini uBlock Origin’in kendi adreslerinden (GitHub Pages, Cloudflare Pages veya jsDelivr), betiklerini de Ghostery’nin CDN’inden indirir. Zigzag’in kendi kısa site düzeltmeleri listesini de zigzagbrowser.com’dan indirir. İstekler çerez taşımaz; sizinle veya gezinmenizle ilgili hiçbir şey taşımaz.
 - **Genişletmeler.** Bir genişletme kurmak onu Chrome Web Store’dan indirir. Açılışta, günde en çok bir kez, Zigzag mağazaya genişletmelerinizin güncellemesi olup olmadığını sorar; bu, kimliklerini ve sürümlerini Google’a gönderir.
-- **Kurulum.** Karşılama ekranları Google’ın simge hizmetinden birkaç site simgesi gösterir ve Wikipedia’nın ana sayfasını önizleme olarak yükler.
+- **Kurulum.** Karşılama ekranları Google’ın simge hizmetinden birkaç site simgesi gösterir.
 
 Çeviri Mac’inizde, Apple’ın cihaz üzerindeki Çeviri özelliğiyle çalışır. Sahte web sitesi uyarıları WebKit’in kendisidir, Safari’ninkilerle aynıdır. Parolalar Mac’inizin Anahtar Zinciri’nde kalır ve yalnızca kendi iCloud Anahtar Zinciri’niz aracılığıyla eşzamanlanır. Yardım › Sorun Bildir…, önce okuyabileceğiniz bir rapor yazar ve siz göndermedikçe hiçbir şey gönderilmez. Mac’teki Parolalar listesi, adımlarının küçük bir günlüğünü `~/Library/Logs/Zigzag/passwords.log` içinde tutar; hiçbir zaman bir giriş veya site içermez ve Mac’inizde kalır. Zigzag Kartınız, Mac’inizde hesabınızın adından ve Zigzag’in ilk çalıştığı günden yapılır; resmi yalnızca kartın gösterdiğini içerir.
 

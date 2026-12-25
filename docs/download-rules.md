@@ -74,6 +74,8 @@ Add Rule lists the ready-made rules first. **Custom…** holds the four actions 
 - **JSON-RPC** or **XML-RPC** sends the link to a service such as aria2, Motrix or rTorrent. The endpoint and method
   are literal, as an app's or script's path is. An optional token is kept in the Keychain, never in the rules file.
 
+When the app or script is gone, or the service can't be reached, Zigzag says so and saves the download itself.
+
 The executable path, the script path, the endpoint and the method are **literal**. A page can fill the values a rule
 passes along, but it cannot choose what runs or where the values are sent.
 
@@ -123,14 +125,16 @@ A JSON-RPC or XML-RPC rule also gets them only when its endpoint is on this Mac:
 the site's sign-in.
 
 The cookie file is made in a private temporary folder, readable by its owner only, and removed once the app or script
-has had its moment to read it.
+has had its moment to read it. A script's stays until it, and whatever it left running, is done; one left as Zigzag
+quit goes at a launch a day or more later.
 
 ### Before a handoff
 
 A rule asks before it hands anything off, on the same card over the page that a site's other questions use:
 **Hand Off**, **Open in Browser** (or **Save in Zigzag** for a download), or **Don't Allow**, with a close button for
-"not now". The answer holds for the page that asked, so a link and the download it starts ask once. Open in Browser, or Save in Zigzag, leaves the link or download exactly as it would have
-been without the rule. Don't Allow refuses it: a link goes nowhere, and a download is not saved.
+"not now". The answer holds for the page that asked, so a link and the download it starts ask once, even when the file
+comes from another server. Open in Browser, or Save in Zigzag, leaves the link or download exactly as it would have been
+without the rule. Don't Allow refuses it: a link goes nowhere, and a download is not saved.
 
 For a File handoff, **Hand Off** starts the download in Zigzag and the rule runs when it finishes. If the download
 fails or is cancelled, the rule doesn't run, and Zigzag says so once in its notice and diagnostics.

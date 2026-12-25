@@ -11,8 +11,24 @@ struct UpdateRelaunchTests {
                             keepOnTop: true, interactionState: Data([1, 2, 3]))
     }
 
-    private func saved(browsers: Bool, minis: [UpdateRelaunch.Mini], ago: TimeInterval = 5) -> UpdateRelaunch.Saved {
-        UpdateRelaunch.Saved(at: now.addingTimeInterval(-ago), browserWindowsOpen: browsers, minis: minis)
+    private let webApp = UpdateRelaunch.WebAppWindow(id: "0123456789abcdef", url: URL(string: "https://example.com/inbox")!,
+                                                     interactionState: Data([4, 5, 6]))
+
+    private func saved(browsers: Bool, minis: [UpdateRelaunch.Mini], webApps: [UpdateRelaunch.WebAppWindow]? = nil,
+                       ago: TimeInterval = 5) -> UpdateRelaunch.Saved {
+        UpdateRelaunch.Saved(at: now.addingTimeInterval(-ago), browserWindowsOpen: browsers, minis: minis, webApps: webApps)
+    }
+
+    /// The part of a page a Mini showed is saved with it, and a note from before it was says a whole page.
+    @Test func aMinisSectionIsSavedWithIt() throws {
+        var part = mini()
+        part.section = .init(selector: "#score", size: CGSize(width: 300, height: 120), viewport: CGSize(width: 1280, height: 800), gutters: nil, zoom: 1.25)
+        let data = try JSONEncoder().encode(part)
+        #expect(try JSONDecoder().decode(UpdateRelaunch.Mini.self, from: data) == part)
+        var old = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        old["section"] = nil
+        let whole = try JSONDecoder().decode(UpdateRelaunch.Mini.self, from: JSONSerialization.data(withJSONObject: old))
+        #expect(whole.section == nil && whole.url == part.url)
     }
 
     @Test func aPlainLaunchRestoresTheSession() {
@@ -48,20 +64,33 @@ struct UpdateRelaunchTests {
         #expect(plan == .init(restoresSession: false, sessionWaiting: true, restoresMinis: true))
     }
 
+    @Test func installedAppsComeBackWithTheWindows() {
+        let plan = UpdateRelaunch.plan(relaunch: saved(browsers: true, minis: [], webApps: [webApp]), now: now,
+                                       needsOnboarding: false, miniOnly: false, webAppOnly: false)
+        #expect(plan == .init(restoresSession: true, sessionWaiting: false, restoresMinis: false, restoresWebApps: true))
+    }
+
+    @Test func onlyAnInstalledAppOpenBringsBackOnlyThatApp() {
+        let plan = UpdateRelaunch.plan(relaunch: saved(browsers: false, minis: [], webApps: [webApp]), now: now,
+                                       needsOnboarding: false, miniOnly: false, webAppOnly: false)
+        #expect(plan == .init(restoresSession: false, sessionWaiting: true, restoresMinis: false, restoresWebApps: true))
+    }
+
     @Test func nothingOpenRestoresTheSessionAsAnyLaunch() {
-        let plan = UpdateRelaunch.plan(relaunch: saved(browsers: false, minis: []), now: now, needsOnboarding: false, miniOnly: false, webAppOnly: false)
+        let plan = UpdateRelaunch.plan(relaunch: saved(browsers: false, minis: [], webApps: []), now: now, needsOnboarding: false,
+                                       miniOnly: false, webAppOnly: false)
         #expect(plan == .init(restoresSession: true, sessionWaiting: false, restoresMinis: false))
     }
 
     @Test func anOldNoteIsNotThisRestart() {
-        let plan = UpdateRelaunch.plan(relaunch: saved(browsers: false, minis: [mini()], ago: UpdateRelaunch.freshFor + 1), now: now,
+        let plan = UpdateRelaunch.plan(relaunch: saved(browsers: false, minis: [mini()], webApps: [webApp], ago: UpdateRelaunch.freshFor + 1), now: now,
                                        needsOnboarding: false, miniOnly: true, webAppOnly: false)
         #expect(plan == .init(restoresSession: false, sessionWaiting: true, restoresMinis: false))
     }
 
     @Test func theNoteIsReadOnce() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("UpdateRelaunch-\(UUID().uuidString).json")
-        let note = saved(browsers: true, minis: [mini()])
+        let note = saved(browsers: true, minis: [mini()], webApps: [webApp])
         UpdateRelaunch.write(note, to: url)
         #expect(UpdateRelaunch.take(from: url) == note)
         #expect(!FileManager.default.fileExists(atPath: url.path))
@@ -69,7 +98,7 @@ struct UpdateRelaunchTests {
     }
 }
 
-/// An update relaunch brings back exactly what was open, whatever On launch says; it's not a fresh start (#433).
+/// Zigzag's own restart brings back exactly what was open, whatever On launch says; it's not a fresh start (#433).
 @MainActor
 struct RelaunchIgnoresLaunchChoiceTests {
     @Test func anUpdateRelaunchResumesEvenWithStartFresh() throws {
@@ -93,6 +122,44 @@ struct RelaunchIgnoresLaunchChoiceTests {
                                         relaunch: nil, choice: .fresh))
     }
 
+    /// The note `restart` leaves for the next launch, with nothing restarted.
+    private func note(_ restart: (@MainActor (URL) -> Void) -> Void) throws -> UpdateRelaunch.Saved {
+        let confirmed = AppDelegate.quitConfirmed
+        defer { AppDelegate.quitConfirmed = confirmed }
+        _ = UpdateRelaunch.take()
+        var restarts = 0
+        restart { _ in restarts += 1 }
+        #expect(restarts == 1)
+        #expect(AppDelegate.quitConfirmed)
+        return try #require(UpdateRelaunch.take())
+    }
+
+    /// A new language or a move to Applications restarts Zigzag with the note an update's restart leaves.
+    @Test func aRestartForANewLanguageKeepsWhatWasOpenEvenWithStartFresh() throws {
+        let manager = WindowManager.shared
+        let was = manager.startingFresh
+        defer { manager.startingFresh = was }
+        manager.startingFresh = false
+        let saved = try note { UpdateBackup.relaunch(restart: $0) }
+        let plan = UpdateRelaunch.plan(relaunch: saved, now: Date(), needsOnboarding: false, miniOnly: false, webAppOnly: false)
+        #expect(!UpdateRelaunch.startsFresh(plan: plan, relaunch: saved, choice: .fresh))
+        #expect(UpdateRelaunch.keepsSignIns(plan: plan, relaunch: saved, choice: .fresh))
+    }
+
+    /// The restored windows show, even from a fresh start still unused or with only a Zigzag Mini open.
+    @Test func aRestoresWindowsAlwaysShow() throws {
+        let manager = WindowManager.shared
+        let was = (manager.startingFresh, manager.sessionWaiting)
+        defer { (manager.startingFresh, manager.sessionWaiting) = was }
+        manager.startingFresh = true
+        manager.sessionWaiting = true
+        let saved = try note { UpdateBackup.relaunch(restoring: true, restart: $0) }
+        #expect(saved.browserWindowsOpen)
+        #expect(saved.startsFresh == false)
+        let plan = UpdateRelaunch.plan(relaunch: saved, now: Date(), needsOnboarding: false, miniOnly: false, webAppOnly: false)
+        #expect(UpdateRelaunch.resumes(plan: plan, relaunch: saved, choice: .fresh))
+    }
+
     @Test func aRelaunchFromAnUnusedFreshStartStartsFreshAgain() {
         let now = Date()
         let saved = UpdateRelaunch.Saved(at: now, browserWindowsOpen: true, minis: [], startsFresh: true)
@@ -108,6 +175,7 @@ struct RelaunchIgnoresLaunchChoiceTests {
         let data = Data(#"{"at":0,"browserWindowsOpen":true,"minis":[]}"#.utf8)
         let saved = try JSONDecoder().decode(UpdateRelaunch.Saved.self, from: data)
         #expect(saved.startsFresh == nil)
+        #expect(saved.webApps == nil)
         let plan = UpdateRelaunch.Plan(restoresSession: true, sessionWaiting: false, restoresMinis: false)
         #expect(UpdateRelaunch.resumes(plan: plan, relaunch: saved, choice: .fresh))
     }

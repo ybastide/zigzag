@@ -354,7 +354,11 @@ import Testing
             let menus = [SidebarMenus.itemMenu(for: tab, controller: controller), SidebarMenus.itemMenu(for: pinned, controller: controller),
                          SidebarMenus.itemMenu(for: filed, controller: controller), SidebarMenus.groupMenu(for: group, controller: controller)]
             let items = try menus.map { try #require($0.items.first { $0.title == "Move to Space" }, "every one has Move to Space") }
-            let spaces = Library.shared.yourSpaces.filter { $0.id != space }.map(\.name)
+            // Under their profiles' names once there's more than one profile.
+            let headed = Library.shared.hasManyOfYourProfiles
+            let spaces = Library.shared.spaceGroups(excluding: space).flatMap { group in
+                (headed ? [group.profile.displayName] : []) + group.spaces.map(\.name)
+            }
             for item in items {
                 #expect(item.title == SidebarMenus.moveToSpaceTitle && item.image?.tiffRepresentation == items[0].image?.tiffRepresentation)
                 #expect(titles(try #require(item.submenu)).filter { $0 != "-" } == spaces, "the spaces but its own")
@@ -563,6 +567,190 @@ import Testing
                 }
                 #expect((tab.webView === web) == !crosses, "\(label): reloaded only on another profile")
             }
+        }
+    }
+
+    /// A pinned page goes to its new space in every window, so one loaded only in another window asks first too, moved
+    /// on its own or with other rows.
+    @Test func aPinnedPageLoadedOnlyInAnotherWindowAsksFirst() throws {
+        try base.inWindow { controller, space in
+            let profile = Library.shared.addProfile(name: "Loaded elsewhere")
+            let other = Library.shared.addSpace(name: "Loaded elsewhere", profile: profile.id).id
+            let marks = try (0..<2).map { i in
+                let url = try #require(URL(string: "http://127.0.0.1:9/elsewhere/\(i)"))
+                return try #require(Library.shared.addBookmark(url: url, title: "e\(i)", to: space))
+            }
+            let there = WindowManager.shared.newWindow(spaceID: space, showCommandBar: false, placement: .behind)
+            defer {
+                there.window?.close()
+                WindowManager.shared.forgetClosedForTesting()
+            }
+            // A window in the other space, for rows carried there from this one.
+            let across = TabManager(spaceID: other)
+            defer { across.invalidate() }
+            let target = BrowserWindowController(tabManager: across, frame: NSRect(x: 900, y: 0, width: 900, height: 700))
+            defer { target.window?.close() }
+            let tab = there.tabManager.pageTab(for: marks[0])
+            let web = tab.ensureWebView()
+            #expect(controller.tabManager.bookmarkTab(for: marks[0].id) == nil)
+            var seen: [ConfirmSheet] = []
+            @MainActor func sheet() -> ConfirmSheet? {
+                let new = [controller, target].flatMap { $0.root.overlay.subviews.compactMap { $0 as? ConfirmSheet } }.filter { shown in !seen.contains { $0 === shown } }
+                seen += new
+                return new.last
+            }
+            let rows = marks.map { SidebarItem.bookmark($0.id) }
+            let top = SidebarDrop(section: .bookmarks, index: 0, folder: nil, place: .gap(above: nil, below: nil, depth: 0))
+            let firstTab = SidebarDrop(section: .tabs, index: 0, folder: nil, place: .gap(above: nil, below: nil, depth: 0))
+            let ways: [(name: String, move: () -> Void)] = [
+                ("one", { controller.move(.pinned(marks[0].id), to: .pinned, at: TabManager.ItemLanding(space: other)) }),
+                ("picked, on a dot", { controller.listMovePickedToSpace(rows, spaceID: other) }),
+                ("picked, among the pinned", { controller.listMovePicked(rows, around: rows[0], to: top, in: other) }),
+                ("picked, among the tabs", { controller.listMovePickedToTabs(rows, at: 0, in: other, from: space) }),
+                ("picked, among another window's tabs", { _ = target.listMovePickedToWindow(rows, around: rows[0], to: firstTab, from: controller) }),
+                ("picked, by the menu", { controller.movePickedSidebarSet(rows, to: other) }),
+                ("picked pages, by the menu", { controller.moveMarked(rows, to: other) }),
+            ]
+            for way in ways {
+                way.move()
+                let asked = try #require(sheet(), "\(way.name): asks first")
+                asked.debugCancel()
+                #expect(tab.webView === web && Library.shared.spaceID(ofBookmark: marks[0].id) == space, "\(way.name): declined, nothing changes")
+            }
+            ways[0].move()
+            try #require(sheet()).debugConfirm()
+            #expect(Library.shared.spaceID(ofBookmark: marks[0].id) == other && tab.spaceID == other)
+            // A page not loaded anywhere has nothing to lose.
+            controller.move(.pinned(marks[1].id), to: .pinned, at: TabManager.ItemLanding(space: other))
+            #expect(sheet() == nil && Library.shared.spaceID(ofBookmark: marks[1].id) == other)
+        }
+    }
+
+    /// A favorite loaded only in another window: kept from now on in a space on another profile, that window's page
+    /// goes there too, so it asks first. Made a tab there, it leaves that page where it is, and nothing is asked.
+    @Test func aFavoriteLoadedOnlyInAnotherWindowAsksWhereItStaysKept() throws {
+        try base.inWindow { controller, space in
+            let home = Library.shared.profileID(ofSpace: space)
+            let other = Library.shared.addSpace(name: "Kept here", profile: Library.shared.addProfile(name: "Kept here").id).id
+            let there = WindowManager.shared.newWindow(spaceID: space, showCommandBar: false, placement: .behind)
+            defer {
+                there.window?.close()
+                WindowManager.shared.forgetClosedForTesting()
+            }
+            let across = TabManager(spaceID: other)
+            defer { across.invalidate() }
+            let target = BrowserWindowController(tabManager: across, frame: NSRect(x: 900, y: 0, width: 900, height: 700))
+            defer { target.window?.close() }
+            // As a tile carried over the space's dot leaves it.
+            controller.tabManager.showSpaceKeepingPage(other)
+            let address = try #require(URL(string: "http://127.0.0.1:9/kept"))
+            let row = try #require(Library.shared.addBookmark(url: address.appendingPathComponent("row"), title: "Row", to: other))
+            let tab = Tab(url: address.appendingPathComponent("tab"), title: "Tab", spaceID: other)
+            controller.tabManager.adopt([tab], in: other)
+            var seen: [ConfirmSheet] = []
+            @MainActor func sheet() -> ConfirmSheet? {
+                let new = [controller, target].flatMap { $0.root.overlay.subviews.compactMap { $0 as? ConfirmSheet } }.filter { shown in !seen.contains { $0 === shown } }
+                seen += new
+                return new.last
+            }
+            func gap(_ section: SidebarListView.Section) -> SidebarDrop {
+                SidebarDrop(section: section, index: 0, folder: nil, place: .gap(above: nil, below: nil, depth: 0))
+            }
+            let ways: [(name: String, split: Bool, asks: Bool, move: (TabManager.RowPage) -> Void)] = [
+                ("beside a pinned page", false, true, { controller.dropOnMiddle($0, onto: .pinned(row.id), onRight: true) }),
+                ("beside a tab", false, false, { controller.dropOnMiddle($0, onto: .tab(tab.id), onRight: true) }),
+                ("out of its split, among the pinned", true, true, { controller.pullOut($0, toListAt: (section: .bookmarks, index: 0, folder: nil)) }),
+                ("out of its split, among the tabs", true, false, { controller.pullOut($0, toListAt: (section: .tabs, index: 0, folder: nil)) }),
+                ("among another window's pinned", false, true, { _ = target.take($0.id, from: controller, to: gap(.bookmarks), at: .zero) }),
+                ("among another window's tabs", false, false, { _ = target.take($0.id, from: controller, to: gap(.tabs), at: .zero) }),
+            ]
+            for (i, way) in ways.enumerated() {
+                let marks = (0..<(way.split ? 2 : 1)).map { j in Bookmark(url: address.appendingPathComponent("\(i)/\(j)"), title: "f\(i)\(j)") }
+                if way.split {
+                    Library.shared.addFavoriteSplit(marks, as: PinnedSplit(left: marks[0].id, right: marks[1].id), in: home)
+                } else {
+                    Library.shared.addFavorite(url: marks[0].url, title: marks[0].title, id: marks[0].id, in: home)
+                }
+                let page = there.tabManager.pageTab(for: marks[0])
+                let web = page.ensureWebView()
+                way.move(.pinned(marks[0].id))
+                let asked = sheet()
+                #expect((asked != nil) == way.asks, "\(way.name)")
+                if way.asks {
+                    #expect(page.webView === web && Library.shared.isFavorite(marks[0].id), "\(way.name): nothing moves before the answer")
+                    asked?.debugConfirm()
+                    #expect(page.spaceID == other && Library.shared.spaceID(ofBookmark: marks[0].id) == other, "\(way.name): there in every window")
+                } else {
+                    #expect(page.webView === web && page.spaceID == space && !page.isClosed, "\(way.name): the other window's page stays")
+                }
+                #expect(!Library.shared.isFavorite(marks[0].id), "\(way.name): it went")
+            }
+        }
+    }
+
+    /// The page can close itself, go to another window or lose the space it was to go to while the sheet is up: Move
+    /// and Reload then moves only what's still there, and the toast counts just that.
+    @Test func nothingGoneWhileTheSheetAskedIsMoved() throws {
+        try base.inWindow { controller, space in
+            let manager = controller.tabManager
+            let profile = Library.shared.addProfile(name: "Asked meanwhile")
+            let other = Library.shared.addSpace(name: "Asked meanwhile", profile: profile.id).id
+            let tabs = try (0..<11).map { i in
+                Tab(url: try #require(URL(string: "http://127.0.0.1:9/asked/\(i)")), title: "Asked \(i)", spaceID: space)
+            }
+            manager.adopt(tabs, in: space)
+            tabs.prefix(5).forEach { $0.ensureWebView() }
+            var seen: [ConfirmSheet] = []
+            @MainActor func sheet() throws -> ConfirmSheet {
+                let new = controller.root.overlay.subviews.compactMap { $0 as? ConfirmSheet }.filter { shown in !seen.contains { $0 === shown } }
+                seen += new
+                return try #require(new.last, "asks first")
+            }
+            @MainActor func toasts() -> [String] { controller.root.overlay.subviews.compactMap { ($0 as? ToastView)?.label.stringValue } }
+
+            controller.moveToSpaceWithToast(tabs[0], spaceID: other)
+            let closed = try sheet()
+            manager.close(tabs[0])
+            closed.debugConfirm()
+            #expect(manager.tabs(in: other).isEmpty && tabs[0].isClosed, "no row for a closed tab")
+            #expect(toasts().isEmpty && !controller.sidebarUndo.canUndo)
+
+            let elsewhere = TabManager(spaceID: space)
+            defer { elsewhere.invalidate() }
+            controller.moveToSpaceWithToast(tabs[1], spaceID: other)
+            let left = try sheet()
+            elsewhere.take(tabs[1], from: manager, at: 0)
+            left.debugConfirm()
+            #expect(manager.tabs(in: other).isEmpty && elsewhere.tabs(in: space) == [tabs[1]], "it's in one window only")
+
+            // Picked rows, all of them gone, then the ones left still go.
+            controller.moveMarked([.tab(tabs[2].id), .tab(tabs[3].id)], to: other)
+            let picked = try sheet()
+            manager.close([tabs[2], tabs[3]])
+            picked.debugConfirm()
+            #expect(manager.tabs(in: other).isEmpty && toasts().isEmpty && !controller.sidebarUndo.canUndo)
+            let ways: [(gone: Int, toast: String, move: ([SidebarItem]) -> Void)] = [
+                (1, "Moved 2 to Asked meanwhile", { controller.moveMarked($0, to: other) }),
+                (2, "Moved to Asked meanwhile", { controller.movePickedSidebarSet($0, to: other) }),
+            ]
+            for (i, way) in ways.enumerated() {
+                let rows = Array(tabs[(5 + i * 3)..<(8 + i * 3)])
+                rows[0].ensureWebView()
+                way.move(rows.map { .tab($0.id) })
+                let asked = try sheet()
+                manager.close(Array(rows.prefix(way.gone)))
+                asked.debugConfirm()
+                #expect(manager.tabs(in: other).filter(rows.contains) == Array(rows.dropFirst(way.gone)))
+                #expect(toasts() == [way.toast])
+            }
+
+            controller.sidebarUndo.removeAllActions()
+            controller.moveToSpaceWithToast(tabs[4], spaceID: other)
+            let gone = try sheet()
+            Library.shared.removeSpace(other)
+            gone.debugConfirm()
+            #expect(manager.tabs(in: space).contains(tabs[4]) && tabs[4].spaceID == space && !tabs[4].isClosed)
+            #expect(!controller.sidebarUndo.canUndo)
         }
     }
 

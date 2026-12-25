@@ -119,6 +119,28 @@ import Testing
         }
     }
 
+    /// Add to Favorites on, then off again: the folder menu is back as it was, with a new folder's field only if one was
+    /// being named.
+    @Test func favoritesOnAndOffPutsTheFoldersBack() throws {
+        try scratch { space, _, _ in
+            let host = NSView(frame: NSRect(x: 0, y: 0, width: 800, height: 700))
+            let sheet = SavePlaceSheet.show(page: page(), spaceID: space, in: host) { _ in }
+            defer { sheet.close() }
+            let folder = try #require(sheet.selfAndDescendants(of: DropdownButton.self).first)
+            let newFolder = try #require(sheet.selfAndDescendants(of: FilledField.self).last)
+            let favorites = try #require(sheet.selfAndDescendants(of: Toggle.self).first)
+            favorites.onChange?(true)
+            favorites.onChange?(false)
+            #expect(!folder.isHidden && newFolder.isHidden)
+            try #require(folder.actions.last).run()
+            newFolder.stringValue = "Trips"
+            favorites.onChange?(true)
+            #expect(folder.isHidden && newFolder.isHidden)
+            favorites.onChange?(false)
+            #expect(!folder.isHidden && !newFolder.isHidden && newFolder.stringValue == "Trips")
+        }
+    }
+
     /// A group pinned with the picker into a folder: its own folder goes inside that one, every page still in it, named
     /// as the picker said.
     @Test func aGroupPinnedIntoAFolderGoesWhole() throws {
@@ -308,6 +330,19 @@ import Testing
         }
     }
 
+    /// A web app's views differ only after the #: a link to another one is a page of its own, the same one never twice.
+    @Test func aLinkToAnotherViewMakesItsOwnPin() throws {
+        try scratch { space, _, _ in
+            @MainActor func pin(_ view: String) throws -> Bookmark? {
+                SavePath.saveLink(try #require(URL(string: "https://app.example.com/#/\(view)")), title: view, to: SavePath.quickPlace(in: space), in: nil)
+            }
+            let board = try #require(try pin("board")), inbox = try #require(try pin("inbox"))
+            #expect(inbox.id != board.id && inbox.url.fragment() == "/inbox")
+            #expect(try pin("inbox")?.id == inbox.id)
+            #expect(library.bookmarks(in: space).map(\.title) == ["board", "inbox"])
+        }
+    }
+
     // MARK: ⇧ asks where
 
     /// ⇧ on the star, on ⌘D's item and in a page's or a link's menu asks where, and ⇧⌘D is its own item that always
@@ -381,8 +416,35 @@ import Testing
             // Another space has no last folder of this one's: its top of Pinned.
             #expect(SavePath.lastPlace(in: elsewhere).folderID == nil)
             #expect(SavePath.lastPlace(in: elsewhere).spaceID == elsewhere)
+            // Filing one there leaves this space's as it was.
+            SavePath.remember(SavePath.place(in: elsewhere, folder: nil))
+            #expect(SavePath.lastPlace(in: space).folderID == folder.id)
             // A folder that's gone is no place to open on.
             library.removeFolder(folder.id)
+            #expect(SavePath.lastPlace(in: space).folderID == nil)
+        }
+    }
+
+    /// A plain ⌘D pins at the top and says nothing about the picker's folder; one remembered before spaces had their
+    /// own still counts.
+    @Test func aQuickPinLeavesThePickersFolderAlone() throws {
+        let saved = SavePath.defaults
+        defer { SavePath.defaults = saved }
+        let suite = UserDefaults(suiteName: "SavePathTests.quick")!
+        defer { suite.removeScratchSuite("SavePathTests.quick") }
+        SavePath.defaults = suite
+
+        try scratch { space, _, folder in
+            suite.set(folder.id.uuidString, forKey: "SavePlaceFolder")
+            #expect(SavePath.lastPlace(in: space).folderID == folder.id)
+            SavePath.remember(SavePath.place(in: space, folder: folder.id))
+            let manager = TabManager(spaceID: space)
+            defer { manager.invalidate() }
+            let controller = BrowserWindowController(tabManager: manager, frame: NSRect(x: 0, y: 0, width: 900, height: 600))
+            defer { controller.window?.close() }
+            #expect(controller.save(page("quick"), to: SavePath.place(in: space, folder: nil)))
+            #expect(SavePath.lastPlace(in: space).folderID == folder.id)
+            SavePath.remember(SavePath.place(in: space, folder: nil))
             #expect(SavePath.lastPlace(in: space).folderID == nil)
         }
     }

@@ -28,20 +28,23 @@ enum Reader {
         window.__zigzagReader = {
           // Readability's defaults pass over short articles (three good paragraphs); Safari offers Reader for those too.
           isArticle: () => { try { return isProbablyReaderable(document, { minScore: 10, minContentLength: 100 }); } catch (e) { return false; } },
-          // Done ahead, while the page is idle, so opening Reader is instant. Kept for this address only.
+          // The language the page shows translated into (`PageTranslator.apply`); null when it shows its own words.
+          translated: () => document.documentElement.getAttribute('data-zigzag-translated'),
+          // Done ahead, while the page is idle, so opening Reader is instant. Kept for this address only, in its own words.
           prepare: () => {
             const r = window.__zigzagReader;
             if (r.cached && r.cached.url === location.href) return;
-            const run = () => { try { r.cached = { url: location.href, json: r.parse() }; } catch (e) {} };
+            const run = () => { try { if (r.translated() === null) r.cached = { url: location.href, json: r.parse() }; } catch (e) {} };
             (window.requestIdleCallback || ((f) => setTimeout(f, 300)))(run, { timeout: 3000 });
           },
           take: () => {
             const r = window.__zigzagReader;
-            if (r.cached && r.cached.url === location.href && r.cached.json) return r.cached.json;
+            if (r.translated() === null && r.cached && r.cached.url === location.href && r.cached.json) return r.cached.json;
             return r.parse();
           },
           parse: () => {
             try {
+              const language = window.__zigzagReader.translated();
               const copy = document.cloneNode(true);
               // Wikipedia and other MediaWiki sites: the fact box, notes about other pages, edit links and footnote
               // markers are page furniture, and would otherwise open the article.
@@ -88,15 +91,22 @@ enum Reader {
                 const block = img.closest('p, li, td, th, dd');
                 if (block && !img.closest('figure') && block.textContent.trim().length > 0) img.classList.add('inline');
               });
+              // A title comes from the page's own words: in translation it's the page's heading, not said twice.
+              const own = article.title || document.title;
+              const title = language !== null && window.__zigzagTranslate ? window.__zigzagTranslate.headline(own) : own;
+              if (title !== own) {
+                const heading = body.querySelector('h1, h2');
+                if (heading && heading.textContent.replace(/\\s+/g, ' ').trim() === title) heading.remove();
+              }
               // The header names the author; the article's own "By …" line would say it twice.
               (\(Reader.repeatedBylineScript))(body, article.byline || '', siteName());
               // A wiki's date is when the page was started, not when what you read was written.
               const time = wiki ? null : document.querySelector('article time[datetime], main time[datetime], header time[datetime]');
               const published = wiki ? '' : article.publishedTime || meta('article:published_time') || (time ? time.getAttribute('datetime') : '') || '';
-              return JSON.stringify({ title: article.title || document.title, byline: (article.byline || '').trim(),
+              return JSON.stringify({ title, byline: (article.byline || '').trim(),
                 site: siteName(), siteTitle: (meta('og:site_name') || meta('application-name') || '').trim(),
                 content: body.innerHTML, length: article.length || 0,
-                lang: article.lang || document.documentElement.lang || '',
+                lang: language || article.lang || document.documentElement.lang || '',
                 sample: (article.textContent || '').replace(/\\s+/g, ' ').slice(0, 600),
                 published: published,
                 url: location.href });
@@ -151,7 +161,7 @@ enum Reader {
         return (result as? Bool) ?? false
     }
 
-    struct Article: Decodable {
+    struct Article: Decodable, Equatable {
         let title: String
         let byline: String
         let site: String
@@ -702,6 +712,13 @@ final class ReaderView: NSView {
     private var themeToken: SignalToken?
     /// The page the article came from: the reading page's own address, the one load it makes by itself.
     private var articleURL: URL?
+    private var article: Reader.Article?
+    private var icon: String?
+    /// How far down it's scrolled, and where to go back to once it's here again after its web process ended.
+    private var place: CGFloat = 0
+    private var returnsTo: CGFloat?
+    /// When its web process ended, in the last minute.
+    private var stops: [Date] = []
     let optionsButton = ReaderOptionsButton()
     private(set) var presence = Reader.ButtonPresence() { didSet { if presence != oldValue { optionsButton.setShown(presence.isShown) } } }
     private var topArea: NSTrackingArea?
@@ -710,6 +727,7 @@ final class ReaderView: NSView {
     /// `store`: the one the page it reads is in (its profile's, or its private window's).
     init(store: WKWebsiteDataStore) {
         webView = WKWebView(frame: .zero, configuration: Self.configuration(store: store))
+        PageHandlers.use(webView, owned: true)
 
         super.init(frame: .zero)
         WebKitPrivateAPI.setDrawsBackground(false, of: webView)
@@ -729,7 +747,10 @@ final class ReaderView: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
-    override var isFlipped: Bool { true }
+
+    isolated deinit { PageHandlers.letGo(webView) }
+
+    nonisolated override var isFlipped: Bool { true }
 
     /// ⌘+ and ⌘−: the text a step bigger or smaller (0 back to the usual), kept for every article. Returns the new
     /// choices.
@@ -825,7 +846,11 @@ final class ReaderView: NSView {
     #endif
 
     /// The page scrolled: Aa goes as you read on and comes back on the way up.
-    func scrolled(to y: CGFloat) { presence.scrolled(to: y) }
+    func scrolled(to y: CGFloat) {
+        place = y
+        returnsTo = nil
+        presence.scrolled(to: y)
+    }
 
     /// The panel opened or closed: Aa stays while it's open.
     func optionsShown(_ open: Bool) {
@@ -836,6 +861,8 @@ final class ReaderView: NSView {
     /// Auto's breath of color and Space's palettes come from `currentSpace`.
     func show(_ article: Reader.Article, from url: URL, icon: NSImage? = nil) {
         articleURL = url
+        self.article = article
+        self.icon = Reader.iconSource(icon)
         webView.navigationDelegate = self
         preferences = Reader.Preferences.saved
         let space = currentSpace?()
@@ -844,10 +871,52 @@ final class ReaderView: NSView {
         presence = Reader.ButtonPresence()
         optionsButton.setShown(true, animated: false)
         refreshButton()
-        webView.loadHTMLString(Reader.html(for: article, preferences: preferences, icon: Reader.iconSource(icon), paper: paper,
-                                           space: spaceColors, reducedMotion: Tokens.Motion.reduceMotion), baseURL: url)
+        load()
         themeToken = Brand.themeChanged.observe { [weak self] in self?.spaceDidChange() }
     }
+
+    private func html(for article: Reader.Article) -> String {
+        Reader.html(for: article, preferences: preferences, icon: icon, paper: paper, space: spaceColors, reducedMotion: Tokens.Motion.reduceMotion)
+    }
+
+    private func load() {
+        guard let article else { return }
+        webView.loadHTMLString(html(for: article), baseURL: articleURL)
+    }
+
+    /// The same article in other words, its page translated or showing its original again: put in place, at the block
+    /// you're reading.
+    func replace(_ article: Reader.Article) {
+        guard article != self.article else { return }
+        self.article = article
+        webView.runOwnScript(Self.replaceScript, asFunction: true, arguments: ["html": html(for: article)]) { [weak self] result in
+            // The article wasn't up yet.
+            if (try? result.get()) as? Bool != true { self?.load() }
+        }
+    }
+
+    private static let replaceScript = """
+    const next = new DOMParser().parseFromString(html, 'text/html');
+    const main = document.querySelector('main'), fresh = document.importNode(next.querySelector('main'), true);
+    if (!main) return false;
+    const blocks = () => [...main.querySelectorAll('h1, h2, h3, h4, h5, h6, p, li, pre, figure, table')];
+    const at = scrollY > 0 ? blocks().findIndex((el) => el.getBoundingClientRect().bottom > 0) : -1;
+    const box = at < 0 ? null : blocks()[at].getBoundingClientRect();
+    // Pictures already here are kept, so nothing moves while they'd load again.
+    const pictures = main.querySelectorAll('img'), again = fresh.querySelectorAll('img');
+    if (pictures.length === again.length) {
+      again.forEach((img, i) => { if (img.getAttribute('src') === pictures[i].getAttribute('src')) img.replaceWith(pictures[i]); });
+    }
+    main.replaceChildren(...fresh.childNodes);
+    document.documentElement.lang = next.documentElement.lang;
+    document.title = next.title;
+    const block = blocks()[at];
+    if (box && box.height && block) {
+      const now = block.getBoundingClientRect();
+      scrollBy({ top: now.top - box.top / box.height * now.height, behavior: 'instant' });
+    }
+    return true;
+    """
 
     /// Another space, or a new color for this one: the page's colors change in place, and the panel's swatches.
     private func spaceDidChange() {
@@ -926,7 +995,7 @@ final class ReaderOptionsButton: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
 
     override func layout() {
         super.layout()
@@ -1046,14 +1115,14 @@ final class ReaderOptions: FloatingPanelView {
         dismiss()
     }
 
-    /// The window grew or shrank under it: back under its button.
-    override func resize(withOldSuperviewSize oldSize: NSSize) {
+    override func placeAgain() {
         guard let place, monitor != nil else { return }
         frame.origin = place(frame.size)
     }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
+        autoresizingMask = Self.hearsResizes
         setAccessibilityLabel(String(localized: "Reader Text and Colors", comment: "View menu item: opens Reader's text size, typeface, column width and color choices."))
         let typeface = String(localized: "Typeface", comment: "VoiceOver label of the typeface choice in Reader's text and color choices.")
         let width = String(localized: "Column Width", comment: "VoiceOver label of the column width choice in Reader's text and color choices.")
@@ -1130,7 +1199,7 @@ private final class Fixed: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
     override var intrinsicContentSize: NSSize { size }
     override var fittingSize: NSSize { size }
 
@@ -1165,7 +1234,7 @@ final class ReaderSwatches: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
 
     override var intrinsicContentSize: NSSize {
         NSSize(width: Self.side * CGFloat(tiles.count) + Self.gap * CGFloat(tiles.count - 1), height: Self.side)
@@ -1265,6 +1334,23 @@ extension ReaderView: WKNavigationDelegate {
     /// The paper is on the page now: drawn clear, the Mac's classic scroll bar had no track and showed what lay behind.
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         WebKitPrivateAPI.setDrawsBackground(true, of: webView)
+        guard let returnsTo else { return }
+        self.returnsTo = nil
+        webView.runOwnScript("scrollTo({ top: \(returnsTo), behavior: 'instant' }); 0")
+    }
+
+    /// Its web process ended (memory pressure, a crash): the article again, where you were. Twice in a minute, the page
+    /// itself shows instead.
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        let now = Date()
+        stops = stops.filter { now.timeIntervalSince($0) < 60 } + [now]
+        guard stops.count < 2 else {
+            // Not inside WebKit's call: closing lets go of the web view (#305).
+            DispatchQueue.main.async { [weak self] in self?.onClose?() }
+            return
+        }
+        returnsTo = place
+        load()
     }
 
     /// Links in an article open in the page, not inside the reader.

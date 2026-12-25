@@ -47,7 +47,8 @@ class SidebarRowView: InteractiveView {
     /// Space reserved at the trailing edge for accessory buttons.
     var trailingAccessoryWidth: CGFloat { 0 }
 
-    /// Whether `layout` fades the title; false when a subclass places and fades it later (tabs, under the close button).
+    /// Whether `layout` fades the title; false when a subclass places and fades it later (tabs, under the close button,
+    /// and folders, before the chevron).
     var fadesTitleInLayout: Bool { true }
 
     /// From the row's edge to its icon.
@@ -79,7 +80,10 @@ class SidebarRowView: InteractiveView {
             frame.origin.x = bounds.width - frame.maxX
             view.frame = frame
         }
+        didMirror()
     }
+    /// What sits on an icon's corner goes back on it: icons move in the mirror image but aren't turned round.
+    func didMirror() {}
 
     override func layout() {
         beginLayout()
@@ -164,6 +168,20 @@ class SidebarRowView: InteractiveView {
         for view in fadingViews { (animated ? view.animator() : view).alphaValue = visible }
     }
 
+    // MARK: Typing a name
+
+    /// Whether typing ended with a key (Return, Tab), not because another view is taking the keyboard.
+    static func endedByKey(_ ended: Notification) -> Bool {
+        (ended.userInfo?[NSText.movementUserInfoKey] as? Int).map { $0 != NSTextMovement.other.rawValue } ?? false
+    }
+
+    /// The keyboard once a name is typed. `toPage`: back to the page, as after the command bar; not while another view
+    /// is taking it, or the page would never hear that it lost it.
+    func giveKeyboardBack(toPage: Bool) {
+        window?.makeFirstResponder(window?.contentView)
+        if toPage { (window?.windowController as? BrowserWindowController)?.commandBarRestoreFocus() }
+    }
+
     // MARK: Used again
 
     /// Set while a row set aside by the list is set up for its next place: nothing on it turns into place.
@@ -196,7 +214,7 @@ final class SelectionCardView: NSView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
     override func layout() {
@@ -357,10 +375,32 @@ final class TabRowView: SidebarRowView, NSTextFieldDelegate {
     /// isn't on the button.
     private func placed(_ event: NSEvent, on button: IconButton) -> NSEvent {
         guard !button.bounds.contains(button.convert(event.locationInWindow, from: nil)) else { return event }
-        let middle = button.convert(NSPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
-        return NSEvent.mouseEvent(with: .leftMouseUp, location: middle, modifierFlags: event.modifierFlags,
-                                  timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window?.windowNumber ?? 0,
-                                  context: nil, eventNumber: 0, clickCount: 1, pressure: 0) ?? event
+        return click(at: NSPoint(x: button.frame.midX, y: button.frame.midY), modifiers: event.modifierFlags) ?? event
+    }
+
+    /// A click at `point` (own coordinates), for a press with no place of its own.
+    private func click(at point: NSPoint, modifiers: NSEvent.ModifierFlags) -> NSEvent? {
+        NSEvent.mouseEvent(with: .leftMouseUp, location: convert(point, to: nil), modifierFlags: modifiers,
+                           timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window?.windowNumber ?? 0,
+                           context: nil, eventNumber: 0, clickCount: 1, pressure: 0)
+    }
+
+    /// VoiceOver and the keyboard press a split's row on the page you're in, else its first.
+    override func accessibilityPerformPress() -> Bool {
+        guard isSplit else { return super.accessibilityPerformPress() }
+        // From the keyboard, ⇧ picks rows as it does on any other.
+        return press(part: focusedHalf, modifiers: hasKeyboardFocus ? NSApp.currentEvent?.modifierFlags ?? [] : [])
+    }
+
+    /// Presses one part of the row (`half(at:)`'s numbering), as a click in its middle does.
+    private func press(part: Int, modifiers: NSEvent.ModifierFlags = []) -> Bool {
+        layoutSubtreeIfNeeded()
+        let spans = partSpans, place = extraCount == 0 && partnerLeads ? 1 - part : part
+        guard isEnabled, let onClick, spans.indices.contains(place) else { return false }
+        let along = (spans[place].start + spans[place].end) / 2
+        guard let event = click(at: iconOnly ? NSPoint(x: bounds.midX, y: along) : NSPoint(x: along, y: bounds.midY), modifiers: modifiers) else { return false }
+        onClick(event)
+        return true
     }
 
     /// The speaker's glyph: the ×'s symbol size and weight, centered on the speaker's body so playing and muted share one place.
@@ -448,8 +488,12 @@ final class TabRowView: SidebarRowView, NSTextFieldDelegate {
 
     /// The page being renamed: in a row of several pages, the one whose part was double-clicked.
     private(set) var renamingPage: Tab?
+    /// The pinned page being renamed, kept from the start: the row's split can change while you type. Nil for a tab.
+    private(set) var renamingBookmarkID: UUID?
     /// Which part's name is being edited (`half(at:)`'s numbering).
     private(set) var renamingPart = 0
+    /// The name the field opened with: left as it was, nothing is renamed.
+    private var nameBefore = ""
 
     /// Double-click: the title becomes a field, the whole name selected. Return keeps it, Escape doesn't. In a row of
     /// several pages, the part at `point` (or `part`, or `page`'s part): the field takes that part's title, its icon
@@ -459,9 +503,12 @@ final class TabRowView: SidebarRowView, NSTextFieldDelegate {
         let index = point.map(half(at:)) ?? part ?? page.flatMap { page in pages.firstIndex { $0 === page } } ?? 0
         renamingPart = partTitles.indices.contains(index) && (index == 0 || isSplit) ? index : 0
         let label = partTitles[renamingPart]
-        renamingPage = renamingPart == 0 ? tab : pages.indices.contains(renamingPart) ? pages[renamingPart] : nil
+        let other = parts.indices.contains(renamingPart - 1) ? parts[renamingPart - 1] : nil
+        renamingPage = renamingPart == 0 ? tab : other?.page
+        renamingBookmarkID = renamingPart == 0 ? pinnedBookmarkID : other?.bookmarkID
         let field = PlainTextField(font: label.font ?? Tokens.Font.body(), placeholder: String(localized: "Name", comment: "Placeholder of the field that renames a tab, in its sidebar row."))
-        field.stringValue = label.stringValue
+        // Away from its page, the pin's own name, not the title of the page it's on.
+        field.stringValue = renamingPart == 0 ? pinName ?? label.stringValue : label.stringValue
         // The row's ink, so the name doesn't change color as you edit it.
         field.textColor = Brand.Theme.for(self).rowInk
         field.delegate = self
@@ -469,6 +516,7 @@ final class TabRowView: SidebarRowView, NSTextFieldDelegate {
         label.isHidden = true
         addSubview(field)
         renameField = field
+        nameBefore = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         // The whole row is the name while you edit it: no close or audio button in the way.
         refreshAccessories()
         needsLayout = true
@@ -477,7 +525,7 @@ final class TabRowView: SidebarRowView, NSTextFieldDelegate {
         field.currentEditor()?.selectAll(nil)
     }
 
-    private func endRename(commit: Bool) {
+    private func endRename(commit: Bool, toPage: Bool = true) {
         guard let field = renameField else { return }
         renameField = nil
         let name = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -488,10 +536,11 @@ final class TabRowView: SidebarRowView, NSTextFieldDelegate {
         ([divider] + (extraViews ?? []).map(\.divider)).forEach { $0.alphaValue = 1 }
         applyFreshness()
         refreshAccessories()
-        if commit { onRename?(name) }
+        if commit, name != nameBefore { onRename?(name) }
         renamingPage = nil
+        renamingBookmarkID = nil
         renamingPart = 0
-        window?.makeFirstResponder(window?.contentView)
+        giveKeyboardBack(toPage: toPage)
     }
 
     /// Each part's icon and title, in `half(at:)`'s order.
@@ -520,13 +569,13 @@ final class TabRowView: SidebarRowView, NSTextFieldDelegate {
 
     /// A live folder's page: not loaded, its button takes it out of the folder, as a second click does in Arc.
     var removesWhenUnloaded = false { didSet { if oldValue != removesWhenUnloaded { refreshAccessories() } } }
-    private var removes: Bool { removesWhenUnloaded && !closesInPart && isBookmark && isUnloaded }
+    /// Whether the × is Remove from Live Folder now.
+    var removes: Bool { removesWhenUnloaded && !isSplit && isBookmark && isUnloaded }
 
-    /// A pinned tab showing a different page from its pinned one: the close button takes it back instead.
+    /// The row's own page shows a different one from its pinned page: its × takes it back instead.
     var isAway = false {
         didSet {
             guard oldValue != isAway else { return }
-            closeButton.symbol = isAway ? "arrow.uturn.backward" : "xmark"
             awayMark.isHidden = !isAway
             pinLabel.isHidden = !isAway
             refreshAccessories()
@@ -535,15 +584,27 @@ final class TabRowView: SidebarRowView, NSTextFieldDelegate {
     }
 
     /// Always there while a pinned tab is away from its page: a short slanted stroke, the ribbon's own slant,
-    /// between the icon and the title, so you can tell at a glance it isn't on its pinned page.
-    private lazy var awayMark: CAShapeLayer = {
-        let mark = CAShapeLayer()
-        mark.lineWidth = 1.6
-        mark.lineCap = .round
-        mark.fillColor = nil
+    /// between the icon and the title, so you can tell at a glance it isn't on its pinned page. A view, so it's mirrored
+    /// and fades with the names.
+    private lazy var awayMark: NSView = {
+        let mark = NSView(frame: NSRect(x: 0, y: 0, width: 6, height: 11))
+        mark.wantsLayer = true
+        awayStroke.frame = mark.bounds
+        mark.layer?.addSublayer(awayStroke)
         mark.isHidden = true
-        layer?.addSublayer(mark)
+        addSubview(mark)
         return mark
+    }()
+    private lazy var awayStroke: CAShapeLayer = {
+        let stroke = CAShapeLayer()
+        stroke.lineWidth = 1.6
+        stroke.lineCap = .round
+        stroke.fillColor = nil
+        let path = CGMutablePath()
+        path.move(to: CGPoint(x: 5, y: 10))
+        path.addLine(to: CGPoint(x: 1, y: 1))
+        stroke.path = path
+        return stroke
     }()
     /// A pinned page none of whose pages is running (never opened, put to sleep, or not loaded yet since Zigzag
     /// reopened): no open card and no unload button, the way a pinned page that was never opened looks (#205).
@@ -570,6 +631,8 @@ final class TabRowView: SidebarRowView, NSTextFieldDelegate {
         var icon: NSImage? = nil
         /// The pinned page this part stands for while its page isn't running; nil for a tab's part.
         var bookmarkID: UUID? = nil
+        /// Its page moved on from its pinned one (`isAway`).
+        var isAway = false
     }
     /// The pinned page of this row, while it shows as a pinned row or split.
     var pinnedBookmarkID: UUID?
@@ -652,6 +715,8 @@ final class TabRowView: SidebarRowView, NSTextFieldDelegate {
     static func iconOnlyHeight(side: CGFloat, pages: Int) -> CGFloat { side * CGFloat(max(1, pages)) + Tokens.Sidebar.foldedGap * CGFloat(max(0, pages - 1)) }
 
     private func layoutIconOnly() {
+        // The open sidebar gives a narrow part of a group the small chip.
+        styleClose(chip: false)
         let side = Tokens.Sidebar.foldedTile, size = Tokens.Sidebar.favicon
         let scale = window?.backingScaleFactor ?? 2
         func pixel(_ v: CGFloat) -> CGFloat { (v * scale).rounded() / scale }
@@ -666,7 +731,7 @@ final class TabRowView: SidebarRowView, NSTextFieldDelegate {
         if isAway { pinLabel.isHidden = true; awayMark.isHidden = true }
         partWash?.isHidden = true
         // The line the × is on: the page pointed at, else the one you're in.
-        let closeLine = closesPart ? (extraCount == 0 && partnerLeads ? 1 - closePart : closePart) : pieces.count - 1
+        let closeLine = isSplit && extraCount == 0 && partnerLeads ? 1 - closePart : closePart
         var edges: [CGFloat] = []
         for (i, piece) in pieces.enumerated() {
             let top = CGFloat(i) * (side + Tokens.Sidebar.foldedGap)
@@ -681,11 +746,25 @@ final class TabRowView: SidebarRowView, NSTextFieldDelegate {
                 let closes = !closeButton.isHidden && i == closeLine
                 if closes { closeButton.frame.origin = NSPoint(x: bounds.width - Self.buttonEdge - button.width, y: pixel(top + (side - button.height) / 2)) }
                 let x = piece.icon.frame.maxX + Self.titleOffset
-                let end = closes ? closeButton.frame.minX - Self.buttonGap : bounds.width - Self.inset
-                piece.title.isHidden = false
-                piece.title.frame = NSRect(x: x, y: top + piece.title.centeredY(in: side), width: max(0, end - x), height: piece.title.lineHeight)
+                var end = closes ? closeButton.frame.minX - Self.buttonGap : bounds.width - Self.inset
                 // Clear of the ×'s place, shown or not, as on a row of one page.
-                placePartGlyph(index, (before: bounds.width - Self.buttonEdge - button.width - Self.buttonGap, end: nil))
+                var glyphEnd = bounds.width - Self.buttonEdge - button.width - Self.buttonGap
+                if index == 0, showsNumber, let hint = numberHint {
+                    // On the line of the row's own page, which the number opens.
+                    let height = NumberHintView.height
+                    hint.frame = NSRect(x: bounds.width - Self.buttonEdge - hint.width, y: pixel(top + (side - height) / 2), width: hint.width, height: height)
+                    end = hint.frame.minX - Self.buttonGap
+                    glyphEnd = min(glyphEnd, end)
+                }
+                let field = index == renamingPart ? renameField : nil
+                piece.title.isHidden = field != nil
+                piece.title.frame = NSRect(x: x, y: top + piece.title.centeredY(in: side), width: max(0, end - x), height: piece.title.lineHeight)
+                if let field {
+                    // On the title's line, so the name doesn't move as editing starts.
+                    let height = ceil(field.intrinsicContentSize.height)
+                    field.frame = NSRect(x: x, y: piece.title.frame.midY - height / 2, width: max(0, bounds.width - Self.inset - x), height: height)
+                }
+                placePartGlyph(index, field != nil ? nil : (before: glyphEnd, end: nil))
                 piece.title.fadeTail()
             } else {
                 placePartGlyph(index, nil)
@@ -760,12 +839,8 @@ final class TabRowView: SidebarRowView, NSTextFieldDelegate {
     /// How many parts the row is split into: one, two halves, or a tile group's three or four.
     private var segmentCount: Int { isSplit ? 2 + extraCount : 1 }
 
-    /// A row of several pages, tabs or pinned, whose × closes one page (#404): the part pointed at, else the one you're in.
-    var closesPart: Bool { isSplit && !isAway }
     /// The part under the pointer, in `half(at:)`'s numbering; nil while it's elsewhere.
     private var pointedPart: Int? { didSet { if oldValue != pointedPart { stateDidChange(animated: false); needsLayout = true } } }
-    /// Whether the × sits in one part of the row, which it closes: the part under the pointer, or the one you're in.
-    private var closesInPart: Bool { closesPart && isSplit }
     /// Whether a part has room for the × at its end beside its centered icon (always, with its title showing).
     private func closeFitsBesideIcon(part: Int) -> Bool {
         if showsPartTitles { return true }
@@ -794,20 +869,24 @@ final class TabRowView: SidebarRowView, NSTextFieldDelegate {
         wash.frame = NSRect(x: span.start + inset, y: inset, width: max(0, span.end - span.start - inset * 2), height: bounds.height - inset * 2)
         wash.isHidden = false
     }
-    /// The part the × is on, in `half(at:)`'s numbering.
+    /// The part the × is on, in `half(at:)`'s numbering: in a row of several pages, tabs or pinned, it closes one page
+    /// (#404), the one pointed at, else the one you're in.
     var closePart: Int {
-        guard closesPart, isSplit else { return 0 }
+        guard isSplit else { return 0 }
         if let voicedPart { return voicedPart }
         if let pointedPart, pointedPart < segmentCount { return pointedPart }
         if isSelected { return min(focusedHalf, segmentCount - 1) }
         return extraCount == 0 && partnerLeads ? 0 : segmentCount - 1
     }
-    /// The page the × closes: one part's with `closesPart` (nil for a pinned part that isn't open), else the row's own.
+    /// The page the × closes: nil for a pinned page that isn't open.
     var closingPage: Tab? {
-        guard closesPart else { return tab }
         let pages = [tab, partner] + extraPages
         return pages.indices.contains(closePart) ? pages[closePart] : nil
     }
+    /// Whether each page is away from its pinned one, in `half(at:)`'s order.
+    var awayParts: [Bool] { [isAway] + parts.map(\.isAway) }
+    /// Whether the × is on a page away from its pinned one, and so is Back to Pinned Page.
+    var closingAway: Bool { awayParts.indices.contains(closePart) && awayParts[closePart] }
     /// Whether the part's page has a × of its own: a tab always, a pinned page while it's loaded, as on its own row.
     private func partCloses(_ page: Tab?) -> Bool {
         guard let page else { return false }
@@ -823,6 +902,8 @@ final class TabRowView: SidebarRowView, NSTextFieldDelegate {
     /// The part of a split or tile group the pointer moved onto, for the edge sidebar's preview.
     var onHoverPart: ((Tab?) -> Void)?
     private var reportedPart: Int?
+    /// Something about one of the row's pages changed, and the row shows it.
+    var onPageChange: (() -> Void)?
     /// The page under the pointer: the part of a split or tile group, or the row's own page.
     var pageUnderPointer: Tab? {
         guard let window else { return tab }
@@ -861,7 +942,7 @@ final class TabRowView: SidebarRowView, NSTextFieldDelegate {
 
     /// A tap at `point` (own coordinates): the row's buttons show as if hovered, on the part tapped.
     func touchReveal(at point: NSPoint) {
-        if closesPart, isSplit, bounds.contains(point) { pointedPart = half(at: point) }
+        if isSplit, bounds.contains(point) { pointedPart = half(at: point) }
         touchRevealed = true
         var area: NSView? = superview
         while let current = area, !(current is SidebarView) { area = current.superview }
@@ -881,7 +962,7 @@ final class TabRowView: SidebarRowView, NSTextFieldDelegate {
     override func refreshHover(at windowPoint: NSPoint? = nil) {
         let was = isHovered
         super.refreshHover(at: windowPoint)
-        guard closesPart, !touchRevealed, let window else { return }
+        guard isSplit, !touchRevealed, let window else { return }
         if isHovered, Self.heldButtons() == 0 {
             pointedPart = half(at: convert(windowPoint ?? Self.pointer(in: window), from: nil))
         } else if was, !isHovered {
@@ -892,7 +973,7 @@ final class TabRowView: SidebarRowView, NSTextFieldDelegate {
     private func trackPointer(_ event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
         let part = isSplit && bounds.contains(point) ? half(at: point) : nil
-        pointedPart = closesPart ? part : nil
+        pointedPart = part
         guard part != reportedPart else { return }
         reportedPart = part
         onHoverPart?(part == nil ? nil : page(at: point))
@@ -915,8 +996,8 @@ final class TabRowView: SidebarRowView, NSTextFieldDelegate {
 
     private func layoutDropHalf() {
         let inset = Tokens.Metric.dropInset
-        // With the icons alone the pages stack (#737), so the part a drop takes is the upper or the lower one.
-        let frame = iconOnly
+        // In the folded column, widened too, the pages stack (#737): the part a drop takes is the upper or the lower one.
+        let frame = iconOnly || stacksTitles
             ? NSRect(x: inset, y: splitDropSide == 0 ? inset : bounds.midY, width: bounds.width - inset * 2, height: bounds.height / 2 - inset)
             : NSRect(x: splitDropSide == 0 ? inset : bounds.midX, y: inset, width: bounds.width / 2 - inset, height: bounds.height - inset * 2)
         Tokens.Motion.withoutAnimation { dropHalf.frame = frame }
@@ -1039,7 +1120,7 @@ final class TabRowView: SidebarRowView, NSTextFieldDelegate {
     func configure(parts new: [Part]) {
         let new = Array(new.prefix(3))
         let samePages = new.count == parts.count && zip(new, parts).allSatisfy { $0.page === $1.page }
-        guard !samePages || zip(new, parts).contains(where: { $0.name != $1.name || $0.icon !== $1.icon }) else { return }
+        guard !samePages || zip(new, parts).contains(where: { $0.name != $1.name || $0.icon !== $1.icon || $0.isAway != $1.isAway }) else { return }
         parts = new
         if !samePages {
             partTokens = new.enumerated().compactMap { i, part in
@@ -1047,6 +1128,7 @@ final class TabRowView: SidebarRowView, NSTextFieldDelegate {
                     // `.webView`: it went to sleep or woke, which its icon shows.
                     guard change == .title || change == .favicon || change == .loading || change == .url || change == .audio || change == .capture || change == .webView || change == .developer else { return }
                     if i == 0 { self?.refreshPartner() } else { self?.refreshExtras() }
+                    self?.onPageChange?()
                 }
             }
         }
@@ -1096,15 +1178,6 @@ final class TabRowView: SidebarRowView, NSTextFieldDelegate {
         let names = [title.stringValue, partnerTitle.stringValue] + extraTitles
         setAccessibilityLabel(!isSplit ? title.stringValue : String(localized: "Split view: \(Words.list(names))", comment: "Accessibility label of a split view's row in the sidebar: its pages' titles, as a list (“Split view: Wikipedia, Example and Google”)."))
         // What VoiceOver says after the name: the tab you're on, and whether either page is playing or muted.
-        func sound(_ tab: Tab?, _ name: String?) -> String? {
-            if tab?.isMuted == true {
-                return name.map { String(localized: "\($0) muted", comment: "Spoken by VoiceOver after a tab row's name, for one page of a split: that page's title, then that it's muted.") }
-                    ?? String(localized: "muted", comment: "Spoken by VoiceOver after a tab row's name: the tab is muted.")
-            }
-            guard tab?.isPlayingAudio == true else { return nil }
-            return name.map { String(localized: "\($0) playing audio", comment: "Spoken by VoiceOver after a tab row's name, for one page of a split: that page's title, then that it plays sound.") }
-                ?? String(localized: "playing audio", comment: "Spoken by VoiceOver after a tab row's name: the tab plays sound.")
-        }
         let split = isSplit
         let development = showsDeveloperMode ? DeveloperTool.modeName : nil
         // Its page isn't running.
@@ -1113,17 +1186,40 @@ final class TabRowView: SidebarRowView, NSTextFieldDelegate {
             ? String(localized: "needs your answer", comment: "Spoken by VoiceOver after a tab row's name: a question is waiting for that page.")
             : nil
         let unread = isUnread ? String(localized: "unread", comment: "Spoken by VoiceOver after the name of a live folder's page in the sidebar: it hasn't been opened yet.") : nil
-        let capture = tab?.holdsCapture == true ? String(localized: "using the camera or microphone", comment: "Spoken by VoiceOver after a tab row's name: the tab's page holds the camera or the microphone, muted or not.") : nil
+        let capture = Self.captureWords(for: tab)
         let separator = String(localized: "accessibility.state-separator", defaultValue: ", ", comment: "Separates the states VoiceOver reads after a tab row's name, like “current tab, playing audio”.")
         // Which page an AI app is in, or was given: in a split by its title.
         let marks: [String] = zip(aiMarks, names).compactMap { mark, name in mark.map { Self.words(for: $0, page: split ? name : nil) } }
         let given: String? = marks.isEmpty ? nil : marks.joined(separator: separator)
-        let state = ([isSelected ? String(localized: "current tab", comment: "Spoken by VoiceOver after a tab row's name: it's the tab you're on.") : nil, unread, unloaded, development, waiting, capture, given, sound(tab, split ? title.stringValue : nil), sound(partner, partnerTitle.stringValue)]
-            + zip(extraPages, extraTitles).map { sound($0, $1) })
+        let state = ([isSelected ? String(localized: "current tab", comment: "Spoken by VoiceOver after a tab row's name: it's the tab you're on.") : nil, unread, unloaded, development, waiting, capture, given, Self.soundWords(for: tab, page: split ? title.stringValue : nil), Self.soundWords(for: partner, page: partnerTitle.stringValue)]
+            + zip(extraPages, extraTitles).map { Self.soundWords(for: $0, page: $1) })
             .compactMap { $0 }.joined(separator: separator)
         setAccessibilityValue(state.isEmpty ? nil : state)
         setAccessibilitySelected(isSelected)
-        refreshCloseActions()
+        refreshPageActions()
+    }
+
+    /// What VoiceOver says of a page using the camera or microphone, nil when it uses neither.
+    static func captureWords(for tab: Tab?) -> String? {
+        guard tab?.holdsCapture == true else { return nil }
+        return String(localized: "using the camera or microphone", comment: "Spoken by VoiceOver after a tab row's name: the tab's page holds the camera or the microphone, muted or not.")
+    }
+
+    /// The device on the icon of a page with no title beside it.
+    static func captureMark(for tab: Tab?) -> FaviconView.BadgeMark? {
+        guard let tab, tab.holdsCapture else { return nil }
+        return tab.isUsingCamera ? .camera : .microphone
+    }
+
+    /// What VoiceOver says of a page playing sound or muted, nil when it's neither; `page`: its title, in a split.
+    static func soundWords(for tab: Tab?, page: String?) -> String? {
+        if tab?.isMuted == true {
+            return page.map { String(localized: "\($0) muted", comment: "Spoken by VoiceOver after a tab row's name, for one page of a split: that page's title, then that it's muted.") }
+                ?? String(localized: "muted", comment: "Spoken by VoiceOver after a tab row's name: the tab is muted.")
+        }
+        guard tab?.isPlayingAudio == true else { return nil }
+        return page.map { String(localized: "\($0) playing audio", comment: "Spoken by VoiceOver after a tab row's name, for one page of a split: that page's title, then that it plays sound.") }
+            ?? String(localized: "playing audio", comment: "Spoken by VoiceOver after a tab row's name: the tab plays sound.")
     }
 
     /// What VoiceOver says of a page with an AI mark; `page`: its title, in a split.
@@ -1141,14 +1237,23 @@ final class TabRowView: SidebarRowView, NSTextFieldDelegate {
     /// The part VoiceOver's close action is for, while it runs.
     private var voicedPart: Int?
 
-    /// VoiceOver closes each page of a split with its own action, as its part's × does.
-    private func refreshCloseActions() {
-        guard closesPart else { setAccessibilityCustomActions(nil); return }
+    /// VoiceOver goes to each page of a split with its own action, and closes it, or takes it back to its pinned page, as
+    /// its part's × does.
+    private func refreshPageActions() {
+        guard isSplit else { setAccessibilityCustomActions(nil); return }
         let pages = [tab, partner] + extraPages
-        let names = partTitles.map(\.stringValue)
-        let actions = pages.indices.compactMap { i -> NSAccessibilityCustomAction? in
+        let names = partTitles.map(\.stringValue), away = awayParts
+        let going = names.prefix(pages.count).enumerated().map { i, name in
+            NSAccessibilityCustomAction(name: String(localized: "Go to \(name)", comment: "VoiceOver action on a split view's row in the sidebar: goes to one page of it. The name is that page's title.")) { [weak self] in
+                self?.press(part: i) ?? false
+            }
+        }
+        let closing = pages.indices.compactMap { i -> NSAccessibilityCustomAction? in
             guard partCloses(pages[i]), names.indices.contains(i) else { return nil }
-            let name = pages[i]?.bookmarkID != nil
+            let pin = i == 0 ? pinName ?? names[i] : names[i]
+            let name = away[i]
+                ? String(localized: "\(pin): Back to Pinned Page", comment: "VoiceOver action on a split view's row in the sidebar, for one pinned page of it that moved on to another page: goes back to its pinned one. The name is the pinned page's.")
+                : pages[i]?.bookmarkID != nil
                 ? String(localized: "Unload \(names[i])", comment: "VoiceOver action on a split view's row in the sidebar: unloads one pinned page of it. The name is that page's title.")
                 : String(localized: "Close \(names[i])", comment: "VoiceOver action on a split view's row in the sidebar: closes one page of it. The name is that page's title.")
             return NSAccessibilityCustomAction(name: name) { [weak self] in
@@ -1159,7 +1264,7 @@ final class TabRowView: SidebarRowView, NSTextFieldDelegate {
                 return true
             }
         }
-        setAccessibilityCustomActions(actions)
+        setAccessibilityCustomActions(going + closing)
     }
 
     /// Which page the point is over: 0 for this row's own, 1 for its partner, 2 and 3 for a tile group's others.
@@ -1243,6 +1348,7 @@ final class TabRowView: SidebarRowView, NSTextFieldDelegate {
     override func resetForReuse() {
         super.resetForReuse()
         onHoverPart = nil
+        onPageChange = nil
         if !parts.isEmpty { configure(parts: []) }
         partTokens = []
         token = nil
@@ -1280,7 +1386,9 @@ final class TabRowView: SidebarRowView, NSTextFieldDelegate {
 
     private func tabChanged(_ change: Tab.Change) {
         switch change {
-        case .title, .url, .favicon, .loading, .audio, .capture, .themeColor, .webView, .activity, .developer: refresh()
+        case .title, .url, .favicon, .loading, .audio, .capture, .themeColor, .webView, .activity, .developer:
+            refresh()
+            onPageChange?()
         default: break
         }
     }
@@ -1378,8 +1486,8 @@ final class TabRowView: SidebarRowView, NSTextFieldDelegate {
         title.textColor = inked(part: 0)
         partnerTitle.textColor = inked(part: 1)
         extraViews?.enumerated().forEach { $1.title.textColor = inked(part: $0 + 2) }
-        dropHalf.color = Tokens.Color.accent.withAlphaComponent(Tokens.Color.dropAlpha)
-        dropHalf.layer?.borderColor = cgColor(Tokens.Color.accent.withAlphaComponent(Tokens.Color.dropEdgeAlpha))
+        dropHalf.color = theme.accent.withAlphaComponent(Tokens.Color.dropAlpha)
+        dropHalf.layer?.borderColor = cgColor(theme.accent.withAlphaComponent(Tokens.Color.dropEdgeAlpha))
     }
 
     /// Which of its buttons and marks show.
@@ -1387,14 +1495,14 @@ final class TabRowView: SidebarRowView, NSTextFieldDelegate {
         // A pinned tab you're on stays clean, as Arc's does: its button (unload, or back to its page) comes with the
         // pointer. A plain tab you're on keeps its close button in view.
         let hovering = isHovered || touchRevealed
-        let pointing = closesInPart ? hovering && pointedPart != nil : hovering
+        let pointing = isSplit ? hovering && pointedPart != nil : hovering
         // A part too narrow for its icon and the × beside it keeps its icon until you point at it.
-        let resting = isSelected && !isBookmark && (!closesInPart || closeFitsBesideIcon(part: closePart))
+        let resting = isSelected && !isBookmark && (!isSplit || closeFitsBesideIcon(part: closePart))
         // In a split, each part's × is that page's own: none on a pinned part that isn't loaded.
-        let unloaded = closesInPart ? !partCloses(closingPage) : isBookmark && isUnloaded
+        let unloaded = isSplit ? !partCloses(closingPage) : isBookmark && isUnloaded
         // Icons alone, no ×; stacked with titles (the column widened), each page's own on its line.
         let showClose = (pointing || resting) && !isLifted && (!unloaded || removes) && renameField == nil && number == nil && (!iconOnly || stacksTitles)
-        if closesPart, closeButton.isHidden == showClose { needsLayout = true }
+        if isSplit, closeButton.isHidden == showClose { needsLayout = true }
         closeButton.isHidden = !showClose
         // A split's glyphs show as they're placed, in the parts with titles (`placePartGlyph`).
         if !isSplit || shownMark(0) == nil { givenButton.isHidden = shownMark(0) == nil || iconOnly }
@@ -1410,6 +1518,7 @@ final class TabRowView: SidebarRowView, NSTextFieldDelegate {
             captureDot?.isHidden = !showsCapture
             needsLayout = true
         }
+        icon.capture = iconOnly && !isSplit ? Self.captureMark(for: tab) : nil
         // Hidden again once the last tab under it leaves (#526).
         madeNestedButton?.isHidden = !showsNested
     }
@@ -1417,9 +1526,11 @@ final class TabRowView: SidebarRowView, NSTextFieldDelegate {
     private func refreshAccessories() {
         shownMarks = aiMarks
         showAccessories()
-        let closesPinned = closesInPart ? closingPage?.bookmarkID != nil : isBookmark
+        let closesPinned = isSplit ? closingPage?.bookmarkID != nil : isBookmark
+        let goesBack = closingAway
+        closeButton.symbol = goesBack ? "arrow.uturn.backward" : "xmark"
         closeButton.toolTip = removes ? String(localized: "Remove from Live Folder", comment: "Tooltip of a button on a row of a live folder in the sidebar, when its page isn't loaded. Takes the page out of the folder for good.")
-            : isAway ? String(localized: "Back to Pinned Page", comment: "Tooltip of a button on a tab's row in the sidebar. The pinned tab wandered off; this goes back to its page.")
+            : goesBack ? String(localized: "Back to Pinned Page", comment: "Tooltip of a button on a tab's row in the sidebar. The pinned tab wandered off; this goes back to its page.")
             : closesPinned ? String(localized: "Unload Page", comment: "Tooltip of a button on a tab's row in the sidebar. Unloads a pinned tab's page; the pin stays.")
             : String(localized: "Close Tab", comment: "Tooltip of a button on a tab's row in the sidebar.")
         audioButton.isHidden = !showsAudio || renameField != nil
@@ -1494,8 +1605,10 @@ final class TabRowView: SidebarRowView, NSTextFieldDelegate {
         let height = ceil(field.intrinsicContentSize.height)
         // On the title's line, so the name doesn't move as editing starts.
         let y = title.frame.midY - height / 2
+        // Away from its page, the row's name starts with the pin's.
+        let ownStart = isAway && renamingPart == 0 ? pinLabel.frame.minX : title.frame.minX
         guard isSplit else {
-            let x = title.frame.minX
+            let x = ownStart
             field.frame = NSRect(x: x, y: y, width: max(0, bounds.width - x - Self.inset), height: height)
             return
         }
@@ -1505,10 +1618,11 @@ final class TabRowView: SidebarRowView, NSTextFieldDelegate {
         // The part as laid out: from where its title starts to the end of its span, short of the next part.
         let spans = partSpans
         let span = spans.first { $0.start <= icon.frame.midX && icon.frame.midX < $0.end } ?? (0, bounds.width)
-        let roomy = label.frame.width > 0 && span.end - label.frame.minX >= 48
+        let start = renamingPart == 0 ? ownStart : label.frame.minX
+        let roomy = label.frame.width > 0 && span.end - start >= 48
         if roomy {
             let end = span.end >= bounds.width - 1 ? bounds.width - Self.inset : span.end - Self.buttonEdge / 2
-            field.frame = NSRect(x: label.frame.minX, y: y, width: max(0, end - label.frame.minX), height: height)
+            field.frame = NSRect(x: start, y: y, width: max(0, end - start), height: height)
             return
         }
         // Too narrow for a name: for now the row is this page's alone, its icon where a tab's is, the field after it.
@@ -1519,7 +1633,7 @@ final class TabRowView: SidebarRowView, NSTextFieldDelegate {
         field.frame = NSRect(x: x, y: y, width: max(0, bounds.width - x - Self.inset), height: height)
     }
 
-    func controlTextDidEndEditing(_ obj: Notification) { endRename(commit: true) }
+    func controlTextDidEndEditing(_ obj: Notification) { endRename(commit: true, toPage: Self.endedByKey(obj)) }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
         if selector == #selector(NSResponder.cancelOperation(_:)) { endRename(commit: false); return true }
@@ -1530,7 +1644,7 @@ final class TabRowView: SidebarRowView, NSTextFieldDelegate {
         super.stateDidChange(animated: animated)
         // Pointing at one part of a split, that part is lit (`partWash`), not the whole row. Stacked in the column, its
         // pages light as one, as a split favorite's do.
-        if closesInPart, !iconOnly, pointedPart != nil, isHovered, !isSelected, !isMarked, !isPressed, !isLifted {
+        if isSplit, !iconOnly, pointedPart != nil, isHovered, !isSelected, !isMarked, !isPressed, !isLifted {
             layer?.set(backgroundColor: nil, animated: false)
         }
         refreshTitleColor()
@@ -1552,20 +1666,15 @@ final class TabRowView: SidebarRowView, NSTextFieldDelegate {
             let nameWidth = pinName == nil ? 0 : min(pinLabel.inkWidth, floor(room * 0.4))
             pinLabel.frame = NSRect(x: title.frame.minX, y: title.frame.minY, width: nameWidth + Label.inset * 2, height: title.frame.height)
             pinLabel.frame.origin.x -= Label.inset
-            pinLabel.isHidden = nameWidth == 0
+            // While the pin's name is typed, the field has its place, the mark's and the title's.
+            let renaming = renameField != nil && renamingPart == 0
+            pinLabel.isHidden = nameWidth == 0 || renaming
             let shift = nameWidth > 0 ? nameWidth + Tokens.Space.x1 : 0
             title.frame.origin.x += shift
             title.frame.size.width = max(0, title.frame.width - shift)
-            let x = title.frame.minX
-            let h: CGFloat = 11
-            Tokens.Motion.withoutAnimation {
-                awayMark.frame = CGRect(x: x, y: (bounds.height - h) / 2, width: 6, height: h)
-                let path = CGMutablePath()
-                path.move(to: CGPoint(x: 5, y: isFlipped ? 1 : h - 1))
-                path.addLine(to: CGPoint(x: 1, y: isFlipped ? h - 1 : 1))
-                awayMark.path = path
-                awayMark.strokeColor = cgColor(Tokens.Color.textTertiary)
-            }
+            awayMark.isHidden = renaming
+            awayMark.frame.origin = NSPoint(x: title.frame.minX, y: (bounds.height - awayMark.frame.height) / 2)
+            Tokens.Motion.withoutAnimation { awayStroke.strokeColor = cgColor(Tokens.Color.textTertiary) }
             title.frame.origin.x += 6 + Tokens.Space.x1
             title.frame.size.width = max(0, title.frame.width - 6 - Tokens.Space.x1)
         }
@@ -1583,6 +1692,11 @@ final class TabRowView: SidebarRowView, NSTextFieldDelegate {
         }
         layoutRenameField()
         layoutTitleFade()
+    }
+
+    override func didMirror() {
+        let speakers = [(icon, audioButton), (partnerIcon, partnerAudioButton)] + (extraViews ?? []).map { ($0.icon, $0.audio) }
+        for (icon, speaker) in speakers where !speaker.isHidden && SpeakerBadge.isBadge(speaker) { SpeakerBadge.place(speaker, on: icon) }
     }
 
     /// The title fades right before the leftmost trailing control covering it, and at its own end otherwise, with the
@@ -1603,9 +1717,9 @@ final class TabRowView: SidebarRowView, NSTextFieldDelegate {
                 let blocker: NSView?
                 if let audio, !audio.isHidden, !SpeakerBadge.isBadge(audio) {
                     blocker = audio
-                } else if !closeButton.isHidden, (closesPart && i == closePart) || (!closesPart && isLast && overlaysPartEnd) {
+                } else if !closeButton.isHidden, i == closePart {
                     blocker = closeButton
-                } else if isLast, showsNumber, overlaysPartEnd {
+                } else if isLast, showsNumber {
                     blocker = numberHint
                 } else {
                     blocker = nil
@@ -1669,26 +1783,18 @@ final class TabRowView: SidebarRowView, NSTextFieldDelegate {
         }()
         let lines = [divider] + (extraViews ?? []).prefix(extraCount).map(\.divider)
         let count = pieces.count
-        // Parts run to the row's end and the close button (or ⌘ number) covers the last part's faded title, like a tab, so
-        // nothing shifts on hover or selection. Its room is reserved when it would cover too much (icon only, a speaker in
-        // the last part, or the whole title), decided by width, not state.
+        // Parts run to the row's end and the close button (or ⌘ number) covers its part's faded title, like a tab, so
+        // nothing shifts on hover or selection.
         let kept = bounds.width - edge - max(endSlot, size.width) - Self.buttonGap
         let side = icon.frame.width
-        var titles = Self.segmentShowsTitle(width: bounds.width / CGFloat(count))
-        let lastStart = Self.splitParts(count: count, end: bounds.width).last?.start ?? 0
-        let titleUnderClose = kept - (lastStart + Self.inset + side + Tokens.Sidebar.iconGap)
-        // A × that comes in each part needs no room at the row's end: the parts run to it.
-        let keepsRoom = !closesInPart && (!titles || !(pieces.last?.audio.isHidden ?? true) || titleUnderClose < Tokens.Sidebar.splitTitleMin())
         // Titles only where they'd show with the × at the row's end, so a part never shows a title the × covers.
-        if keepsRoom || closesInPart { titles = Self.segmentShowsTitle(width: kept / CGFloat(count)) }
-        let contentEnd = keepsRoom ? kept : bounds.width
-        overlaysPartEnd = !keepsRoom
+        let titles = Self.segmentShowsTitle(width: kept / CGFloat(count))
         showsPartTitles = titles
         lastPartTitle = pieces.last?.title
-        let parts = Self.splitParts(count: count, end: contentEnd)
+        let parts = Self.splitParts(count: count, end: bounds.width)
         partEdges = parts.dropFirst().map(\.start)
-        // The part whose page the × closes, left to right; a row that closes all its pages keeps it at the row's end.
-        let closeSpatial = closesPart ? (extraCount == 0 && partnerLeads ? 1 - closePart : closePart) : count - 1
+        // The part whose page the × closes, left to right.
+        let closeSpatial = extraCount == 0 && partnerLeads ? 1 - closePart : closePart
         var washSpan: (start: CGFloat, end: CGFloat)?
         let iconY = icon.frame.minY
         let titleY = title.frame.minY, titleH = title.frame.height
@@ -1699,17 +1805,15 @@ final class TabRowView: SidebarRowView, NSTextFieldDelegate {
             let (icon, title, audio, page) = pieces[i]
             let last = i == count - 1
             let titleX = part.start + Self.inset + side + Self.titleOffset
-            // The speaker just before the part's × column, kept whether or not × shows; a part no × comes to has it at its end.
-            let speakerX = closesInPart ? part.end - edge - size.width - Self.buttonGap - size.width
-                : last ? contentEnd - size.width : part.end - edge - size.width
+            // The speaker just before the part's × column, kept whether or not × shows.
+            let speakerX = part.end - edge - size.width - Self.buttonGap - size.width
             // Where that would leave too few letters, it's the icon's badge instead.
             let inColumn = titles && (audio.isHidden || speakerX - (titleX + Label.inset) >= Tokens.Sidebar.splitTitleMin())
             Self.showSpeaker(audio, badge: !inColumn, muted: page?.isMuted == true)
             if titles {
                 icon.frame = NSRect(x: part.start + Self.inset, y: iconY, width: side, height: side)
-                // Same gap from the next hairline as the icon has from its own; the last title ends where a tab's does or at the
-                // reserved close button room.
-                let textEnd = !last ? part.end - Self.inset + Label.inset : keepsRoom ? contentEnd : bounds.width - Self.inset + Label.inset
+                // Same gap from the next hairline as the icon has from its own; the last title ends where a tab's does.
+                let textEnd = part.end - Self.inset + Label.inset
                 title.frame = NSRect(x: titleX, y: titleY, width: max(0, textEnd - titleX), height: titleH)
                 if audio.isHidden {
                     icon.speakerCut = nil
@@ -1725,11 +1829,10 @@ final class TabRowView: SidebarRowView, NSTextFieldDelegate {
                 let index = extraCount == 0 && partnerLeads ? 1 - i : i
                 if shownMark(index) != nil {
                     let speaks = !audio.isHidden && inColumn, numbered = last && showsNumber
-                    let column = closesInPart || !last ? speakerX + size.width : kept
+                    let column = speakerX + size.width
                     let number = numbered ? numberHint.map { $0.frame.minX - Self.buttonGap } : nil
                     let before = speaks ? audio.frame.minX - Self.buttonGap : min(column, number ?? column)
-                    // A speaker no × comes after is at the part's end itself.
-                    let taken = numbered || (i == closeSpatial && !closeButton.isHidden) || (speaks && !closesInPart)
+                    let taken = numbered || (i == closeSpatial && !closeButton.isHidden)
                     // Its ink ends where the title's would.
                     let end = textEnd - Label.inset + (size.width - glyphInk(index).width) / 2
                     glyphPlaces[index] = (before: before, end: taken ? nil : end)
@@ -1743,7 +1846,8 @@ final class TabRowView: SidebarRowView, NSTextFieldDelegate {
             }
             title.isHidden = !titles || title === renaming
             icon.alphaValue = 1
-            if closesInPart, i == closeSpatial {
+            audio.alphaValue = 1
+            if i == closeSpatial {
                 // At the part's own end, over its faded title or beside its icon; a part too narrow for both has a
                 // favorite's small × in its top corner, its icon and speaker staying, the part's wash saying whose it is.
                 let end = part.end - edge - size.width
@@ -1756,13 +1860,7 @@ final class TabRowView: SidebarRowView, NSTextFieldDelegate {
                     chipOrigin = NSPoint(x: part.end - inset - chip, y: isFlipped ? inset : bounds.height - inset - chip)
                 }
                 washSpan = (part.start, part.end)
-            } else if i == closeSpatial, !last {
-                // With titles, at the part's end over its faded title; icons only, in the icon's place.
-                closeButton.frame.origin.x = titles ? part.end - edge - size.width : round(icon.frame.midX - size.width / 2)
-                if !titles, !closeButton.isHidden { icon.alphaValue = 0 }
             }
-            // The badge goes with its icon.
-            audio.alphaValue = SpeakerBadge.isBadge(audio) ? icon.alphaValue : 1
             // Hairline between this part and the previous, inset from the row's ends.
             if i > 0, lines.indices.contains(i - 1) {
                 let line = NSRect(x: part.start - Tokens.Metric.hairline / 2, y: Tokens.Space.x2, width: Tokens.Metric.hairline, height: bounds.height - Tokens.Space.x4)
@@ -1779,7 +1877,7 @@ final class TabRowView: SidebarRowView, NSTextFieldDelegate {
             for j in [closeSpatial - 1, closeSpatial] where lines.indices.contains(j) { lines[j].isHidden = true }
         }
         // ⌘'s number at the row's end, over the last part's icon when there's no title to cover.
-        if closesInPart, showsNumber, !titles, let last = pieces.last, let hint = numberHint, last.icon.frame.maxX > hint.frame.minX - Self.buttonGap {
+        if showsNumber, !titles, let last = pieces.last, let hint = numberHint, last.icon.frame.maxX > hint.frame.minX - Self.buttonGap {
             last.icon.alphaValue = 0
             last.audio.alphaValue = 0
         }
@@ -1871,13 +1969,11 @@ final class TabRowView: SidebarRowView, NSTextFieldDelegate {
     /// How far under the caps' middle a symbol in a title's line has its middle: halfway to the x-height's middle.
     static func speakerDrop(capHeight: CGFloat, xHeight: CGFloat) -> CGFloat { max(0, capHeight - xHeight) / 4 }
 
-    /// Whether the close button covers the last split part instead of reserving room.
-    private var overlaysPartEnd = false
     /// Each split part's place for its AI glyph, for the parts with a mark and a title.
     private var glyphPlaces: [Int: GlyphPlace] = [:]
     /// Whether split parts show titles or icons only.
     private var showsPartTitles = true
-    /// The last split part's title, whose fade the close button shortens.
+    /// The last split part's title, whose fade the ⌘ number shortens.
     private weak var lastPartTitle: Label?
 }
 
@@ -1931,6 +2027,8 @@ final class FolderRowView: SidebarRowView, NSTextFieldDelegate {
     var onRename: ((String) -> Void)?
     private var renameField: PlainTextField?
     var isRenaming: Bool { renameField != nil }
+    /// The name the field opened with: left as it was, nothing is renamed.
+    private var nameBefore = ""
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -1949,6 +2047,7 @@ final class FolderRowView: SidebarRowView, NSTextFieldDelegate {
     required init?(coder: NSCoder) { fatalError() }
 
     override var canBeReused: Bool { super.canBeReused && renameField == nil }
+    override var fadesTitleInLayout: Bool { false }
 
     override func resetForReuse() {
         super.resetForReuse()
@@ -1960,6 +2059,7 @@ final class FolderRowView: SidebarRowView, NSTextFieldDelegate {
 
     /// A live folder's new pages while it's shut: a dot beside its chevron.
     private var unreadDot: ColorView?
+    private var showsUnread = false
 
     /// The live mark on a live folder's plain folder icon, as the chip on a site's icon.
     private var liveChip: CALayer?
@@ -1994,14 +2094,13 @@ final class FolderRowView: SidebarRowView, NSTextFieldDelegate {
             setAccessibilityLabel(tabGroup ? String(localized: "\(name), group, \(count) tabs", comment: "Accessibility label of a group of tabs in the sidebar: its name, then how many tabs it holds.")
                                   : String(localized: "\(name), folder, \(count) pinned", comment: "Accessibility label of a folder in the sidebar: its name, then how many pinned tabs it holds."))
         }
-        let dotted = live && unread > 0 && !open
-        if dotted, unreadDot == nil {
+        showsUnread = live && unread > 0 && !open
+        if showsUnread, unreadDot == nil {
             let dot = ColorView()
             dot.layer?.cornerRadius = TabRowView.unreadSide / 2
             addSubview(dot)
             unreadDot = dot
         }
-        unreadDot?.isHidden = !dotted
         unreadDot?.color = Brand.Theme.for(self).accent
         setAccessibilityValue(open ? 1 : 0)
         title.textColor = Brand.Theme.for(self).rowInk
@@ -2078,6 +2177,8 @@ final class FolderRowView: SidebarRowView, NSTextFieldDelegate {
         }
     }
 
+    override func didMirror() { layoutChip() }
+
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         needsLayout = true
@@ -2094,7 +2195,8 @@ final class FolderRowView: SidebarRowView, NSTextFieldDelegate {
         folderIcon.frame = icon.frame
         chevron.isHidden = iconOnly
         layoutChip()
-        if iconOnly { title.isHidden = true; unreadDot?.isHidden = true; return }
+        unreadDot?.isHidden = iconOnly || !showsUnread
+        if iconOnly { title.isHidden = true; return }
         var end = chevron.frame.minX
         if let dot = unreadDot, !dot.isHidden {
             let side = TabRowView.unreadSide
@@ -2102,6 +2204,7 @@ final class FolderRowView: SidebarRowView, NSTextFieldDelegate {
             end = dot.frame.minX
         }
         title.frame.size.width = max(0, end - Tokens.Space.x1 - title.frame.minX)
+        title.fadeTail()
         if let field = renameField {
             let height = ceil(field.intrinsicContentSize.height)
             // On the title's line, so the name doesn't move as editing starts.
@@ -2118,8 +2221,9 @@ final class FolderRowView: SidebarRowView, NSTextFieldDelegate {
         if isDropTarget {
             // The one drop target look, as on the favorites and a split's half.
             setLifted(false)
-            layer?.set(backgroundColor: cgColor(Tokens.Color.accent.withAlphaComponent(Tokens.Color.dropAlpha)), animated: animated)
-            layer?.borderColor = cgColor(Tokens.Color.accent.withAlphaComponent(Tokens.Color.dropEdgeAlpha))
+            let accent = Brand.Theme.for(self).accent
+            layer?.set(backgroundColor: cgColor(accent.withAlphaComponent(Tokens.Color.dropAlpha)), animated: animated)
+            layer?.borderColor = cgColor(accent.withAlphaComponent(Tokens.Color.dropEdgeAlpha))
             layer?.borderWidth = Tokens.Metric.dropEdge
         } else {
             layer?.borderWidth = 0
@@ -2139,23 +2243,24 @@ final class FolderRowView: SidebarRowView, NSTextFieldDelegate {
         title.isHidden = true
         addSubview(field)
         renameField = field
+        nameBefore = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         needsLayout = true
         layoutSubtreeIfNeeded()
         window.makeFirstResponder(field)
         field.currentEditor()?.selectAll(nil)
     }
 
-    private func endRename(commit: Bool) {
+    private func endRename(commit: Bool, toPage: Bool = true) {
         guard let field = renameField else { return }
         renameField = nil
         let name = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         field.removeFromSuperview()
         title.isHidden = false
-        if commit, !name.isEmpty { onRename?(name) }
-        window?.makeFirstResponder(window?.contentView)
+        if commit, !name.isEmpty, name != nameBefore { onRename?(name) }
+        giveKeyboardBack(toPage: toPage)
     }
 
-    func controlTextDidEndEditing(_ obj: Notification) { endRename(commit: true) }
+    func controlTextDidEndEditing(_ obj: Notification) { endRename(commit: true, toPage: Self.endedByKey(obj)) }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
         if selector == #selector(NSResponder.cancelOperation(_:)) { endRename(commit: false); return true }
@@ -2352,7 +2457,7 @@ final class SpaceHeaderView: InteractiveView {
         if let profileArea { removeTrackingArea(profileArea) }
         profileArea = nil
         guard profileName != nil, !profileLabel.isHidden else { isProfileHovered = false; return }
-        let area = NSTrackingArea(rect: profileLabel.frame.insetBy(dx: 0, dy: -Tokens.Space.x1), options: [.mouseEnteredAndExited, .activeInActiveApp], owner: self)
+        let area = NSTrackingArea(rect: profileLabel.frame.insetBy(dx: 0, dy: -Tokens.Space.x1), options: [.mouseEnteredAndExited, tracksHoverWhileInactive ? .activeAlways : .activeInActiveApp], owner: self)
         addTrackingArea(area)
         profileArea = area
     }
@@ -2517,7 +2622,7 @@ final class SeparatorRowView: NSView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
 
     /// `glides`: the hairline makes room for it, or takes it back, in motion.
     private func refreshClear(glides: Bool = true) {
@@ -2612,7 +2717,10 @@ enum SiteTint {
 
 /// Where a dragged tab will land: a short accent line with round ends.
 final class InsertionLineView: NSView {
-    private let line = ColorView(color: Tokens.Color.accent)
+    private let line = ColorView()
+
+    /// Kept between drags, so each time it shows it takes the accent of its window's space.
+    override var isHidden: Bool { didSet { if !isHidden { line.color = Brand.Theme.for(self).accent } } }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -2623,7 +2731,7 @@ final class InsertionLineView: NSView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
 
     override func layout() {
         super.layout()

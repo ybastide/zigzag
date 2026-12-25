@@ -366,6 +366,24 @@ struct BookmarksPageTests {
         withExtendedLifetime(window) {}
     }
 
+    /// Without a name, the toast says the site its row did.
+    @Test func deletingOneWithoutANameSaysItsSite() async throws {
+        await BookmarkStoreTests.loaded()
+        let (controller, done) = BookmarkStoreTests.window()
+        defer { done() }
+        let bare = BookmarkItem.page(URL(string: "https://www.nameless.example.com/page")!, title: "")
+        let named = BookmarkItem.page(URL(string: "https://www.named.example.com/page")!, title: "Named")
+        BookmarkStore.shared.update(controller.bookmarkProfile) { tree in
+            tree.add(bare, to: tree.other)
+            tree.add(named, to: tree.other)
+        }
+        func toast() -> String? { controller.root.overlay.subviews.compactMap { $0 as? ToastView }.last { !$0.dismissing }?.label.stringValue }
+        controller.deleteBookmarks([bare.id])
+        #expect(toast()?.contains("“nameless.example.com”") == true, "\(toast() ?? "no toast")")
+        controller.deleteBookmarks([named.id])
+        #expect(toast()?.contains("“Named”") == true, "\(toast() ?? "no toast")")
+    }
+
     /// After Delete the next row has the keyboard as well as the choice, so the keys carry on from it (#1057).
     @Test func deletingCarriesOnFromTheNextRow() async throws {
         await BookmarkStoreTests.loaded()
@@ -487,6 +505,58 @@ struct BookmarksPageTests {
         #expect(controller.root.overlay.subviews.contains { $0 is ConfirmSheet })
     }
 
+    /// In the folder's order wherever new tabs go, all loading behind the tab you're on; opened again, after the first lot
+    /// or, at the top, above it.
+    @Test(arguments: ["next", "top", "bottom", "sameSite"])
+    func openAllKeepsTheFoldersOrder(_ place: String) async throws {
+        await BookmarkStoreTests.loaded()
+        let defaults = UserDefaults.standard, keys = ["NewTabPlace", "NewTabPlaceOtherwise"]
+        let saved = keys.map { defaults.object(forKey: $0) }
+        defer { for (key, value) in zip(keys, saved) { defaults.set(value, forKey: key) } }
+        defaults.set(place, forKey: keys[0])
+        defaults.removeObject(forKey: keys[1])
+        let (controller, done) = BookmarkStoreTests.window()
+        defer { done() }
+        let manager = controller.tabManager, here = manager.newTab(url: URL(string: "http://localhost:9/here"), select: true)
+        let urls = (0..<4).map { URL(string: "http://127.0.0.1:9/order/\($0)")! }
+        var folder = UUID()
+        BookmarkStore.shared.update(controller.bookmarkProfile) { tree in
+            folder = tree.folder(named: "Order", in: tree.other)
+            for url in urls { tree.add(.page(url, title: url.lastPathComponent), to: folder) }
+        }
+        func opened() -> [Tab] { manager.currentTabs.filter { $0.url.map(urls.contains) == true } }
+        controller.openAllBookmarks(in: folder)
+        #expect(opened().map(\.url) == urls)
+        #expect(manager.selectedTab === here && opened().allSatisfy { $0.webView != nil })
+        controller.openAllBookmarks(in: folder)
+        #expect(opened().map(\.url) == urls + urls)
+    }
+
+    /// Next to Tabs from the Same Site, chosen after At the Top: a page goes with its site's tabs, and those from sites with
+    /// no tab open go on top in the folder's order.
+    @Test func openAllKeepsTheOrderOfNewSitesOnTop() async throws {
+        await BookmarkStoreTests.loaded()
+        let defaults = UserDefaults.standard, keys = ["NewTabPlace", "NewTabPlaceOtherwise"]
+        let saved = keys.map { defaults.object(forKey: $0) }
+        defer { for (key, value) in zip(keys, saved) { defaults.set(value, forKey: key) } }
+        defaults.set("sameSite", forKey: keys[0])
+        defaults.set("top", forKey: keys[1])
+        let (controller, done) = BookmarkStoreTests.window()
+        defer { done() }
+        let manager = controller.tabManager, here = manager.newTab(url: URL(string: "http://localhost:9/here"), select: true)
+        let start = manager.currentTabs.map(\.id)
+        let urls = ["127.0.0.2:9/first", "127.0.0.3:9/second", "localhost:9/open", "127.0.0.2:9/again", "127.0.0.4:9/last"].map { URL(string: "http://" + $0)! }
+        var folder = UUID()
+        BookmarkStore.shared.update(controller.bookmarkProfile) { tree in
+            folder = tree.folder(named: "Sites", in: tree.other)
+            for url in urls { tree.add(.page(url, title: url.lastPathComponent), to: folder) }
+        }
+        controller.openAllBookmarks(in: folder)
+        let shown = manager.currentTabs.filter { $0 === here || !start.contains($0.id) }
+        #expect(shown.compactMap { $0.url?.lastPathComponent } == ["first", "again", "second", "last", "here", "open"])
+        #expect(manager.selectedTab === here)
+    }
+
     @Test func openAllIsOneUndo() async throws {
         await BookmarkStoreTests.loaded()
         let (controller, done) = BookmarkStoreTests.window()
@@ -502,6 +572,31 @@ struct BookmarksPageTests {
         #expect(controller.tabManager.currentTabs.count == start + 3)
         controller.sidebarUndo.undo()
         #expect(controller.tabManager.currentTabs.count == start)
+    }
+
+    /// Several chosen, from their menu or with ⌘Return: in tabs behind in their order, and one ⌘Z closes them.
+    @Test func openingSeveralChosenIsOneUndo() async throws {
+        await BookmarkStoreTests.loaded()
+        let (controller, done) = BookmarkStoreTests.window()
+        defer { done() }
+        let manager = controller.tabManager, undo = controller.sidebarUndo
+        let here = manager.newTab(url: URL(string: "http://localhost:9/here"), select: true)
+        let pages = (0..<3).map { BookmarkItem.page(URL(string: "http://127.0.0.1:9/chosen/\($0)")!, title: "\($0)") }
+        BookmarkStore.shared.update(controller.bookmarkProfile) { tree in for page in pages { tree.add(page, to: tree.other) } }
+        let start = manager.currentTabs.map(\.id), urls = pages.compactMap(\.url)
+        func opened() -> [URL?] { manager.currentTabs.filter { !start.contains($0.id) }.map(\.url) }
+        controller.bookmarkMenu(for: pages.map(\.id)).performActionForItem(at: 0)
+        #expect(opened() == urls && manager.selectedTab === here)
+        undo.undo()
+        #expect(manager.currentTabs.map(\.id) == start)
+        controller.openBookmarks(urls, .backgroundTab)
+        #expect(opened() == urls && manager.selectedTab === here)
+        undo.undo()
+        #expect(manager.currentTabs.map(\.id) == start)
+        // One alone opens as a click would, with nothing to undo.
+        let could = undo.canUndo
+        controller.openBookmarks([urls[0]], .backgroundTab)
+        #expect(opened() == [urls[0]] && undo.canUndo == could)
     }
 
     @Test func newFolderGoesAtTheTopReadyToRename() async throws {

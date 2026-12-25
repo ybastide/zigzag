@@ -834,6 +834,34 @@ import WebKit
         #expect(helper.log == ["open", "render", "render", "text", "strings"])
     }
 
+    /// Find reads a long PDF some pages at a time: a page you scroll to is drawn before it goes on.
+    @Test @MainActor func picturesGoBetweenALongFindsPages() async throws {
+        let helper = FakePDFHelper(stringsTime: 0.3, pages: 120)
+        let document = SafePDF(data: Data("%PDF-fake".utf8)) { FakePDFLink(helper) }
+        _ = try #require(await document.open())
+        let find = Task { await document.strings() }
+        for _ in 0..<100 where !helper.log.contains("strings") { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(await document.render(page: 90, rect: CGRect(x: 0, y: 0, width: 10, height: 10), scale: 1, dark: false) != nil)
+        #expect(await find.value == (0..<120).map { $0 == 0 ? "" : "page \($0)" })
+        #expect(helper.log == ["open", "strings", "render", "strings", "strings"])
+    }
+
+    /// A tab closed while its PDF opens lets the helper go at once, and the next PDF has its turn.
+    @Test @MainActor func aPDFClosedAsItOpensGivesItsTurnBack() async throws {
+        let budget = PDFBudget(maxOpenBytes: PDFLimits.maxOpenBytes, maxDocuments: 10, maxConcurrentOpens: 1)
+        let link = SilentPDFLink()
+        let stuck = Task { @MainActor in
+            await PDFViewerView.open(SafePDF(data: Data("%PDF-stuck".utf8), budget: budget) { link }) == nil
+        }
+        for _ in 0..<100 where !link.wasAsked { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(link.wasAsked)
+        stuck.cancel()
+        #expect(await stuck.value)
+        let next = SafePDF(data: Data("%PDF-fake".utf8), budget: budget) { FakePDFLink(FakePDFHelper()) }
+        #expect(await next.open() != nil)
+        next.close()
+    }
+
     /// A piece the helper draws nothing for isn't asked for again and again.
     @Test @MainActor func aPieceThatComesBackEmptyIsntAskedForAgain() async throws {
         let helper = FakePDFHelper(drawsNothing: true)
@@ -870,6 +898,86 @@ import WebKit
         #expect(ZigzagPDFView.isShown(in: other))
         view.removeFromSuperview()
         #expect(!ZigzagPDFView.isShown(in: other))
+    }
+
+    // MARK: VoiceOver
+
+    /// VoiceOver finds every page and keeps them as the pages move, and reads a page out of sight once it looks inside.
+    @Test @MainActor func voiceOverReadsEveryPageAndItsLinks() async throws {
+        let document = SafePDF(data: Self.pdf(pages: 3))
+        let info = try #require(await document.open())
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 200), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let view = ZigzagPDFView()
+        view.frame = CGRect(x: 0, y: 0, width: 300, height: 200)
+        window.contentView?.addSubview(view)
+        view.show(document, info: info, startPage: 0)
+        @MainActor func until(_ met: @MainActor () -> Bool) async throws {
+            for _ in 0..<100 where !met() { try await Task.sleep(for: .milliseconds(50)) }
+        }
+        @MainActor func parts(_ page: NSAccessibilityElement) -> [NSAccessibilityElement] { page.accessibilityChildren() as? [NSAccessibilityElement] ?? [] }
+
+        let pages = try #require(view.accessibilityChildren() as? [NSAccessibilityElement])
+        #expect(view.isAccessibilityElement())
+        #expect(pages.map { $0.accessibilityLabel() } == ["Page 1 of 3", "Page 2 of 3", "Page 3 of 3"])
+        #expect(pages.allSatisfy { $0.accessibilityParent() as? NSView === view })
+        try await until { (parts(pages[2]).first?.accessibilityValue() as? String)?.isEmpty == false }
+        let last = parts(pages[2]).first?.accessibilityValue() as? String
+        #expect(last?.contains("Hello world 3") == true && last?.contains("Second line") == true)
+
+        // Zoomed, the same pages, each where it now is.
+        let small = pages[0].accessibilityFrame()
+        view.zoomIn()
+        #expect(pages[0].accessibilityFrame().width > small.width)
+        #expect((view.accessibilityChildren() as? [NSAccessibilityElement])?.elementsEqual(pages, by: ===) == true)
+
+        // Links by the words they're on, or where they go, and pressed as a click would.
+        try await until { parts(pages[0]).count == 3 }
+        let links = parts(pages[0]).filter { $0.accessibilityRole() == .link }
+        let web = try #require(links.first { $0.accessibilityLabel()?.hasPrefix("Hello") == true })
+        let inside = try #require(links.first { $0.accessibilityLabel() == "Page 2 of 3" })
+        var opened: URL?
+        view.onOpenURL = { url, _ in opened = url }
+        #expect(web.accessibilityPerformPress())
+        #expect(opened == URL(string: "https://example.com/a"))
+        let over = web.accessibilityFrame()
+        #expect(view.accessibilityHitTest(CGPoint(x: over.midX, y: over.midY)) as? NSAccessibilityElement === web)
+        #expect(inside.accessibilityPerformPress())
+        try await until { view.currentPage == 1 }
+        #expect(view.currentPage == 1)
+
+        // Going to a page out of sight scrolls to it.
+        pages[0].perform(NSSelectorFromString("accessibilityPerformAction:"), with: "AXScrollToVisible")
+        #expect(view.currentPage == 0)
+    }
+
+    /// The sidebar's pages are buttons for VoiceOver, the one you're on selected.
+    @Test @MainActor func voiceOverPressesThePagesInTheSidebar() async throws {
+        let document = SafePDF(data: Self.pdf(pages: 3))
+        let info = try #require(await document.open())
+        let view = ZigzagPDFView()
+        view.frame = CGRect(x: 0, y: 0, width: 300, height: 400)
+        view.show(document, info: info, startPage: 0)
+        let sidebar = PDFThumbnailsView(frame: CGRect(x: 0, y: 0, width: 180, height: 300))
+        sidebar.pages = view
+        sidebar.layoutSubtreeIfNeeded()
+        sidebar.markCurrent(0)
+        let lists = sidebar.subviews.compactMap { ($0 as? NSScrollView)?.documentView }
+        let list = try #require(lists.first)
+        #expect(list.isAccessibilityElement() && list.accessibilityLabel() == "Pages")
+        let pages = try #require(list.accessibilityChildren() as? [NSAccessibilityElement])
+        #expect(pages.map { $0.accessibilityLabel() } == ["Page 1 of 3", "Page 2 of 3", "Page 3 of 3"])
+        #expect(pages.map { $0.isAccessibilitySelected() } == [true, false, false])
+        var picked: Int?
+        sidebar.onPick = { picked = $0 }
+        #expect(pages[2].accessibilityPerformPress())
+        #expect(picked == 2)
+        // Dark pages draw the sidebar again: the same buttons.
+        sidebar.reload()
+        sidebar.markCurrent(2)
+        #expect(pages.map { $0.isAccessibilitySelected() } == [false, false, true])
+        #expect((list.accessibilityChildren() as? [NSAccessibilityElement])?.elementsEqual(pages, by: ===) == true)
     }
 
     // MARK: Find
@@ -1028,14 +1136,133 @@ import WebKit
     }
 
     /// The viewer showing `data` as the PDF at `address`, in a window out of sight.
-    @MainActor private func viewer(_ address: String, _ data: Data) async throws -> (PDFViewerView, NSWindow) {
-        let viewer = PDFViewerView(url: try #require(URL(string: address)), isPrivate: false)
+    @MainActor private func viewer(_ address: String, _ data: Data, isPrivate: Bool = false) async throws -> (PDFViewerView, NSWindow) {
+        let viewer = PDFViewerView(url: try #require(URL(string: address)), isPrivate: isPrivate)
         let window = NSWindow(contentRect: NSRect(x: -6000, y: 200, width: 800, height: 600), styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = viewer
         let (document, info) = try #require(await PDFViewerView.open(data))
         viewer.show(document, info: info)
         return (viewer, window)
+    }
+
+    /// At the end of the pages you're on the last one, however short it is, and ← goes to the page before it, or the
+    /// first before it that isn't already as near the top as it gets.
+    @Test(arguments: [(700.0, 4), (1000.0, 3)]) @MainActor func theEndOfAPDFIsItsLastPage(height: Double, before: Int) async throws {
+        let document = SafePDF(data: Self.pdf(pages: 6))
+        let info = try #require(await document.open())
+        let window = NSWindow(contentRect: NSRect(x: -6000, y: 200, width: 332, height: height), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let view = ZigzagPDFView()
+        view.bottomInset = 56
+        view.frame = NSRect(x: 0, y: 0, width: 332, height: height)
+        window.contentView?.addSubview(view)
+        view.show(document, info: info, startPage: 0)
+        #expect(view.currentPage == 0)
+        view.go(toPage: 5, y: nil, animated: false)
+        #expect(view.currentPage == 5)
+        let left = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                                                 characters: "\u{F702}", charactersIgnoringModifiers: "\u{F702}", isARepeat: false, keyCode: 123))
+        view.keyDown(with: left)
+        let top = PDFLayout.margin + CGFloat(before) * (400 * view.scale + PDFLayout.gap) - Tokens.Space.x3
+        let clip = view.scrollView.contentView
+        for _ in 0..<60 where abs(clip.bounds.minY - top) > 1 { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(abs(clip.bounds.minY - top) <= 1, "\(clip.bounds.minY), not \(top)")
+        #expect(view.currentPage == before)
+    }
+
+    /// On a bar or panel over the pages the pointer is that bar's, whatever text or link lies under it.
+    @Test @MainActor func thePointerOnABarOverThePagesIsTheBars() async throws {
+        let document = SafePDF(data: Self.pdf())
+        let info = try #require(await document.open())
+        let text = try #require(await document.text(page: 0))
+        let window = NSWindow(contentRect: NSRect(x: -6000, y: 200, width: 332, height: 500), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close(); NSCursor.arrow.set() }
+        let content = try #require(window.contentView)
+        let view = ZigzagPDFView()
+        view.frame = content.bounds
+        content.addSubview(view)
+        view.show(document, info: info, startPage: 0)
+        let canvas = try #require(view.scrollView.documentView)
+        let letter = text.boxes[text.string.range(of: "Second").location]
+        let onText = canvas.convert(NSPoint(x: canvas.bounds.midX + (letter.midX - 150) * view.scale, y: PDFLayout.margin + letter.midY * view.scale), to: nil)
+        /// What the pointer is after a move over the text, having been `cursor`.
+        @MainActor func moved(from cursor: NSCursor) -> NSCursor? {
+            guard let event = NSEvent.mouseEvent(with: .mouseMoved, location: onText, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                 windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0) else { return nil }
+            cursor.set()
+            canvas.mouseMoved(with: event)
+            return NSCursor.current
+        }
+        // The page's text comes a moment after its picture.
+        for _ in 0..<100 where moved(from: .arrow) != .iBeam { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(moved(from: .arrow) == .iBeam)
+        let at = content.convert(onText, from: nil)
+        let bar = FloatingPanelView(frame: NSRect(x: at.x - 30, y: at.y - 20, width: 200, height: 40))
+        content.addSubview(bar)
+        window.layoutIfNeeded()
+        #expect(moved(from: .iBeam) == .arrow)
+        #expect(moved(from: .openHand) == .openHand)
+        // Off the bar the text has the pointer again; from there straight into the bar's field, the I-beam stays.
+        bar.isHidden = true
+        #expect(moved(from: .arrow) == .iBeam)
+        bar.isHidden = false
+        let field = PlainTextField(font: Tokens.Font.body(), placeholder: "")
+        field.frame = bar.bounds
+        bar.addSubview(field)
+        #expect(moved(from: .iBeam) == .iBeam)
+        #expect(moved(from: .iBeam) == .iBeam)
+    }
+
+    /// The sidebar opens with the page you're on in sight, and so does Pages when you come back from Contents.
+    @Test @MainActor func theSidebarOpensAtThePageYoureOn() async throws {
+        let (shown, window) = try await viewer("https://example.com/long.pdf", Self.pdf(pages: 40), isPrivate: true)
+        defer { window.close() }
+        window.layoutIfNeeded()
+        let pages = shown.pdfView
+        pages.go(toPage: 29, y: nil, animated: false)
+        shown.debug("sidebar")
+        #expect(pages.thumbnailsWanted.contains(29) && !pages.thumbnailsWanted.contains(0), "\(pages.thumbnailsWanted)")
+        let choice = try #require(shown.subviews.flatMap(\.subviews).compactMap { $0 as? SlidingSwitch }.first)
+        choice.onChange?(1)
+        pages.go(toPage: 9, y: nil, animated: false)
+        choice.onChange?(0)
+        #expect(pages.thumbnailsWanted.contains(9) && !pages.thumbnailsWanted.contains(29), "\(pages.thumbnailsWanted)")
+    }
+
+    /// A manual's thousands of headings: only those near the ones in view have a row, and none until Contents shows.
+    @Test @MainActor func aLongContentsMakesOnlyTheRowsInView() async throws {
+        let outline = (0..<10_000).map { RemoteOutlineEntry(title: "Heading \($0)", level: $0 % 10 == 0 ? 0 : 1, page: $0 / 10, y: .nan) }
+        let document = SafePDF(data: Data("%PDF-fake".utf8)) { FakePDFLink(FakePDFHelper(pages: 1000, outline: outline)) }
+        let info = try #require(await document.open())
+        let shown = PDFViewerView(url: URL(string: "https://example.com/manual.pdf")!, isPrivate: true)
+        let window = NSWindow(contentRect: NSRect(x: -20_000, y: -20_000, width: 900, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = shown
+        defer { window.close() }
+        shown.show(document, info: info)
+        window.layoutIfNeeded()
+        #expect(shown.debugContents.titles.isEmpty)
+        shown.debug("sidebar")
+        window.layoutIfNeeded()
+        #expect(shown.debugContents.titles.isEmpty)
+        try #require(shown.subviews.flatMap(\.subviews).compactMap { $0 as? SlidingSwitch }.first).onChange?(1)
+        window.layoutIfNeeded()
+        var (titles, marked) = shown.debugContents
+        #expect(titles.first == "Heading 0" && marked == "Heading 0")
+        #expect(titles.count > 20 && titles.count < 120, "\(titles.count)")
+        shown.debugScrollContents(to: 5000)
+        shown.pdfView.go(toPage: 500, y: nil, animated: false)
+        (titles, marked) = shown.debugContents
+        #expect(titles.contains("Heading 5000") && titles.contains("Heading 5015") && !titles.contains("Heading 0"))
+        #expect(titles.count < 120, "\(titles.count)")
+        #expect(marked == "Heading 5000")
+        // Back up a little: in order still, for VoiceOver.
+        shown.debugScrollContents(to: 4980)
+        let numbers = shown.debugContents.titles.compactMap { Int($0.dropFirst("Heading ".count)) }
+        #expect(numbers == numbers.sorted() && numbers.contains(4980))
     }
 
     /// The saved places in PDFs, put back as they were after `body`.
@@ -1068,14 +1295,15 @@ import WebKit
     /// A place kept before each PDF at an address had its own goes to the first one opened there, once.
     @Test @MainActor func anOlderPlaceGoesToTheFirstPDFOpenedAtItsAddress() async throws {
         try await withPlaces {
-            UserDefaults.standard.set(["https://example.com/pdf": [2, 1_000.0]], forKey: "pdfPlaces")
-            let (first, one) = try await viewer("https://example.com/pdf?id=AAA", Self.pdf(pages: 4))
+            // An address of its own: the test before may still be keeping a place at the other one.
+            UserDefaults.standard.set(["https://example.com/older": [2, 1_000.0]], forKey: "pdfPlaces")
+            let (first, one) = try await viewer("https://example.com/older?id=AAA", Self.pdf(pages: 4))
             defer { one.close() }
             #expect(first.pdfView.currentPage == 2)
-            let (second, two) = try await viewer("https://example.com/pdf?id=BBB", Self.pdf(pages: 5))
+            let (second, two) = try await viewer("https://example.com/older?id=BBB", Self.pdf(pages: 5))
             defer { two.close() }
             #expect(second.pdfView.currentPage == 0)
-            #expect(UserDefaults.standard.dictionary(forKey: "pdfPlaces")?["https://example.com/pdf"] == nil)
+            #expect(UserDefaults.standard.dictionary(forKey: "pdfPlaces")?["https://example.com/older"] == nil)
         }
     }
 
@@ -1243,16 +1471,21 @@ nonisolated private final class FakePDFHelper: NSObject, PDFRendering, @unchecke
     private let stringsTime: TimeInterval
     private let drawsNothing: Bool
     private let tooMuchText: Bool
+    private let pages: Int
+    private let outline: [RemoteOutlineEntry]
 
     var log: [String] { lock.withLock { noted } }
     /// The most requests that were in it at once, waiting or worked on.
     var most: Int { lock.withLock { mostInside } }
 
-    init(renderTime: TimeInterval = 0, stringsTime: TimeInterval = 0, drawsNothing: Bool = false, tooMuchText: Bool = false) {
+    init(renderTime: TimeInterval = 0, stringsTime: TimeInterval = 0, drawsNothing: Bool = false, tooMuchText: Bool = false,
+         pages: Int = 1, outline: [RemoteOutlineEntry] = []) {
         self.renderTime = renderTime
         self.stringsTime = stringsTime
         self.drawsNothing = drawsNothing
         self.tooMuchText = tooMuchText
+        self.pages = pages
+        self.outline = outline
     }
 
     func ownInstance() {}
@@ -1267,9 +1500,9 @@ nonisolated private final class FakePDFHelper: NSObject, PDFRendering, @unchecke
     }
 
     func open(_ data: Data, reply: @escaping @Sendable (RemotePDFInfo?) -> Void) {
-        run("open") {
-            let sizes = [300.0, 400.0].withUnsafeBytes { Data($0) }
-            reply(RemotePDFInfo(pageCount: 1, sizes: sizes, title: nil, outline: [], allowsCopying: true))
+        run("open") { [pages, outline] in
+            let sizes = (0..<pages).flatMap { _ in [300.0, 400.0] }.withUnsafeBytes { Data($0) }
+            reply(RemotePDFInfo(pageCount: pages, sizes: sizes, title: nil, outline: outline, allowsCopying: true))
         }
     }
 
@@ -1293,10 +1526,10 @@ nonisolated private final class FakePDFHelper: NSObject, PDFRendering, @unchecke
         }
     }
 
-    func strings(reply: @escaping @Sendable (RemotePDFStrings?, Bool) -> Void) {
+    func strings(from first: Int, count: Int, budget: Int, reply: @escaping @Sendable (RemotePDFStrings?, Bool) -> Void) {
         run("strings") { [stringsTime, tooMuchText] in
             Thread.sleep(forTimeInterval: stringsTime)
-            reply(tooMuchText ? RemotePDFStrings.tooMuch : RemotePDFStrings([""]), true)
+            reply(tooMuchText ? RemotePDFStrings.tooMuch : RemotePDFStrings((first..<first + count).map { $0 == 0 ? "" : "page \($0)" }), true)
         }
     }
 }
@@ -1323,7 +1556,7 @@ nonisolated enum LooseReply: CaseIterable, Sendable {
     func render(page: Int, x: Double, y: Double, width: Double, height: Double, scale: Double, dark: Bool, pictures: Int,
                 reply: @escaping @Sendable (NSObject?, Bool) -> Void)
     func text(page: Int, reply: @escaping @Sendable (NSObject?, Bool) -> Void)
-    func strings(reply: @escaping @Sendable (NSObject?, Bool) -> Void)
+    func strings(from first: Int, count: Int, budget: Int, reply: @escaping @Sendable (NSObject?, Bool) -> Void)
 }
 
 /// Sent as a `RemotePDFStrings`, holding an array of arrays where its strings go.
@@ -1363,7 +1596,7 @@ nonisolated private final class LooseAnswers: NSObject, LoosePDFRendering, @unch
         }
     }
 
-    func strings(reply: @escaping @Sendable (NSObject?, Bool) -> Void) {
+    func strings(from first: Int, count: Int, budget: Int, reply: @escaping @Sendable (NSObject?, Bool) -> Void) {
         switch self.reply {
         case .stringsWrapperOfArrays: reply(StringsOfArrays(), true)
         case .stringsWithData: reply(NSData(), true)
@@ -1393,7 +1626,7 @@ nonisolated private final class LoosePDFHelper: NSObject, NSXPCListenerDelegate,
         let anything = NSSet(array: [NSArray.self, NSString.self, NSData.self, RemotePDFInfo.self, RemotePDFTile.self,
                                      RemotePageText.self, RemotePDFStrings.self, StringsOfArrays.self]) as! Set<AnyHashable>
         for selector in [#selector(PDFRendering.open(_:reply:)), #selector(PDFRendering.render(page:x:y:width:height:scale:dark:pictures:reply:)),
-                         #selector(PDFRendering.text(page:reply:)), #selector(PDFRendering.strings(reply:))] {
+                         #selector(PDFRendering.text(page:reply:)), #selector(PDFRendering.strings(from:count:budget:reply:))] {
             interface.setClasses(anything, for: selector, argumentIndex: 0, ofReply: true)
         }
         connection.exportedInterface = interface
@@ -1411,6 +1644,21 @@ nonisolated private final class MisclassedPDFLink: PDFLink, @unchecked Sendable 
         request(unsafeBitCast(answers as AnyObject, to: PDFRendering.self))
     }
     func invalidate() {}
+}
+
+/// A helper that never answers; its requests fail once the connection ends.
+nonisolated private final class SilentPDFLink: PDFLink, @unchecked Sendable {
+    private let lock = NSLock()
+    private var waiting: [@Sendable (Bool) -> Void] = []
+    private var asked = false
+    var wasAsked: Bool { lock.withLock { asked } }
+    func send(_ request: @escaping @Sendable (PDFRendering) -> Void, failed: @escaping @Sendable (Bool) -> Void) {
+        lock.withLock { asked = true; waiting.append(failed) }
+    }
+    func invalidate() {
+        let failed = lock.withLock { defer { waiting = [] }; return waiting }
+        for fail in failed { fail(false) }
+    }
 }
 
 /// A fake helper's link that counts what's sent and notes when it ends.
@@ -1559,5 +1807,68 @@ struct PDFPagesAtRestTests {
             if !view.debugIsIdle || !view.debugIsSharp { restless.append((y, jobs, view.debugIsSharp)) }
         }
         #expect(restless.isEmpty, "\(restless)")
+    }
+
+    /// `data`'s pages in a view of this size, on a screen of one pixel a point.
+    private func shown(_ data: Data, width: CGFloat, height: CGFloat) async throws -> (ZigzagPDFView, NSWindow) {
+        let document = SafePDF(data: data)
+        let info = try #require(await document.open())
+        let window = NSWindow(contentRect: NSRect(x: -6000, y: 200, width: width, height: height), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let view = ZigzagPDFView()
+        view.debugBacking = 1
+        view.frame = NSRect(x: 0, y: 0, width: width, height: height)
+        window.contentView?.addSubview(view)
+        view.show(document, info: info, startPage: 0)
+        return (view, window)
+    }
+
+    /// Up to 10 seconds for all the view asked for to come.
+    private func quiet(_ view: ZigzagPDFView) async {
+        for _ in 0..<200 where !view.debugIsIdle { try? await Task.sleep(for: .milliseconds(50)) }
+    }
+
+    /// On a screen with more pixels, the pages in view and the sidebar's small ones are drawn again for it; back on
+    /// the first screen, nothing is.
+    @Test func aScreenWithMorePixelsDrawsThePagesAgain() async throws {
+        let (view, window) = try await shown(Self.paper(), width: 1000, height: 500)
+        defer { window.close() }
+        view.thumbnailsWanted = [0, 1]
+        await quiet(view)
+        #expect(view.debugIsSharp)
+        let small = try #require(view.thumbnail(of: 1)?.width)
+        view.debugBacking = 2
+        view.viewDidChangeBackingProperties()
+        await quiet(view)
+        #expect(view.debugIsSharp)
+        let large = try #require(view.thumbnail(of: 1)?.width)
+        #expect(large >= small * 2 - 2, "\(small) then \(large)")
+        let jobs = view.debugChunkJobs
+        view.debugBacking = 1
+        view.viewDidChangeBackingProperties()
+        await quiet(view)
+        #expect(view.debugChunkJobs == jobs && view.debugIsSharp)
+        #expect(view.thumbnail(of: 1)?.width == large)
+    }
+
+    /// Made taller at the same width, the view is filled with pages, drawn sharp; made shorter, a page that fits has
+    /// nothing blank to scroll into.
+    @Test func aNewHeightAloneShowsMoreOrLessOfThePages() async throws {
+        let (view, window) = try await shown(Self.paper(), width: 1000, height: 500)
+        defer { window.close() }
+        await quiet(view)
+        view.frame.size.height = 1700
+        window.layoutIfNeeded()
+        let drawn = try #require(view.scrollView.documentView?.layer?.sublayers?.map(\.frame.maxY).max())
+        #expect(drawn >= view.scrollView.contentView.bounds.maxY)
+        await quiet(view)
+        #expect(view.debugIsSharp)
+
+        let (page, other) = try await shown(SafePDFTests.pdf(pages: 1), width: 332, height: 900)
+        defer { other.close() }
+        #expect(page.scrollView.documentView?.frame.height == 900)
+        page.frame.size.height = 700
+        other.layoutIfNeeded()
+        #expect(page.scrollView.documentView?.frame.height == 700)
     }
 }

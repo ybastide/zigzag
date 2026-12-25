@@ -186,6 +186,15 @@ nonisolated enum SecureDNSRoutes {
     }
 }
 
+/// The way Zigzag fetches what a page names: its icons, a style sheet for Dark Pages, a notification's picture. Made by
+/// `ProfileProxy.pageFetchRoute`.
+nonisolated struct PageFetchRoute: Sendable {
+    /// Empty: by the Mac's settings.
+    var proxies: [ProxyConfiguration] = []
+    /// Through Secure DNS's tunnel, which looks up each name and opens only public addresses: no name is looked up here.
+    var secureDNS = false
+}
+
 nonisolated extension URLSessionConfiguration {
     /// Sends its fetches through the profile's extension, Secure DNS or Manual proxy while in use and no proxy is set already.
     func followsSecureDNS(of profile: UUID?) {
@@ -195,10 +204,9 @@ nonisolated extension URLSessionConfiguration {
 }
 
 @MainActor extension URLSessionConfiguration {
-    /// Goes the way the page's store goes (an extension's proxy, Manual, Direct or Secure DNS), else as the profile's own fetches do.
+    /// Goes the way the page's store goes (an extension's proxy, Manual, Direct or Secure DNS). A private window's with
+    /// no proxy goes by the Mac's settings, as its page did, never through its profile's extension.
     func followsProxies(of store: WKWebsiteDataStore) {
-        guard proxyConfigurations.isEmpty else { return }
-        let proxies = store.proxyConfigurations
-        if proxies.isEmpty { followsSecureDNS(of: ProfileProxy.profile(of: store)) } else { proxyConfigurations = proxies }
+        if proxyConfigurations.isEmpty { proxyConfigurations = store.proxyConfigurations }
     }
 }

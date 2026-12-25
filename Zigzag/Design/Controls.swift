@@ -155,6 +155,21 @@ extension NSView {
         }
         return false
     }
+
+    /// Every control in this view under `point` (window terms) looks at its hover again; with another app in front, only
+    /// one that hovers then.
+    func refreshHover(under point: NSPoint) {
+        guard let superview else { return }
+        let active = SidebarView.appIsActive()
+        // Only what's under the pointer can take it: the rest is passed over whole, so a long list costs a look a row.
+        func look(_ view: NSView, at outside: NSPoint) {
+            guard !view.isHidden, view.frame.insetBy(dx: -Tokens.Space.x2, dy: -Tokens.Space.x2).contains(outside) else { return }
+            if let control = view as? InteractiveView, active || control.tracksHoverWhileInactive { control.refreshHover(at: point) }
+            let inside = view.convert(outside, from: view.superview)
+            for child in view.subviews { look(child, at: inside) }
+        }
+        look(self, at: superview.convert(point, from: nil))
+    }
 }
 
 /// Base for everything clickable we draw ourselves: tracks hover, press, selection and enabled state.
@@ -163,8 +178,12 @@ extension NSView {
 @MainActor
 enum HoverHold {
     private static weak var holder: NSView?
+    /// Where hover is looked at again once no button is held.
+    private static weak var waiting: NSView?
     private static var monitor: Any?
     private static var settled: () -> Bool = { true }
+    /// While what a pointer that hasn't moved is on lights up: no row's card or folder's panel opens with that.
+    private(set) static var isStill = false
 
     /// Whether hover is held for `view`: it's in the area that's switching.
     static func holds(_ view: NSView) -> Bool { holder.map { view.isDescendant(of: $0) } ?? false }
@@ -173,8 +192,12 @@ enum HoverHold {
     static func hold(_ area: NSView, until done: @escaping () -> Bool) {
         settled = done
         holder = area
+        watch()
+    }
+
+    private static func watch() {
         guard monitor == nil else { return }
-        monitor = EventMonitors.add(matching: [.mouseMoved, .leftMouseDown, .rightMouseDown]) { event in
+        monitor = EventMonitors.add(matching: [.mouseMoved, .leftMouseDown, .rightMouseDown, .leftMouseUp, .rightMouseUp, .otherMouseUp]) { event in
             pointer(event)
             return event
         }
@@ -182,13 +205,43 @@ enum HoverHold {
 
     /// A click lets go at once; a move does once the switch has finished.
     static func pointer(_ event: NSEvent) {
-        if event.type != .mouseMoved || (settled() && (event.deltaX != 0 || event.deltaY != 0)) { release() }
+        guard let area = holder ?? waiting else { release(); return }
+        let moved = event.type == .mouseMoved && (event.deltaX != 0 || event.deltaY != 0)
+        if holder != nil {
+            let isPress = event.type == .leftMouseDown || event.type == .rightMouseDown
+            guard isPress || (moved && settled()) else { return }
+            holder = nil
+        }
+        refresh(in: area, moved: moved)
     }
 
     static func release() {
         holder = nil
+        waiting = nil
+        stopWatching()
+    }
+
+    private static func stopWatching() {
         if let monitor { EventMonitors.remove(monitor) }
         monitor = nil
+    }
+
+    /// Lights what's under the pointer in `area` after something else moved or went (a space switch, a menu, a panel):
+    /// the pointer is inside it already, so no tracking event comes. A held button lights nothing, so it waits for that
+    /// to lift; a finger never hovers. Unless the pointer `moved`, nothing opens with it (`isStill`).
+    static func refresh(in area: NSView, moved: Bool = false) {
+        guard InteractiveView.heldButtons() == 0 else {
+            waiting = area
+            watch()
+            return
+        }
+        waiting = nil
+        if holder == nil { stopWatching() }
+        guard let window = area.window, window.isVisible, InteractiveView.isPointerOn(window),
+              !TouchPress.isTouchScroll(at: ProcessInfo.processInfo.systemUptime) else { return }
+        isStill = !moved
+        defer { isStill = false }
+        area.refreshHover(under: InteractiveView.pointer(in: window))
     }
 }
 
@@ -296,7 +349,7 @@ class InteractiveView: NSView, NSViewToolTipOwner {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
     override var mouseDownCanMoveWindow: Bool { false }
 
     /// Decorative children (icons, labels, layers) never take clicks; they belong to this control.
@@ -330,6 +383,11 @@ class InteractiveView: NSView, NSViewToolTipOwner {
     /// The pointer now, in `window`'s terms.
     static func pointer(in window: NSWindow) -> NSPoint { debugPointerInWindow?() ?? window.mouseLocationOutsideOfEventStream }
 
+    /// Whether the pointer is on `window` itself, with no other window over it there.
+    static func isPointerOn(_ window: NSWindow) -> Bool {
+        debugPointerInWindow?() != nil || NSWindow.windowNumber(at: NSEvent.mouseLocation, belowWindowWithWindowNumber: 0) == window.windowNumber
+    }
+
     /// The mouse buttons held now; tests stand in for them.
     static var heldButtons: () -> Int = { NSEvent.pressedMouseButtons }
 
@@ -338,6 +396,23 @@ class InteractiveView: NSView, NSViewToolTipOwner {
 
     /// The control the mouse went down on last.
     private static weak var pressTarget: InteractiveView?
+    /// When that was, if the control has no double-click of its own, as a button; nil for any other press.
+    private static var buttonPressedAt: TimeInterval?
+
+    /// Whether a press is the second click, or a later one, of a double-click that began on a button.
+    static func continuesButtonPress(_ event: NSEvent) -> Bool {
+        let began = buttonPressedAt
+        buttonPressedAt = nil
+        guard event.clickCount > 1, let began, (0...NSEvent.doubleClickInterval).contains(event.timestamp - began) else { return false }
+        buttonPressedAt = event.timestamp
+        return true
+    }
+
+    /// The mouse last went down on a control in it.
+    private var holdsLastTarget: Bool {
+        guard let target = Self.pressTarget, target !== self else { return false }
+        return target.isDescendant(of: self)
+    }
 
     /// Pressed now, itself or a control in it, and not carried off.
     private var holdsPress: Bool {
@@ -388,6 +463,8 @@ class InteractiveView: NSView, NSViewToolTipOwner {
             }
             return
         }
+        // The first click was a ×'s that has gone from over it, its own or another row's.
+        if Self.continuesButtonPress(event), onDoubleClick != nil || holdsLastTarget { return }
         // A finger's two taps count too: AppKit's click from each comes as a single click.
         if let onDoubleClick, TouchDoubleTap.clickCount(for: event, on: self) == 2 {
             TouchLog.note("double click on \(type(of: self)) clicks=\(event.clickCount)")
@@ -396,6 +473,7 @@ class InteractiveView: NSView, NSViewToolTipOwner {
         }
         isPressed = true
         Self.pressTarget = self
+        Self.buttonPressedAt = onDoubleClick == nil ? event.timestamp : nil
         mouseDownEvent = event
         dragging = false
         heldMenu = nil
@@ -716,6 +794,9 @@ class InteractiveView: NSView, NSViewToolTipOwner {
         return .button
     }
 
+    /// The label it was given, if any.
+    var givenAccessibilityLabel: String? { super.accessibilityLabel() }
+
     /// The given label, else the tooltip without its shortcut, else the shown text.
     override func accessibilityLabel() -> String? {
         if let own = super.accessibilityLabel(), !own.isEmpty { return own }
@@ -800,15 +881,15 @@ class InteractiveView: NSView, NSViewToolTipOwner {
 
     /// Nothing while a floating panel it isn't part of is under the pointer.
     func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint, userData data: UnsafeMutableRawPointer?) -> String {
-        // The sidebar folded to icons names things beside itself (#737).
-        guard let tip, !isInFoldedSidebar else { return "" }
+        // The column of icons names things beside itself (#737), and an inert button's row has its name (#1010).
+        guard let tip, !isInert, !isInFoldedColumn else { return "" }
         return isCoveredByPanel(at: convert(point, to: nil)) ? "" : tip
     }
 
-    private var isInFoldedSidebar: Bool {
+    private var isInFoldedColumn: Bool {
         var view = superview
         while let current = view {
-            if let sidebar = current as? SidebarView { return sidebar.isFolded }
+            if let sidebar = current as? SidebarView { return sidebar.isFolded && !sidebar.isWidened }
             view = current.superview
         }
         return false
@@ -1430,7 +1511,7 @@ class ColorView: NSView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
 
     func setColor(_ color: NSColor?, animated: Bool, duration: TimeInterval = Tokens.Motion.standard) {
         self.color = color
@@ -2055,6 +2136,8 @@ final class DropdownButton: InteractiveView {
     var menuTakesOwnLook = false
     var tint: NSColor? { didSet { stateDidChange(animated: false) } }
     private var menuOpen = false { didSet { stateDidChange(animated: false) } }
+    /// The tooltip while the choice shows whole; layout sets `toolTip` itself.
+    var help: String? { didSet { needsLayout = true } }
 
     static let iconSide: CGFloat = Tokens.Space.x4
     /// From the button's edge to its icon or title: the menu's items line up with it.
@@ -2092,7 +2175,7 @@ final class DropdownButton: InteractiveView {
         label.stringValue = current?.closedTitle ?? ""
         label.isHidden = showsPictureOnly
         if showsPictureOnly { toolTip = current?.closedTitle }
-        else if isEnabled { toolTip = nil }
+        else if isEnabled { toolTip = help }
         // A choice without a picture keeps the picture's space, so its title sits where the others' do.
         reservesIcon = options.contains { $0.image != nil }
         icon.image = current?.image
@@ -2150,7 +2233,7 @@ final class DropdownButton: InteractiveView {
         chevron.frame = NSRect(x: bounds.width - Self.textInset - 10, y: (bounds.height - 14) / 2, width: 10, height: 14)
         label.frame = NSRect(x: x - Label.inset, y: label.centeredY(in: bounds.height), width: max(0, chevron.frame.minX - x - Tokens.Space.x1), height: label.lineHeight)
         // A choice cut short (a long profile name) shows whole under the pointer (#189).
-        if !showsPictureOnly, isEnabled { toolTip = label.frame.width < label.textWidth - Tokens.Space.x1 ? current?.closedTitle : nil }
+        if !showsPictureOnly, isEnabled { toolTip = label.frame.width < label.textWidth - Tokens.Space.x1 ? current?.closedTitle : help }
     }
 
     func openMenu() {
@@ -2351,7 +2434,12 @@ final class MenuPanel: FloatingPanelView {
 
     /// The menu that's open, if any. Panels that close on Esc or a click elsewhere leave those to it while it's open.
     static weak var current: MenuPanel?
+    static func isOpen(in window: NSWindow?) -> Bool { current.map { $0.window === window } ?? false }
+    /// A menu opened, in any window: its own `NSMenu.didBeginTrackingNotification`.
+    static let opened = Signal<Void>()
     private(set) weak var anchor: NSView?
+    /// Where it opened, in window terms: the pointer for a right-click's menu, the middle of a button for its own.
+    private var openedAt = NSPoint.zero
 
     private var entries: [Entry]
     private var rows: [Row] = []
@@ -2378,6 +2466,8 @@ final class MenuPanel: FloatingPanelView {
     /// The neutral picture to give an item whose site has no favicon yet.
     static var placeholder: NSImage { Tokens.Symbol.image("globe", size: Tokens.TypeSize.body) }
     private var monitor: Any?
+    /// Clicks in other apps (`watchOtherApps`).
+    private var otherAppsMonitor: Any?
     private var observers: [NSObjectProtocol] = []
     private var onClose: (() -> Void)?
     private var typed = ""
@@ -2449,8 +2539,9 @@ final class MenuPanel: FloatingPanelView {
                 let index = rows.count
                 row.onClick = { [weak self] _ in self?.choose(index) }
                 row.onMiddleClick = { [weak self] in self?.choose(index, middle: true) }
+                row.pressSlidOff = { [weak self] event in self?.root.followSlide(event) }
                 row.hoverChanged = { [weak self] hovered in
-                    guard let self else { return }
+                    guard let self, !self.root.pointerRests() else { return }
                     if hovered {
                         self.highlighted = self.rows[index].item.isEnabled ? index : nil
                         self.parentMenu?.keepChild()
@@ -2539,7 +2630,31 @@ final class MenuPanel: FloatingPanelView {
             row.item.badge.map { Row.badgeSize($0).width } ?? (row.item.shortcut.isEmpty ? 0 : ceil((row.item.shortcut as NSString).size(withAttributes: [.font: font]).width))
         }.max() ?? 0
         let leading: CGFloat = rows.first?.leadsCheck == true ? Row.checkColumn : 0
-        return Self.pad * 2 + Self.rowInset + leading + icon + widest + Tokens.Space.x6 + max(Row.checkSide, keys) + Self.rowInset
+        let title = min(widest, Tokens.Metric.menuTitleWidth)
+        return Self.pad * 2 + Self.rowInset + leading + icon + title + Tokens.Space.x6 + max(Row.checkSide, keys) + Self.rowInset
+    }
+
+    // MARK: Room
+
+    /// This Mac's screens: each one's frame, and the part of it clear of the Dock and the menu bar.
+    /// None in the test host, so the Dock never moves a test's menu.
+    static var screens: () -> [(frame: NSRect, visible: NSRect)] = AppDelegate.isHostingTests
+        ? { [] } : { NSScreen.screens.map { ($0.frame, $0.visibleFrame) } }
+
+    /// The room for a menu opened at `point`, in window terms: the window less a margin, as far as it's on screen.
+    private static func room(in host: NSView, at point: NSPoint) -> NSRect {
+        let content = host.convert(host.bounds, to: nil).insetBy(dx: margin, dy: margin)
+        // In full screen the Dock and the menu bar are away, and the screen edge's panel is above them.
+        guard let window = host.window, !window.styleMask.contains(.fullScreen), !EdgeSidebar.shared.isPanel(window) else { return content }
+        let at = window.convertPoint(toScreen: point), screens = screens()
+        let holder = screens.first { $0.frame.contains(at) }
+        guard let screen = holder ?? screens.first(where: { $0.frame.intersects(window.frame) }) else { return content }
+        var visible = screen.visible.insetBy(dx: margin, dy: margin)
+        // Opened beside the Dock, it stays by the pointer or its button.
+        if holder != nil { visible = visible.union(NSRect(origin: at, size: .zero)) }
+        let shown = content.intersection(window.convertFromScreen(visible))
+        let least = Tokens.Metric.menuMinRoom
+        return shown.width < least.width || shown.height < least.height ? content : shown
     }
 
     // MARK: Showing
@@ -2558,10 +2673,17 @@ final class MenuPanel: FloatingPanelView {
         menu.onClose = closed
         menu.isTouchSized = opensForTouch(from: anchor)
 
-        let width = ceil(max(menu.fittingWidth, minWidth + Self.pad * 2))
-        menu.noteWidth = width - (Self.pad + Self.rowInset) * 2
         let a = anchor.convert(anchor.bounds, to: nil)
-        let area = host.convert(host.bounds, to: nil).insetBy(dx: Self.margin, dy: Self.margin)
+        var button: NSRect?
+        switch placement {
+        case .at(let point), .beside(let point, _): menu.openedAt = point
+        default:
+            menu.openedAt = NSPoint(x: a.midX, y: a.midY)
+            button = anchor.convert((anchor as? InteractiveView)?.pressArea ?? anchor.bounds, to: nil)
+        }
+        let area = room(in: host, at: menu.openedAt)
+        let width = min(ceil(max(menu.fittingWidth, minWidth + Self.pad * 2)), area.width)
+        menu.noteWidth = width - (Self.pad + Self.rowInset) * 2
         let full = menu.contentHeight
         let height = min(full, area.height)
         var x = a.minX, maxY: CGFloat
@@ -2625,12 +2747,7 @@ final class MenuPanel: FloatingPanelView {
         x = min(max(x, area.minX), max(area.minX, area.maxX - width))
         let rect = NSRect(x: x, y: maxY - height, width: width, height: height)
         menu.frame = host.convert(rect, from: nil)
-        let from: CGFloat
-        switch placement {
-        case .at(let point), .beside(let point, _): from = point.x
-        default: from = a.midX
-        }
-        menu.growsFrom = CGPoint(x: min(max((from - x) / width, 0), 1), y: growsY)
+        menu.growsFrom = CGPoint(x: min(max((menu.openedAt.x - x) / width, 0), 1), y: growsY)
         host.addSubview(menu)
         menu.layoutSubtreeIfNeeded()
         menu.scroll.contentView.scroll(to: NSPoint(x: 0, y: scrollTo))
@@ -2640,8 +2757,9 @@ final class MenuPanel: FloatingPanelView {
         }
         menu.arrive()
         current = menu
+        opened.send()
         // Opened by a press still down: it follows that press, unless a finger's (`TouchHold` has its own).
-        if let press = openingPress, !menu.isTouchSized, !openingForTouch { menu.beginPress(press) }
+        if let press = openingPress, !menu.isTouchSized, !openingForTouch { menu.beginPress(press, on: button) }
         menu.watch(window)
         NSAccessibility.post(element: menu, notification: .created)
         if let index = menu.highlighted { Announcement.post(menu.rows[index].item.title) }
@@ -2743,12 +2861,12 @@ final class MenuPanel: FloatingPanelView {
         }
     }
 
-    /// Its top edge stays where it is; it grows wider when an item needs it, and as tall as its items, inside the window.
+    /// Its top edge stays where it is; it grows wider when an item needs it, and as tall as its items, inside its room.
     private func resizeToFit() {
         guard let host = superview, window != nil else { return }
-        let area = host.convert(host.bounds, to: nil).insetBy(dx: Self.margin, dy: Self.margin)
+        let area = Self.room(in: host, at: openedAt)
         var rect = convert(bounds, to: nil)
-        let width = ceil(max(rect.width, fittingWidth))
+        let width = min(ceil(max(rect.width, fittingWidth)), area.width)
         if width != rect.width { noteWidth = width - (Self.pad + Self.rowInset) * 2 }
         let height = min(contentHeight, area.height)
         rect = NSRect(x: min(rect.minX, max(area.minX, area.maxX - width)), y: rect.maxY - height, width: width, height: height)
@@ -2774,6 +2892,16 @@ final class MenuPanel: FloatingPanelView {
         observers.append(center.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.close(animated: false) }
         })
+        // Behind another app already, neither the window nor the app resigns when that app is clicked.
+        if !SidebarView.appIsActive() { otherAppsMonitor = Self.watchOtherApps { [weak self] in self?.close(animated: false) } }
+    }
+
+    /// Runs its block at a click in another app; mouse events need no permission. The test host hears none, so the real
+    /// mouse never closes a test's menu.
+    static var watchOtherApps: (@escaping @MainActor () -> Void) -> Any? = AppDelegate.isHostingTests ? { _ in nil } : { clicked in
+        NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]) { _ in
+            MainActor.assumeIsolated { clicked() }
+        }
     }
 
     func close(animated: Bool = true) {
@@ -2784,6 +2912,8 @@ final class MenuPanel: FloatingPanelView {
         guard Self.current === self || monitor != nil else { return }
         if let monitor { TouchPress.removeMonitor(monitor) }
         monitor = nil
+        if let otherAppsMonitor { NSEvent.removeMonitor(otherAppsMonitor) }
+        otherAppsMonitor = nil
         observers.forEach(NotificationCenter.default.removeObserver)
         observers = []
         if Self.current === self { Self.current = nil }
@@ -2872,8 +3002,9 @@ final class MenuPanel: FloatingPanelView {
         menu.anchor = anchor
         menu.parentMenu = self
         menu.isTouchSized = isTouchSized
-        let width = ceil(menu.fittingWidth)
-        let area = host.convert(host.bounds, to: nil).insetBy(dx: Self.margin, dy: Self.margin)
+        menu.openedAt = openedAt
+        let area = Self.room(in: host, at: openedAt)
+        let width = min(ceil(menu.fittingWidth), area.width)
         let height = min(menu.contentHeight, area.height)
         let me = convert(bounds, to: nil)
         let row = rows[index].convert(rows[index].bounds, to: nil)
@@ -2884,7 +3015,7 @@ final class MenuPanel: FloatingPanelView {
             x = me.minX - gap - width
             growsX = 1
         }
-        // Room on neither side: over the menu, inside the window.
+        // Room on neither side: over the menu, inside its room.
         x = min(max(x, area.minX), max(area.minX, area.maxX - width))
         let maxY = min(max(row.maxY + Self.pad, area.minY + height), area.maxY)
         menu.frame = host.convert(NSRect(x: x, y: maxY - height, width: width, height: height), from: nil)
@@ -2912,7 +3043,9 @@ final class MenuPanel: FloatingPanelView {
     // MARK: Pointer and keys
 
     private func row(at windowPoint: NSPoint) -> Int? {
-        rows.firstIndex { $0.bounds.contains($0.convert(windowPoint, from: nil)) && $0.item.isEnabled }
+        // Rows scrolled out of sight are still there past the menu's edge.
+        guard bounds.contains(convert(windowPoint, from: nil)) else { return nil }
+        return rows.firstIndex { $0.bounds.contains($0.convert(windowPoint, from: nil)) && $0.item.isEnabled }
     }
 
     /// The pointer moving with the button still held from the press that opened it: the item under it lights, and
@@ -2941,12 +3074,17 @@ final class MenuPanel: FloatingPanelView {
     /// The press that opened the menu, while it's still down: the mouse's right button, a two-finger click held on
     /// the trackpad, a Control-press or a menu button's press. Moved past `pressSlop`, the item under the pointer
     /// lights; let go on one, it's chosen; let go off the menu, it closes; let go in place, or on a line, a heading
-    /// or a dimmed item, it stays open to click, as the Mac's own menus do.
+    /// or a dimmed item, it stays open to click, as the Mac's own menus do. Also a press on an item,
+    /// from when it slides off that item.
     private struct Press {
         var isRight: Bool
         var start: NSPoint
         var time: TimeInterval
         var screenStart: NSPoint
+        /// The button the menu opened from, in window terms; nil for a right-click's menu.
+        var button: NSRect?
+        /// Slid off an item of a menu already open: let go off the menu, it stays open.
+        var fromItem = false
         var moved = false
         var upTicks = 0
     }
@@ -2974,10 +3112,11 @@ final class MenuPanel: FloatingPanelView {
     static var pressPointer: () -> (location: NSPoint, buttons: Int) = AppDelegate.isHostingTests
         ? { (NSEvent.mouseLocation, 0) } : { (NSEvent.mouseLocation, NSEvent.pressedMouseButtons) }
 
-    private func beginPress(_ event: NSEvent) {
+    private func beginPress(_ event: NSEvent, on button: NSRect? = nil) {
         let pointer = Self.pressPointer()
         let isRight = event.type == .rightMouseDown
-        press = Press(isRight: isRight, start: event.locationInWindow, time: ProcessInfo.processInfo.systemUptime, screenStart: pointer.location)
+        press = Press(isRight: isRight, start: event.locationInWindow, time: ProcessInfo.processInfo.systemUptime, screenStart: pointer.location,
+                      button: button)
         // The window server can keep a press's drags and release (the title bar's band), so the pointer is read too.
         guard pointer.buttons & (isRight ? 2 : 1) != 0 else { return }
         let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
@@ -2985,6 +3124,14 @@ final class MenuPanel: FloatingPanelView {
         }
         RunLoop.main.add(timer, forMode: .common)
         pressFollow = timer
+    }
+
+    /// A press on an item slid off it: from here the menu follows it, as it does the press that opens one.
+    private func followSlide(_ event: NSEvent) {
+        guard Self.current === self, press == nil, !isTouchSized else { return }
+        beginPress(event)
+        press?.fromItem = true
+        press?.moved = true
     }
 
     private func endPress() {
@@ -2995,13 +3142,21 @@ final class MenuPanel: FloatingPanelView {
 
     private func pressMoved(to windowPoint: NSPoint, distance: CGFloat) {
         guard press != nil else { return }
-        if distance > Self.pressSlop { press?.moved = true }
+        if distance > Self.pressSlop, !isOnButton(windowPoint) { press?.moved = true }
         if press?.moved == true { track(windowPoint: windowPoint) }
+    }
+
+    /// Still on the button the menu opened from, and on no item but the one a dropdown opened over it: a shaky click.
+    private func isOnButton(_ windowPoint: NSPoint) -> Bool {
+        guard let press, press.button?.contains(windowPoint) == true else { return false }
+        let item = row(at: windowPoint)
+        return item == nil || item == row(at: press.start)
     }
 
     private func pressLifted(at windowPoint: NSPoint) {
         guard let press else { return }
         endPress()
+        if press.fromItem { chooseTracked(windowPoint: windowPoint); return }
         guard press.moved, ProcessInfo.processInfo.systemUptime - press.time >= Self.pressClick else { return }
         if contains(windowPoint: windowPoint) { chooseTracked(windowPoint: windowPoint) } else { close() }
     }
@@ -3110,7 +3265,10 @@ final class MenuPanel: FloatingPanelView {
         case .keyDown:
             return handleKey(event) ? nil : event
         case .scrollWheel:
-            if inside { return event }
+            if inside {
+                restingPointer = nil
+                return event
+            }
             close(animated: false)
             return event
         default:
@@ -3202,8 +3360,12 @@ final class MenuPanel: FloatingPanelView {
         case 53: close(); return true                                     // Esc
         case 125: move(1); return true                                    // Down
         case 126: move(-1); return true                                   // Up
-        case 115: move(-rows.count); return true                          // Home
-        case 119: move(rows.count); return true                           // End
+        case 115:                                                         // Home
+            if let first = rows.firstIndex(where: \.item.isEnabled) { highlight(first) }
+            return true
+        case 119:                                                         // End
+            if let last = rows.lastIndex(where: \.item.isEnabled) { highlight(last) }
+            return true
         case 36, 76: if let highlighted { choose(highlighted) } else { close() }; return true   // Return, Enter
         case 48: close(); return true                                     // Tab
         case 49 where typed.isEmpty || ProcessInfo.processInfo.systemUptime - typedAt > 1:      // Space
@@ -3228,7 +3390,19 @@ final class MenuPanel: FloatingPanelView {
         highlight(next)
     }
 
+    /// Where the pointer was when a key last lit an item; nil once it moved or scrolled.
+    private var restingPointer: NSPoint?
+
+    /// The pointer hasn't moved since a key lit an item: a row that scrolls under it leaves the light where it is.
+    private func pointerRests() -> Bool {
+        guard let restingPointer, let window else { return false }
+        if InteractiveView.pointer(in: window) == restingPointer { return true }
+        self.restingPointer = nil
+        return false
+    }
+
     private func highlight(_ index: Int) {
+        root.restingPointer = window.map(InteractiveView.pointer(in:))
         highlighted = index
         let row = rows[index]
         list.scrollToVisible(row.frame)
@@ -3315,10 +3489,30 @@ final class MenuPanel: FloatingPanelView {
 
         required init?(coder: NSCoder) { fatalError() }
 
+        /// Pressed, then slid off with the button still down.
+        var pressSlidOff: ((NSEvent) -> Void)?
+
+        override func mouseDragged(with event: NSEvent) {
+            checkSlide(event)
+            super.mouseDragged(with: event)
+        }
+
+        override func mouseUp(with event: NSEvent) {
+            checkSlide(event)
+            super.mouseUp(with: event)
+        }
+
+        private func checkSlide(_ event: NSEvent) {
+            guard !bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
+            isPressed = false
+            pressSlidOff?(event)
+        }
+
         /// The same kind of item with a new title, check, state or action.
         func apply(_ new: Item) {
             item = new
             label.stringValue = new.title
+            needsLayout = true
             check.isHidden = !new.isChecked && new.submenu == nil
             isEnabled = new.isEnabled
             setAccessibilityLabel(new.title)
@@ -3356,6 +3550,8 @@ final class MenuPanel: FloatingPanelView {
             }
             label.frame = NSRect(x: x - Label.inset, y: label.centeredY(in: bounds.height),
                                  width: max(0, end - Tokens.Space.x2 - x + Label.inset * 2), height: label.lineHeight)
+            // A title cut short shows whole under the pointer, as a dropdown's choice does (#189).
+            toolTip = label.frame.width < label.inkWidth + Label.inset * 2 ? item.title : nil
         }
 
         override func stateDidChange(animated: Bool) {
@@ -3388,8 +3584,10 @@ final class StatusLabel: NSView, FormSheetSizing {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        check.contentTintColor = Brand.Theme.for(self).accent
+        refreshColors()
     }
+
+    func refreshColors() { check.contentTintColor = Brand.Theme.for(self).accent }
 
     override var intrinsicContentSize: NSSize { NSSize(width: 16 + Tokens.Space.x2 + label.inkWidth + Label.inset, height: Tokens.Space.x7Height) }
 
@@ -3420,14 +3618,6 @@ final class SlidingSwitch: NSView {
     enum Item { case text(String), styled(String, NSFont), symbol(String, toolTip: String) }
     var selectedIndex = 0 { didSet { if oldValue != selectedIndex { layoutPill(animated: window != nil) } } }
     var onChange: ((Int) -> Void)?
-    /// One choice that's on or off (a file's Wrap): a click turns it off, -1, and on again; the pill shows while on.
-    var toggles = false {
-        didSet {
-            setAccessibilityRole(toggles ? .checkBox : .radioGroup)
-            setAccessibilityChildren(toggles ? [] : segments)
-            if toggles, case .text(let title) = items.first { setAccessibilityLabel(title) }
-        }
-    }
     /// Off: faded, and clicks and VoiceOver presses do nothing; it keeps showing what's chosen.
     var isEnabled = true {
         didSet {
@@ -3445,6 +3635,7 @@ final class SlidingSwitch: NSView {
     init(_ items: [Item]) {
         self.items = items
         super.init(frame: .zero)
+        wantsLayer = true
         for view in [track, pill] {
             view.wantsLayer = true
             view.layer?.cornerCurve = .continuous
@@ -3489,20 +3680,14 @@ final class SlidingSwitch: NSView {
     private var segments: [SegmentElement] = []
 
     private func choose(_ index: Int) {
-        guard isEnabled else { return }
-        if toggles {
-            selectedIndex = selectedIndex == index ? -1 : index
-            onChange?(selectedIndex)
-            return
-        }
-        guard index != selectedIndex else { return }
+        guard isEnabled, index != selectedIndex else { return }
         selectedIndex = index
         onChange?(index)
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
     override var mouseDownCanMoveWindow: Bool { false }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
@@ -3528,13 +3713,6 @@ final class SlidingSwitch: NSView {
         return ceil(inset * 2 + CGFloat(items.count) * max(widest + Tokens.Space.x3 * 2, Tokens.Space.x12))
     }
 
-    override func accessibilityValue() -> Any? { toggles ? (selectedIndex == 0 ? 1 : 0) : super.accessibilityValue() }
-    override func accessibilityPerformPress() -> Bool {
-        guard toggles else { return super.accessibilityPerformPress() }
-        choose(0)
-        return true
-    }
-
     private func segment(_ i: Int) -> NSRect {
         let widths = segmentWidths
         return NSRect(x: inset + widths.prefix(i).reduce(0, +), y: inset, width: widths[i], height: bounds.height - inset * 2)
@@ -3556,11 +3734,16 @@ final class SlidingSwitch: NSView {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             pill.layer?.shadowColor = NSColor.black.withAlphaComponent(0.14).cgColor
         }
+        if window?.firstResponder === self { focus.show(true, around: focusShape) }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsLayout = true
     }
 
     private func layoutPill(animated: Bool) {
-        let target = segment(max(selectedIndex, 0))
-        pill.isHidden = selectedIndex < 0
+        let target = segment(selectedIndex)
         // Concentric with the track: the pill's corners follow the track's at the same inset.
         pill.layer?.cornerRadius = max((track.layer?.cornerRadius ?? 0) - inset, 0)
         // The same glide as every moving selection: from where it's drawn, eased out; from the keyboard or with
@@ -3587,6 +3770,39 @@ final class SlidingSwitch: NSView {
         let x = convert(event.locationInWindow, from: nil).x
         choose((0..<items.count).first { x < segment($0).maxX } ?? items.count - 1)
     }
+
+    // MARK: Keyboard
+
+    private lazy var focus = KeyboardFocus(self)
+    override var acceptsFirstResponder: Bool { isEnabled && focus.accepts }
+    override var canBecomeKeyView: Bool { isEnabled && focus.accepts && !isHiddenOrHasHiddenAncestor }
+
+    override func becomeFirstResponder() -> Bool {
+        guard super.becomeFirstResponder() else { return false }
+        focus.show(true, around: focusShape)
+        scrollToVisible(focusShape.boundingBox.insetBy(dx: -Tokens.Metric.focusRing / 2, dy: -Tokens.Metric.focusRing / 2))
+        return true
+    }
+
+    override func resignFirstResponder() -> Bool {
+        guard super.resignFirstResponder() else { return false }
+        focus.show(false, around: focusShape)
+        return true
+    }
+
+    private var focusShape: CGPath {
+        let out = Tokens.Metric.focusGap + Tokens.Metric.focusRing / 2
+        let rect = bounds.insetBy(dx: -out, dy: -out)
+        let radius = min((track.layer?.cornerRadius ?? 0) + out, rect.width / 2, rect.height / 2)
+        return CGPath(roundedRect: rect, cornerWidth: radius, cornerHeight: radius, transform: nil)
+    }
+
+    /// Left and right choose the segment beside it, stopping at the ends.
+    override func keyDown(with event: NSEvent) {
+        let plain = event.modifierFlags.intersection([.command, .option, .control]).isEmpty
+        guard plain, let arrow = KeyboardFocus.arrow(event), !arrow.vertical else { super.keyDown(with: event); return }
+        choose(min(max(selectedIndex + Int(arrow.step), 0), items.count - 1))
+    }
 }
 
 /// One choice of a sliding switch, for VoiceOver: a radio button that a press chooses.
@@ -3608,16 +3824,24 @@ nonisolated private final class SegmentElement: NSAccessibilityElement {
 /// Speaks a short line through VoiceOver (a toast, a match count, the row you moved to) without moving focus.
 /// Nothing is posted while VoiceOver is off.
 enum Announcement {
+    #if DEBUG
+    /// For tests: each line posted, with VoiceOver off too.
+    static let debugPosted = Signal<String>()
+    #endif
+
     static func post(_ text: String, priority: NSAccessibilityPriorityLevel = .medium) {
+        #if DEBUG
+        debugPosted.send(text)
+        #endif
         guard !text.isEmpty, NSWorkspace.shared.isVoiceOverEnabled else { return }
         NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,
                              userInfo: [.announcement: text, .priority: priority.rawValue])
     }
 }
 
-/// Keyboard focus for drawn controls that aren't buttons (the space editor's color wheel, sliders and direction
-/// knob): Tab reaches them with Full Keyboard Access on, as it does buttons, and while one has focus it's ringed in
-/// the accent, as a button is. A click never gives them focus, so the mouse works as it always has.
+/// Keyboard focus for drawn controls that aren't buttons (sliding switches, the space editor's color wheel, sliders
+/// and direction knob): Tab reaches them with Full Keyboard Access on, as it does buttons, and while one has focus
+/// it's ringed in the accent, as a button is. A click never gives them focus, so the mouse works as it always has.
 final class KeyboardFocus {
     private weak var view: NSView?
     private var ring: CAShapeLayer?

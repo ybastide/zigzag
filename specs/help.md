@@ -28,6 +28,12 @@
 - A page throws an error, fails a promise or has a request fail → the report keeps what the page said inside quotes, on one line with no control characters, at most 300 characters; a failed request only as its status and site; and only the latest 25 of each kind, so a page can't crowd out the rest.
   Test: PageErrorCountTests.aPagesWordsAreQuotedAndBounded
   Test: PageErrorCountTests.aPageCantCrowdOutTheRecord
+- Anything else that keeps going wrong on one site → its latest 20 of each kind are kept.
+  Test: DiagnosticsTests.theLatestOfARepeatedProblemAreKept
+- Zigzag freezes and you switch to another app meanwhile → the freeze is in the report, with how long it lasted.
+  Test: FreezeWatchTests.aFreezeYouLeaveDuringIsWritten
+- History cleared → the last report saved on this Mac goes too, unless it's older than what was cleared.
+  Test: DiagnosticsTests.clearingHistoryTakesTheReport
 
 ## GitHub
 - Help › Zigzag on GitHub, under Report a Problem → Zigzag's repository opens in a Zigzag tab, never Zigzag Mini.
@@ -36,6 +42,8 @@
   Test: ReportChannelsTests.aboutSaysStarOnGitHubBesideSourceCode
 
 ## What's New
+- Tab with Full Keyboard Access on → goes round All Release Notes and Done; Return and Space press the one it's on. With neither, Return closes the notes and Space reads on.
+  Test: WhatsNewTests.tabGoesRoundTheSheetsButtons
 - Help › What's New in Zigzag on a beta after the first → the notes start with "New in beta N", the points that weren't in the beta before it, in Zigzag's language, then the version's number and all of its notes. All Release Notes opens every version's notes in a tab.
   Test: WhatsNewTests.aBetaStartsWithWhatsNewSinceTheLast
   Test: WhatsNewTests.theSheetShowsTheNewPointsFirst

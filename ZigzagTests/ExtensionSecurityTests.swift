@@ -682,6 +682,44 @@ extension ExtensionSecurityTests {
         #expect(ExtensionStore.asksForMore(["permissions": ["storage", "tabs"]], than: old))
     }
 
+    /// Sites wait only when they're new: a narrower list isn't, a content script's pages are, and so is a site it only might have asked for.
+    @Test func anUpdateWaitsForSitesItDidntHave() {
+        let everywhere: [String: Any] = ["host_permissions": ["<all_urls>"]]
+        let one: [String: Any] = ["host_permissions": ["https://*.example.com/*"]]
+        #expect(!ExtensionStore.asksForMore(one, than: everywhere))
+        #expect(!ExtensionStore.asksForMore(["host_permissions": ["https://mail.example.com/*"]], than: one))
+        #expect(ExtensionStore.asksForMore(everywhere, than: one))
+        #expect(ExtensionStore.asksForMore(["host_permissions": ["https://other.example/*"]], than: one))
+        // Manifest V2 lists its sites among its permissions.
+        #expect(!ExtensionStore.asksForMore(one, than: ["permissions": ["*://*/*"]]))
+        let script: [String: Any] = ["content_scripts": [["matches": ["https://bank.example/*"], "js": ["a.js"]]]]
+        #expect(ExtensionStore.asksForMore(script, than: one))
+        #expect(!ExtensionStore.asksForMore(script, than: everywhere))
+        #expect(!ExtensionStore.asksForMore(script, than: script))
+        let maybe: [String: Any] = ["optional_host_permissions": ["https://*.example.com/*"]]
+        #expect(ExtensionStore.asksForMore(one, than: maybe))
+        #expect(!ExtensionStore.asksForMore(maybe, than: one))
+        // A pattern WebKit can't read is compared as it's written.
+        #expect(!ExtensionStore.asksForMore(["host_permissions": ["odd://x"]], than: ["host_permissions": ["odd://x"]]))
+        #expect(ExtensionStore.asksForMore(["host_permissions": ["odd://x"]], than: everywhere))
+    }
+
+    /// The sheet before an update names what's new, never nothing.
+    @Test func anUpdatesSheetSaysWhatIsNew() async throws {
+        let id = "abcdefghijklmnopabcdefghijklmnop"
+        let old: [String: Any] = ["manifest_version": 3, "name": "Test", "version": "1.0", "permissions": ["storage"],
+                                  "host_permissions": ["https://*.example.com/*"]]
+        func lines(_ changes: [String: Any]) async throws -> [String] {
+            let new = old.merging(changes) { $1 }
+            let context = try await Self.context(new)
+            return ExtensionReport(newIn: context.webExtension, manifest: new, comparedTo: old, id: id).abilities.map(\.text)
+        }
+        #expect(try await lines(["host_permissions": ["https://*.example.com/*", "https://bank.example/*"]]) == ["Read and change what you see on bank.example"])
+        #expect(try await lines(["host_permissions": ["https://*.example.com/*", "http://localhost/*"]]) == ["Read and change what you see on localhost"])
+        #expect(try await lines(["externally_connectable": ["matches": ["https://*.example.com/*"]]]) == ["Exchange messages with websites and other extensions"])
+        #expect(try await lines(["permissions": ["storage", "alarms"]]) == ["Use more of Lacet’s features"])
+    }
+
     /// MV2 webRequestBlocking is recorded so sign-in handling keeps working; folder records migrate without taking more from disk.
     @Test func blockingIsRecordedAndFoldersMigrateFromTheRecord() {
         #expect(ExtensionHost.askedPermissions(requested: ["webRequest"], declared: ["webRequest", "webRequestBlocking"]).contains("webRequestBlocking"))
@@ -780,6 +818,48 @@ struct ExtensionPermissionRequestTests {
         #expect(ExtensionReport(requesting: [], patterns: ["http://localhost/*"], id: id).abilities.map(\.text)
                 == ["Read and change what you see on localhost"])
         #expect(ExtensionReport(requesting: ["history"], patterns: ["https://example.com/*"], id: id).abilities.count == 2)
+    }
+
+    /// The question comes up in the window you're in, a private one only where the extension is allowed there.
+    @Test func itAsksInTheWindowYoureIn() {
+        func asked(front: String?, _ all: [String], allowed: Bool) -> String? {
+            ExtensionHost.windowToAsk(front: front, all: all, isPrivate: { $0.hasPrefix("private") }, allowed: allowed)
+        }
+        #expect(asked(front: "b", ["a", "b"], allowed: false) == "b")
+        #expect(asked(front: "private", ["a", "private"], allowed: true) == "private")
+        #expect(asked(front: "private", ["a", "private"], allowed: false) == "a")
+        #expect(asked(front: "private", ["private"], allowed: true) == "private")
+        #expect(asked(front: nil, ["private"], allowed: true) == "private")
+        #expect(asked(front: "private", ["private"], allowed: false) == nil)
+        #expect(asked(front: nil, ["private", "a"], allowed: true) == "a")
+    }
+
+    /// A page of the extension's can ask just as you double-click: for the first half second neither Allow nor Return
+    /// answers it. Esc does at once.
+    @Test func aClickMeantForThePageDoesntAllow() throws {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 500), styleMask: [.titled], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        let host = try #require(window.contentView)
+        let content = ExtensionSheet.Content(icon: nil, title: "Probe wants more access", subtitle: "1.0", heading: "It would also be able to",
+                                             report: ExtensionReport(requesting: ["history"], patterns: [], id: id), confirm: "Allow", cancel: "Don’t Allow")
+        var answers: [Bool] = []
+        func ask() -> ExtensionSheet { ExtensionSheet.present(content, over: host, onConfirm: { answers.append(true) }, onCancel: { answers.append(false) }) }
+        func press(_ title: String, in sheet: ExtensionSheet) throws {
+            try #require(sheet.selfAndDescendants(of: PillButton.self).first { $0.title == title }).onClick?(NSEvent())
+        }
+        let enter = try NSEvent.key(36, typed: "\r", in: window), esc = try NSEvent.key(53, typed: "\u{1b}", in: window)
+
+        let first = ask()
+        try press("Allow", in: first)
+        #expect(first.handle(enter, in: window) == nil)
+        #expect(answers.isEmpty)
+        first.shownAt = .distantPast
+        try press("Allow", in: first)
+        #expect(answers == [true])
+
+        #expect(ask().handle(esc, in: window) == nil)
+        try press("Don’t Allow", in: ask())
+        #expect(answers == [true, false, false])
     }
 
     @Test func theSheetsSubtitleWrapsInsteadOfTruncating() {

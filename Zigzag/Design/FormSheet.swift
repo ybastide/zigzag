@@ -70,6 +70,7 @@ final class FormSheet: NSView, NSTextFieldDelegate {
         scroll.drawsBackground = false
         scroll.useSlimScroller()
         scroll.borderType = .noBorder
+        content.setBoundsOrigin(NSPoint(x: -Self.ringRoom, y: -Self.ringRoom))
         scroll.documentView = content
         panel.addSubview(scroll)
         [topEdge, bottomEdge].forEach { $0.isHidden = true; panel.addSubview($0) }
@@ -83,6 +84,7 @@ final class FormSheet: NSView, NSTextFieldDelegate {
             // An empty label only keeps the column: VoiceOver has nothing to read there.
             if row.label == "" { label?.setAccessibilityElement(false) }
             content.addSubview(row.view)
+            Self.nameControl(of: row)
             row.view.isHidden = row.isHidden
             label?.isHidden = row.isHidden
             // Typing in any field of the row can change whether it validates, including a field nested beside a Choose…
@@ -106,7 +108,7 @@ final class FormSheet: NSView, NSTextFieldDelegate {
     /// Clicks pass through while it fades out.
     private var isLeaving = false
     override func hitTest(_ point: NSPoint) -> NSView? { isLeaving ? nil : super.hitTest(point) }
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
 
     /// Shows the form over `host`. `canConfirm` is asked whenever something in it changes (call `revalidate` after
     /// changing a control that isn't a field). `completion` hears true for the main button, false for Cancel.
@@ -129,6 +131,7 @@ final class FormSheet: NSView, NSTextFieldDelegate {
         sheet.layoutSubtreeIfNeeded()
         sheet.panel.growsFrom = Tokens.Motion.sheetOrigin
         sheet.panel.present(arrival: .pop)
+        Announcement.post(Words.sentences(title, message), priority: .high)
         if let window = host.window {
             sheet.previousResponder = window.firstResponder
             // Straight into its first field, when it has one.
@@ -170,13 +173,35 @@ final class FormSheet: NSView, NSTextFieldDelegate {
     /// file extensions to catch).
     func setLabel(_ label: String?, forRow index: Int) {
         guard rows.indices.contains(index), rows[index].label != label else { return }
+        let old = rows[index].label
         rows[index].label = label
+        Self.nameControl(of: rows[index], was: old)
         labels[index]?.stringValue = label ?? ""
         labels[index]?.isHidden = label == nil || rows[index].isHidden
         needsLayout = true
         layoutSubtreeIfNeeded()
         panel.needsLayout = true
         panel.layoutSubtreeIfNeeded()
+    }
+
+    /// VoiceOver calls a row's control by the label before it, or a field with none by its placeholder. One the caller
+    /// named keeps its name.
+    private static func nameControl(of row: Row, was old: String? = nil) {
+        guard let control = control(in: row.view) else { return }
+        let given = if let drawn = control as? InteractiveView { drawn.givenAccessibilityLabel } else { control.accessibilityLabel() }
+        guard (given ?? "").isEmpty || given == old else { return }
+        let placeholder = (control.superview as? FilledField)?.placeholder
+        let name = (row.label ?? "").isEmpty ? placeholder : row.label
+        if let name { control.setAccessibilityLabel(name) }
+    }
+
+    /// What a row's label is for: its field, menu or switch, alone or beside a button.
+    private static func control(in view: NSView) -> NSView? {
+        switch view {
+        case let filled as FilledField: filled.field
+        case is InteractiveView, is SlidingSwitch, is MultilineField: view
+        default: view.subviews.compactMap { control(in: $0) }.first
+        }
     }
 
     /// What a key does while a form is up.
@@ -278,16 +303,7 @@ final class FormSheet: NSView, NSTextFieldDelegate {
     /// Keyboard Access off, only the fields do), and never leaves it.
     private func moveFocus(backward: Bool, in window: NSWindow) {
         // The buttons as they're seen: stacked, the main one on top comes first.
-        let answers: [NSView] = buttons.onScreenOrder.filter(\.canBecomeKeyView)
-        let fields: [NSView] = Self.focusCandidates(rows: rows).filter(\.canBecomeKeyView)
-        let stops = fields + answers
-        guard !stops.isEmpty else { return }
-        // A field being typed in has the keyboard through its editor.
-        var responder = window.firstResponder as? NSView
-        if let editor = responder as? NSTextView, editor.isFieldEditor { responder = editor.delegate as? NSView }
-        let current = stops.firstIndex { $0 === responder }
-        let next = current.map { ($0 + (backward ? stops.count - 1 : 1)) % stops.count } ?? (backward ? stops.count - 1 : 0)
-        window.makeFirstResponder(stops[next])
+        window.moveFocus(among: Self.focusCandidates(rows: rows) + buttons.onScreenOrder, backward: backward)
     }
 
     /// Closes it as Cancel does: for a button in a row that goes somewhere else.
@@ -366,6 +382,8 @@ final class FormSheet: NSView, NSTextFieldDelegate {
         return min(preferred, room - margin * 2)
     }
     private let rowGap = Tokens.Space.x3
+    /// The rows scroll in a view this much bigger than they are on every side, so a control's focus ring shows whole.
+    private static let ringRoom = Tokens.Metric.focusGap + Tokens.Metric.focusRing
 
     private func height(of row: Row, width: CGFloat) -> CGFloat {
         if row.height > 0 { return row.height }
@@ -456,8 +474,9 @@ final class FormSheet: NSView, NSTextFieldDelegate {
         let scrolls = self.rowsHeight(width: inner) > viewport
         let rowsWidth = scrolls ? Self.clipWidth(inner: inner, height: viewport, style: scroll.scrollerStyle) : inner
         let rowsHeight = self.rowsHeight(width: rowsWidth)
-        scroll.frame = NSRect(x: pad, y: y, width: inner, height: viewport)
-        content.frame = NSRect(x: 0, y: 0, width: rowsWidth, height: max(rowsHeight, viewport))
+        let ring = Self.ringRoom
+        scroll.frame = NSRect(x: pad, y: y, width: inner, height: viewport).insetBy(dx: -ring, dy: -ring)
+        content.frame = NSRect(x: 0, y: 0, width: rowsWidth + ring * 2, height: max(rowsHeight, viewport) + ring * 2)
         // Labels share a column, and every control runs from its edge to the row's end, where switches sit. Whether
         // labels go above is decided at the full width, so a scroller showing never moves them.
         let labelWidth = labelColumn
@@ -479,7 +498,7 @@ final class FormSheet: NSView, NSTextFieldDelegate {
             } else if let label {
                 let lh = ceil(label.intrinsicContentSize.height)
                 // Beside a tall field, the label lines up with its first line.
-                let labelY = height > Tokens.Metric.controlHeight ? label.centeredY(in: Tokens.Metric.controlHeight) : round((height - lh) / 2)
+                let labelY = label.centeredY(in: min(height, Tokens.Metric.controlHeight))
                 let room = toggle.map { rowsWidth - $0.width - Tokens.Space.x3 } ?? labelWidth
                 label.frame = NSRect(x: -Label.inset, y: rowY + labelY, width: room + Label.inset, height: lh)
                 if let toggle {
@@ -504,8 +523,8 @@ final class FormSheet: NSView, NSTextFieldDelegate {
 
     @objc private func rowsScrolled() {
         let clip = scroll.contentView.bounds
-        topEdge.isHidden = clip.minY <= 0
-        bottomEdge.isHidden = content.frame.height - clip.maxY <= 1
+        topEdge.isHidden = clip.minY <= Self.ringRoom
+        bottomEdge.isHidden = content.frame.height - clip.maxY <= Self.ringRoom + 1
     }
 }
 

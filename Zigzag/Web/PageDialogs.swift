@@ -27,7 +27,23 @@ enum PageDialogs {
     static func loadStopped(_ webView: WKWebView) {
         endFormQuestion(webView, overtaken: false)
         AskingLoad.end(on: webView)
+        SharedQuestion.stopWaiting(webView)
         PageDialogSheet.cancel(for: webView, about: [.load], as: .left)
+    }
+
+    /// The page is gone: its tab closed or went to sleep, or its process ended. What it asked goes unanswered.
+    static func pageGone(_ webView: WKWebView) {
+        AskingLoad.end(on: webView)
+        SharedQuestion.stopWaiting(webView)
+        PageDialogSheet.cancel(for: webView, as: .left)
+    }
+
+    /// Whether `page` can be asked on: a tab's page always, as its sheet waits until the tab is in front; one without a
+    /// tab only while it's on screen in `window`.
+    static func canAsk(on page: WKWebView?, in window: NSWindow?) -> Bool {
+        if (page as? BrowserWebView)?.owner != nil { return true }
+        guard let window else { return false }
+        return window.isVisible && page.map { $0.window === window } ?? true
     }
 
     /// Asks in Zigzag's own sheet, titled with `name`, or the frame's site without one. A page whose dialogs were
@@ -143,6 +159,19 @@ enum PageDialogs {
     static var debugChooseFiles: ((NSWindow?) -> [URL]?)?
     #endif
 
+    /// The files a page's list lets you choose. Nil, any file: the list is empty, or has a type macOS doesn't know, whose
+    /// files would be grayed out though the page takes them.
+    static func acceptedTypes(mimeTypes: [String], extensions: [String]) -> [UTType]? {
+        let groups: [String: UTType] = ["image/*": .image, "video/*": .movie, "audio/*": .audio, "text/*": .text]
+        var types: [UTType] = []
+        for mime in mimeTypes.map({ $0.lowercased() }) {
+            guard let type = groups[mime] ?? UTType(mimeType: mime), !type.isDynamic else { return nil }
+            types.append(type)
+        }
+        types += extensions.compactMap { UTType(filenameExtension: $0.hasPrefix(".") ? String($0.dropFirst()) : $0) }
+        return types.isEmpty ? nil : types
+    }
+
     static func openPanel(parameters: WKOpenPanelParameters, window: NSWindow?) async -> [URL]? {
         #if DEBUG
         if let debugChooseFiles { return debugChooseFiles(window) }
@@ -153,17 +182,15 @@ enum PageDialogs {
         panel.canChooseDirectories = parameters.allowsDirectories
         panel.allowsMultipleSelection = parameters.allowsMultipleSelection
         panel.resolvesAliases = true
-        // What the page accepts ("image/*", ".pdf"), as Safari offers it: other files are greyed out. WebKit keeps the
-        // list on its parameters without a public name; when it isn't there, or names nothing we know, any file goes.
+        // What the page accepts ("image/*", ".pdf"), as Safari offers it: other files are grayed out. WebKit keeps the
+        // list on its parameters without a public name; when it isn't there, any file goes.
         if !parameters.allowsDirectories {
             func strings(_ key: String) -> [String] {
                 parameters.responds(to: NSSelectorFromString(key)) ? (parameters.value(forKey: key) as? [String]) ?? [] : []
             }
-            let types = strings("_acceptedMIMETypes").compactMap { mime -> UTType? in
-                mime.hasSuffix("/*") ? UTType(mime == "image/*" ? "public.image" : mime == "video/*" ? "public.movie" : mime == "audio/*" ? "public.audio" : "")
-                    : UTType(mimeType: mime)
-            } + strings("_acceptedFileExtensions").compactMap { UTType(filenameExtension: $0.hasPrefix(".") ? String($0.dropFirst()) : $0) }
-            if !types.isEmpty { panel.allowedContentTypes = types }
+            if let types = acceptedTypes(mimeTypes: strings("_acceptedMIMETypes"), extensions: strings("_acceptedFileExtensions")) {
+                panel.allowedContentTypes = types
+            }
         }
         let response: NSApplication.ModalResponse
         if let window {
@@ -178,10 +205,17 @@ enum PageDialogs {
 }
 
 /// What a page is loading, from one page or Stop to the next. WebKit doesn't say that a sign-in or certificate request is
-/// no longer waited for, so whoever answers one asks here.
+/// no longer waited for, so whoever answers one asks here. A download that asks has one of its own.
 final class AskingLoad {
-    private(set) var isOver = false
+    private var hasEnded = false
+    /// Of the page a download asks over: once that's over, so is this.
+    private let pageLoad: AskingLoad?
+    var isOver: Bool { hasEnded || pageLoad?.isOver == true }
     private static let loads = NSMapTable<WKWebView, AskingLoad>.weakToStrongObjects()
+
+    init(over page: WKWebView? = nil) { pageLoad = page.map { AskingLoad.current(on: $0) } }
+
+    func end() { hasEnded = true }
 
     /// The load under way on `page`; without a page, one that never ends.
     static func current(on page: WKWebView?) -> AskingLoad {
@@ -194,8 +228,92 @@ final class AskingLoad {
 
     /// `page` stopped loading, or another is in its place.
     static func end(on page: WKWebView) {
-        loads.object(forKey: page)?.isOver = true
+        loads.object(forKey: page)?.end()
         loads.removeObject(forKey: page)
+    }
+}
+
+/// A question several loads wait on (a site's sign-in, a proxy's, a certificate): those of the page it's asked on, and of
+/// a page in the same place, beside it or out of sight with it. A page elsewhere asks for itself.
+final class SharedQuestion {
+    typealias Answer = (URLSession.AuthChallengeDisposition, URLCredential?)
+
+    let load: AskingLoad
+    var sheetShown = false
+    /// A name and password that came before the sheet showed, from an extension or another page.
+    var early: [String]?
+    private let key: String
+    private let page: WKWebView?
+    private var waiting: [(page: WKWebView?, done: CheckedContinuation<Answer?, Never>)] = []
+    private var isOver = false
+    private var given: Answer?
+    private static var open: [SharedQuestion] = []
+
+    /// Asked on `page` for `load`, from now until `finish`.
+    init(_ key: String, on page: WKWebView?, for load: AskingLoad) {
+        self.key = key
+        self.page = page
+        self.load = load
+        Self.open.append(self)
+    }
+
+    static func all(_ key: String) -> [SharedQuestion] { open.filter { $0.key == key } }
+
+    /// The question about `key` that `page` can wait on.
+    static func asked(_ key: String, for page: WKWebView?) -> SharedQuestion? {
+        open.last { $0.key == key && !$0.load.isOver && $0.isWith(page) }
+    }
+
+    /// Without a page, it's asked over the window, for any.
+    private func isWith(_ other: WKWebView?) -> Bool {
+        guard let page, let other else { return true }
+        // A pop-up that's minimized or hidden can't ask for itself: it goes on with what's answered elsewhere.
+        guard PageDialogs.canAsk(on: other, in: other.window) else { return true }
+        return page === other || page.window === other.window && (!Self.isUnderZoom(page) || Self.isUnderZoom(other))
+    }
+
+    private static func isUnderZoom(_ page: WKWebView) -> Bool {
+        (page.window?.windowController as? BrowserWindowController)?.root.isUnderZoom(page) == true
+    }
+
+    /// Its answer for a load of `page`; nil when nobody gave one, or it's no longer asked where `page` is.
+    func answer(for page: WKWebView?) async -> Answer? {
+        guard !isOver else { return given }
+        guard isWith(page) else { return nil }
+        return await withCheckedContinuation { waiting.append((page, $0)) }
+    }
+
+    /// `answer`: nil when nobody gave one. A refusal for a load that's over is nobody's.
+    func finish(_ answer: Answer?) {
+        isOver = true
+        given = load.isOver && answer?.1 == nil ? nil : answer
+        Self.open.removeAll { $0 === self }
+        let waited = waiting
+        waiting = []
+        for wait in waited { wait.done.resume(returning: given) }
+    }
+
+    /// A page came into a window or left one, or a pane was enlarged over others: once it has settled, those no longer
+    /// where their question is asked ask for themselves.
+    static func pageMoved() {
+        guard !open.isEmpty else { return }
+        DispatchQueue.main.async { for question in open { question.letGo { !question.isWith($0) } } }
+    }
+
+    /// What `page` was loading is over: it waits on no question.
+    static func stopWaiting(_ page: WKWebView) {
+        for question in open { question.letGo { $0 === page } }
+    }
+
+    /// What `load` asked goes unanswered, with its sheet.
+    static func takeAway(askedFor load: AskingLoad) {
+        for question in open where question.load === load { PageDialogSheet.cancel(tag: question.key, on: question.page) }
+    }
+
+    private func letGo(_ leaves: (WKWebView?) -> Bool) {
+        let gone = waiting.filter { leaves($0.page) }
+        waiting.removeAll { leaves($0.page) }
+        for wait in gone { wait.done.resume(returning: nil) }
     }
 }
 
@@ -226,12 +344,6 @@ final class AskingLoad {
     /// chose to trust, not whatever that host shows next.
     private static let trusted = NSMapTable<WKWebsiteDataStore, NSMutableDictionary>.weakToStrongObjects()
 
-    /// Local servers whose certificate you chose to trust for good, by host and port, as base64. A private window
-    /// never reads or writes them, so its choices still go with it. Kept per profile, as Chromium and Firefox keep
-    /// theirs: a choice in one profile is never another's. The first profile's are where they were kept before there
-    /// were profiles, so a choice made then is still the first profile's and no other's.
-    private static let rememberedKey = "TrustedCertificates"
-
     /// A local server whose certificate is trusted across launches: one web address, not one host with every port.
     struct RememberedSite: Equatable {
         let host: String
@@ -251,11 +363,11 @@ final class AskingLoad {
         return (host.contains(":") ? "[\(host)]" : host) + ":\(port)"
     }
 
-    /// Where a profile keeps its remembered choices. The first profile's are where they were kept before profiles
-    /// existed, so an older choice is the first profile's and never a second profile's.
-    private static func rememberedKey(for profile: UUID) -> String {
-        profile == Profile.defaultID ? rememberedKey : "\(rememberedKey).\(profile.uuidString)"
-    }
+    /// Where a profile keeps the local servers whose certificate you chose to trust for good, by host and port, as
+    /// base64. A private window never reads or writes them, so its choices still go with it. Kept per profile, as
+    /// Chromium and Firefox keep theirs. The first profile's are where they were kept before profiles existed, so an
+    /// older choice is the first profile's and never a second profile's.
+    private static func rememberedKey(for profile: UUID) -> String { ProfileKey.trustedCertificates.name(in: profile) }
 
     /// The profile a store's choices are kept for. A private window's store is no profile's, and never remembers; a
     /// store that isn't a profile's at all (as in tests) reads the first profile's.
@@ -276,7 +388,7 @@ final class AskingLoad {
     private static func shareOldChoices() {
         guard !defaults.bool(forKey: sharedOldChoicesKey) else { return }
         defaults.set(true, forKey: sharedOldChoicesKey)
-        guard let old = defaults.dictionary(forKey: rememberedKey), !old.isEmpty else { return }
+        guard let old = defaults.dictionary(forKey: rememberedKey(for: Profile.defaultID)), !old.isEmpty else { return }
         for id in Library.shared.profiles.map(\.id) where id != Profile.defaultID {
             let key = rememberedKey(for: id)
             if defaults.object(forKey: key) == nil { defaults.set(old, forKey: key) }
@@ -517,7 +629,8 @@ final class AskingLoad {
     static func proceedLink(for url: URL, nonce: String) -> URL? {
         guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false), parts.host != nil else { return nil }
         parts.scheme = scheme
-        parts.queryItems = (parts.queryItems ?? []) + [URLQueryItem(name: nonceItem, value: nonce)]
+        // As they're written: decoded and encoded again, a %2B would come back as a plus.
+        parts.percentEncodedQueryItems = (parts.percentEncodedQueryItems ?? []) + [URLQueryItem(name: nonceItem, value: nonce)]
         return parts.url
     }
 
@@ -526,9 +639,9 @@ final class AskingLoad {
     static func destination(of link: URL, warnedHost: String?, nonce: String) -> URL? {
         guard link.scheme == scheme, var parts = URLComponents(url: link, resolvingAgainstBaseURL: false),
               let host = parts.host?.lowercased(), !host.isEmpty, host == warnedHost?.lowercased(),
-              var items = parts.queryItems, items.last?.name == nonceItem, items.last?.value == nonce else { return nil }
+              var items = parts.percentEncodedQueryItems, items.last?.name == nonceItem, items.last?.value == nonce else { return nil }
         items.removeLast()
-        parts.queryItems = items.isEmpty ? nil : items
+        parts.percentEncodedQueryItems = items.isEmpty ? nil : items
         parts.scheme = "https"
         return parts.url
     }
@@ -537,9 +650,10 @@ final class AskingLoad {
 enum AuthenticationPrompt {
     /// `store`: the asking web view's data store, whose certificate exceptions apply. `page`: the web view asking,
     /// whose tab the sign-in sheet stays with; without one it covers the window. `tab`: the tab asking, as extensions
-    /// know it, whose onAuthRequired listeners may answer before the sheet; never a private one.
+    /// know it, whose onAuthRequired listeners may answer before the sheet; never a private one. `own`: a download's
+    /// load, asked for in place of the page's.
     static func respond(to challenge: URLAuthenticationChallenge, window: NSWindow?, store: WKWebsiteDataStore,
-                        page: WKWebView? = nil, tab: (any WKWebExtensionTab)? = nil) async -> (URLSession.AuthChallengeDisposition, URLCredential?) {
+                        page: WKWebView? = nil, tab: (any WKWebExtensionTab)? = nil, own: AskingLoad? = nil) async -> (URLSession.AuthChallengeDisposition, URLCredential?) {
         let method = challenge.protectionSpace.authenticationMethod
         // A certificate you chose to trust on the warning page: accepted for this session.
         if method == NSURLAuthenticationMethodServerTrust, let trust = challenge.protectionSpace.serverTrust,
@@ -561,14 +675,14 @@ enum AuthenticationPrompt {
         }
         // Client certificate from the Keychain, as in Safari.
         if method == NSURLAuthenticationMethodClientCertificate {
-            return await ClientCertificates.respond(to: challenge, window: window, store: store, page: page)
+            return await ClientCertificates.respond(to: challenge, window: window, store: store, page: page, own: own)
         }
         guard method == NSURLAuthenticationMethodHTTPBasic || method == NSURLAuthenticationMethodHTTPDigest || method == NSURLAuthenticationMethodNTLM else {
             return (.performDefaultHandling, nil)
         }
         // The proxy pages go through, not the site: asked as Chrome asks, whatever page needed it.
         if challenge.protectionSpace.isProxy() { return await askForProxy(challenge, window: window, store: store, page: page) }
-        let load = AskingLoad.current(on: page)
+        let load = own ?? AskingLoad.current(on: page)
         // Only the page's own site can sign in over it. Cross-site resources (images, frames) get no sheet and no
         // saved credentials; checked before saved logins are read.
         // A page with no site (about:blank, a file) has none to sign in to.
@@ -587,42 +701,50 @@ enum AuthenticationPrompt {
         let key = "\(ObjectIdentifier(store).hashValue)|\(space.host):\(space.port)|\(space.realm ?? "")"
         // A private tab's sign-ins go only to extensions allowed in private windows (BridgeWebRequest.askForSignIn).
         let asker = tab
-        if challenge.previousFailureCount == 0, let asking = signingIn[key], !asking.load.isOver {
+        let answer: SharedQuestion.Answer?
+        if challenge.previousFailureCount == 0, let asking = SharedQuestion.asked(key, for: page) {
             // Asked again while the sheet is up: the page loaded again, often because an extension was told what to
             // fill (1Password reloads the tab once you pick a login in it). Its answer answers the sheet too.
             if asking.sheetShown, case .credentials(let username, let password) = await askExtensions(challenge, page: page, tab: asker) {
-                PageDialogSheet.answer(tag: key, with: [username, password])
+                passOn([username, password], about: key)
                 return (.useCredential, URLCredential(user: username, password: password, persistence: .forSession))
             }
-            let answer = await asking.task?.value ?? (.cancelAuthenticationChallenge, nil)
-            // Asked on another page that went before you answered: this one asks for itself, unless it went too.
-            guard asking.ended, !load.isOver, answer.1 == nil else { return answer }
-            return await respond(to: challenge, window: window, store: store, page: page, tab: tab)
-        }
-        let attempt = SigningIn(for: load)
-        signingIn[key] = attempt
-        // While the sheet asks, an extension's late name and password signs in with it (#387).
-        let late = BridgeWebRequest.LateAnswer { username, password in
-            if !PageDialogSheet.answer(tag: key, with: [username, password]) { attempt.early = [username, password] }
-        }
-        let task = Task { @MainActor () -> (URLSession.AuthChallengeDisposition, URLCredential?) in
-            defer {
-                late.end()
-                attempt.ended = load.isOver
-            }
+            answer = await asking.answer(for: page)
+        } else {
+            let question = SharedQuestion(key, on: page, for: load)
+            // While the sheet asks, an extension's late name and password signs in with it (#387).
+            let late = BridgeWebRequest.LateAnswer { username, password in passOn([username, password], about: key) }
             switch await askExtensions(challenge, page: page, tab: asker, late: late) {
             case .credentials(let username, let password):
-                return (.useCredential, URLCredential(user: username, password: password, persistence: .forSession))
+                // After a refusal it may be the refused one again.
+                if challenge.previousFailureCount == 0 { passOn([username, password], about: key) }
+                answer = (.useCredential, URLCredential(user: username, password: password, persistence: .forSession))
             case .cancel:
-                return (.cancelAuthenticationChallenge, nil)
+                answer = (.cancelAuthenticationChallenge, nil)
             case .none:
-                return await ask(challenge, for: attempt, window: window, page: page, tag: key, offersYours: offersYours)
+                answer = await ask(challenge, for: question, window: window, page: page, tag: key, offersYours: offersYours)
             }
+            late.end()
+            question.finish(answer)
         }
-        attempt.task = task
-        let answer = await task.value
-        if signingIn[key] === attempt { signingIn[key] = nil }
-        return answer
+        if let answer { return answer }
+        // Nobody answered: the page it was asked on went, or this one is elsewhere now. It asks for itself, unless it went too.
+        guard !load.isOver, PageDialogs.canAsk(on: page, in: window) else { return (.cancelAuthenticationChallenge, nil) }
+        return await respond(to: challenge, window: window, store: store, page: page, tab: tab, own: own)
+    }
+
+    /// The same question in other tabs and windows is answered with it too. Only as it's entered or an extension gives
+    /// it: passed on again, a refused one could go back to the page it came from.
+    private static func passOn(_ values: [String], about key: String) {
+        PageDialogSheet.answer(tag: key, with: values)
+        for question in SharedQuestion.all(key) where !question.sheetShown { question.early = values }
+    }
+
+    /// What asked is given up: its sheet goes, and others waiting for the same answer ask for themselves. A proxy's
+    /// stays: pages wait on it.
+    @MainActor static func end(_ own: AskingLoad) {
+        own.end()
+        SharedQuestion.takeAway(askedFor: own)
     }
 
     /// WebKit asks only about a proxy an extension set (BridgeProxy) whose extension gave no sign-in; the Mac's own
@@ -638,19 +760,20 @@ enum AuthenticationPrompt {
         // proxy turns it down.
         if challenge.previousFailureCount == 0, let given = proxySignIns[key] { return (.useCredential, given) }
         proxySignIns[key] = nil
-        if challenge.previousFailureCount == 0, let asking = signingIn[key] {
-            return await asking.task?.value ?? (.cancelAuthenticationChallenge, nil)
+        let load = AskingLoad.current(on: page)
+        let answer: SharedQuestion.Answer?
+        if challenge.previousFailureCount == 0, let asking = SharedQuestion.asked(key, for: page) {
+            answer = await asking.answer(for: page)
+        } else {
+            // Asked for every page, for a load of its own that's never over.
+            let question = SharedQuestion(key, on: page, for: AskingLoad())
+            answer = await ask(challenge, for: question, window: window, page: page, tag: key, offersYours: false, proxy: true)
+            if case (.useCredential, let given?)? = answer { proxySignIns[key] = given }
+            question.finish(answer)
         }
-        let attempt = SigningIn(for: AskingLoad())
-        signingIn[key] = attempt
-        let task = Task { @MainActor () -> (URLSession.AuthChallengeDisposition, URLCredential?) in
-            await ask(challenge, for: attempt, window: window, page: page, tag: key, offersYours: false, proxy: true)
-        }
-        attempt.task = task
-        let answer = await task.value
-        if signingIn[key] === attempt { signingIn[key] = nil }
-        if answer.0 == .useCredential, let given = answer.1 { proxySignIns[key] = given }
-        return answer
+        if let answer { return answer }
+        guard !load.isOver, PageDialogs.canAsk(on: page, in: window) else { return (.cancelAuthenticationChallenge, nil) }
+        return await askForProxy(challenge, window: window, store: store, page: page)
     }
 
     /// Proxy sign-ins given this session, by `proxyKey`. Never written down.
@@ -671,21 +794,6 @@ enum AuthenticationPrompt {
     nonisolated private static func sameSite(_ a: String, _ b: String) -> Bool {
         a == b || (PublicSuffix.registrableDomain(a) ?? a) == (PublicSuffix.registrableDomain(b) ?? b)
     }
-
-    /// One sign-in being answered, by extensions and then the sheet.
-    @MainActor private final class SigningIn {
-        /// What it's asked for. A proxy's is asked for every page, and has a load of its own that's never over.
-        let load: AskingLoad
-        /// Its load was over before anyone answered. Cancel is an answer.
-        var ended = false
-        var task: Task<(URLSession.AuthChallengeDisposition, URLCredential?), Never>?
-        var sheetShown = false
-        /// An extension's name and password that came before the sheet showed.
-        var early: [String]?
-        init(for load: AskingLoad) { self.load = load }
-    }
-
-    @MainActor private static var signingIn: [String: SigningIn] = [:]
 
     #if DEBUG
     /// For tests: answers in the extensions' place.
@@ -708,9 +816,9 @@ enum AuthenticationPrompt {
 
     @MainActor
     /// `offersYours`: whether your saved passwords for the site are offered in the sheet.
-    /// `proxy`: the proxy pages go through asks, not the site.
-    private static func ask(_ challenge: URLAuthenticationChallenge, for attempt: SigningIn, window: NSWindow,
-                            page: WKWebView?, tag: String, offersYours: Bool, proxy: Bool = false) async -> (URLSession.AuthChallengeDisposition, URLCredential?) {
+    /// `proxy`: the proxy pages go through asks, not the site. Nil when nobody answered.
+    private static func ask(_ challenge: URLAuthenticationChallenge, for question: SharedQuestion, window: NSWindow,
+                            page: WKWebView?, tag: String, offersYours: Bool, proxy: Bool = false) async -> SharedQuestion.Answer? {
         let isPrivate = page?.configuration.websiteDataStore.isPersistent != true
         let asker = proxy ? "Proxy" : "Site"
         Diagnostics.note(challenge.previousFailureCount > 0 ? "\(asker) sign-in didn’t work" : "\(asker) asked to sign in", site: proxy ? nil : challenge.protectionSpace.host,
@@ -734,17 +842,26 @@ enum AuthenticationPrompt {
         let offered = saved.flatMap { prefilled != nil && $0.logins.count == 1 ? nil : $0 }
         // The page, tab or window may have gone while extensions and saved passwords were asked: nothing to put a sheet on,
         // and a sheet on nothing would never be answered, leaving the site's next sign-in waiting on it.
-        guard !attempt.load.isOver, window.isVisible, page.map({ $0.window === window }) ?? true else { return (.cancelAuthenticationChallenge, nil) }
-        // An extension answered while saved passwords were read: no sheet.
-        attempt.sheetShown = true
-        if let early = attempt.early, early.count == 2 { return (.useCredential, URLCredential(user: early[0], password: early[1], persistence: .forSession)) }
+        guard !question.load.isOver, PageDialogs.canAsk(on: page, in: window) else { return nil }
+        // An extension or another page answered while saved passwords were read: no sheet.
+        question.sheetShown = true
+        if let early = question.early, early.count == 2 { return (.useCredential, URLCredential(user: early[0], password: early[1], persistence: .forSession)) }
         let host = proxy ? ProxyCheck.address(challenge.protectionSpace.host, port: challenge.protectionSpace.port) : challenge.protectionSpace.host
         let result = await PageDialogSheet.ask(in: window, title: String(localized: "Sign in to \(host)", comment: "Title of the sheet a site's HTTP sign-in asks with. The placeholder is the site's host name."), message: Words.sentences(message, unencrypted),
                                                fields: fields, confirmTitle: String(localized: "Sign In", comment: "Button in a site's HTTP sign-in sheet."), showsCancel: true, offersBlock: false, page: page,
                                                about: proxy ? .proxy : .load, savedLogins: offered, tag: tag)
-        guard case .confirmed(let values) = result, values.count == 2 else { return (.cancelAuthenticationChallenge, nil) }
-        // Only once you've signed in with it is a saved login "used". Private windows leave no trace, not even that.
-        if let saved, !isPrivate { await markUsed(saved.logins, signingInWith: values) }
+        let values: [String]
+        switch result {
+        case .confirmed(let entered) where entered.count == 2:
+            values = entered
+            passOn(entered, about: tag)
+        case .given(let given) where given.count == 2: values = given
+        case .left: return nil
+        default: return (.cancelAuthenticationChallenge, nil)
+        }
+        // Only once you've signed in with it is a saved login "used". Private windows leave no trace, not even that. The
+        // sign-in doesn't wait for the Keychain.
+        if let saved, !isPrivate { Task { await markUsed(saved.logins, signingInWith: values) } }
         return (.useCredential, URLCredential(user: values[0], password: values[1], persistence: .forSession))
     }
 

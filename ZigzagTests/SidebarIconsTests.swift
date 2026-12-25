@@ -170,6 +170,23 @@ struct SidebarIconsTests {
         }
     }
 
+    /// A private window has no + at its sidebar's foot, folded and opened again too.
+    @Test func aPrivateWindowsSidebarOpensAgainWithoutThePlus() throws {
+        try with(["addressBarPlace": "off"]) {
+            let manager = TabManager(spaceID: Library.shared.spaces[0].id, isPrivate: true)
+            defer { manager.invalidate() }
+            let controller = BrowserWindowController(tabManager: manager, frame: NSRect(x: -6000, y: 200, width: 1000, height: 640))
+            defer { controller.window?.close() }
+            controller.root.layoutSubtreeIfNeeded()
+            let sidebar = controller.sidebar
+            #expect(sidebar.newSpaceButton.isHidden)
+            fold(controller)
+            #expect(sidebar.isFolded && sidebar.newSpaceButton.isHidden)
+            drag(controller, to: [Tokens.Sidebar.foldedWidth, Tokens.Metric.sidebarMinWidth])
+            #expect(!sidebar.isFolded && sidebar.newSpaceButton.isHidden)
+        }
+    }
+
     /// Folded, the toggle's tip and the menu item say Show Sidebar: the toggle opens it (#1028).
     @Test func foldedTheToggleAndTheMenuSayShowSidebar() throws {
         try with(["addressBarPlace": "off"]) {
@@ -203,6 +220,50 @@ struct SidebarIconsTests {
                 #expect(BrowserRootView.closedForm == .folded)
                 drag(controller, to: [Tokens.Sidebar.foldedWidth / 2 - 4])
                 #expect(root.sidebarForm == .hidden && BrowserRootView.closedForm == .hidden)
+            }
+        }
+    }
+
+    /// Only the form a drag ends in counts: in too far and back out, or in past the fold and back in its own form, and
+    /// When the sidebar is closed stays as it was. The width you chose stays too, in a window too narrow to show it.
+    @Test func aDragThatOnlyPassesAFormChangesNothing() throws {
+        try with(["addressBarPlace": "off"]) {
+            try window { controller, _ in
+                let root = controller.root
+                BrowserRootView.closedForm = .hidden
+                let wide = Tokens.Metric.sidebarMinWidth + 40
+                drag(controller, to: [Tokens.Sidebar.foldedWidth, wide])
+                #expect(root.sidebarForm == .full && BrowserRootView.closedForm == .hidden)
+                drag(controller, to: [Tokens.Sidebar.foldedWidth])
+                #expect(root.sidebarForm == .folded && BrowserRootView.closedForm == .folded)
+                drag(controller, to: [Tokens.Sidebar.foldedWidth / 2 - 4, Tokens.Sidebar.foldedWidth])
+                #expect(root.sidebarForm == .folded && BrowserRootView.closedForm == .folded)
+                choose(.full, in: controller)
+                settle(controller)
+                root.preferredSidebarWidth = Tokens.Metric.sidebarMaxWidth
+                controller.window?.setContentSize(NSSize(width: 700, height: 700))
+                settle(controller)
+                #expect(root.sidebarWidth < root.preferredSidebarWidth)
+                drag(controller, to: [Tokens.Sidebar.foldedWidth])
+                #expect(root.preferredSidebarWidth == Tokens.Metric.sidebarMaxWidth)
+            }
+        }
+    }
+
+    /// Settings › Sidebar › Sidebar size changes the column's width with the sidebar folded, and the page starts there.
+    @Test func theColumnTakesTheSizeChosenInSettings() throws {
+        try with(["addressBarPlace": "off"]) {
+            try window { controller, _ in
+                let root = controller.root, size = Tokens.Sidebar.size
+                defer { Tokens.Sidebar.size = size }
+                Tokens.Sidebar.size = .small
+                choose(.folded, in: controller)
+                settle(controller)
+                for chosen in [Tokens.Sidebar.Size.large, .small] {
+                    Tokens.Sidebar.size = chosen
+                    root.layoutSubtreeIfNeeded()
+                    #expect(root.sidebarContainer.frame.width == Tokens.Sidebar.foldedWidth, "\(chosen)")
+                }
             }
         }
     }
@@ -461,6 +522,30 @@ struct SidebarIconsTests {
                             "read along the stack: \(after ? "below" : "above") the middle")
                 }
                 finger.cancel()
+            }
+        }
+    }
+
+    /// Widened, a row of one page lights as its tile does: a split there stacks too.
+    @Test func widenedTheDropPartIsStillTheUpperOrLowerOne() throws {
+        try with(["addressBarPlace": "off"]) {
+            try window { controller, tabs in
+                fold(controller)
+                controller.root.reveal(true)
+                try #require(controller.sidebar.isWidened)
+                let list = controller.sidebar.list
+                let extra = controller.tabManager.newTab(url: URL(string: "about:blank"), spaceID: tabs[2].spaceID, title: "More")
+                list.reload(animated: false)
+                list.layoutSubtreeIfNeeded()
+                let target = try #require(list.row(for: tabs[2]) as? TabRowView)
+                for after in [false, true] {
+                    #expect(list.debugOfferSplit(.tab(extra.id), onto: .tab(tabs[2].id), onRight: after))
+                    target.layoutSubtreeIfNeeded()
+                    let lit = target.debugDropFrame
+                    #expect(lit.width == target.bounds.width - Tokens.Metric.dropInset * 2 && lit.height < target.bounds.height * 0.6, "a part across the row, not a side of it: \(lit)")
+                    #expect((lit.midY > target.bounds.midY) == after, "the \(after ? "lower" : "upper") part")
+                }
+                list.debugOfferSplit(nil, onto: nil, onRight: false)
             }
         }
     }
@@ -835,6 +920,7 @@ struct SidebarIconsTests {
                     #expect(pressed == 1, "off: \(button.toolTip ?? "")")
                 }
                 #expect(sidebar.backButton.holdOpensMenu && sidebar.forwardButton.holdOpensMenu && buttons.filter(\.drawsMenu).count == 3)
+                #expect(sidebar.sidebarButton.holdOpensMenu && root.topBar.sidebarButton.holdOpensMenu)
                 // The toggle's own three forms.
                 try send(.rightMouseDown, at: middle(sidebar.sidebarButton), in: controller)
                 #expect(MenuPanel.current?.itemTitles.count == 3, "\(MenuPanel.current?.itemTitles ?? [])")
@@ -869,6 +955,36 @@ struct SidebarIconsTests {
                 root.setSidebarForm(.full, animated: false)
                 settle(controller)
                 #expect(buttons.allSatisfy { !$0.isHiddenOrHasHiddenAncestor })
+            }
+        }
+    }
+
+    /// The tips are the open sidebar's while the column is widened, and none at rest: the page's buttons and the toggle,
+    /// the address's and a row's ×. What has its name drawn beside it says it once: a favorite keeps only its note, and
+    /// the foot's buttons none.
+    @Test func widenedTheButtonsHaveTheirTips() throws {
+        try with(["addressBarPlace": "off"]) {
+            try window { controller, tabs in
+                fold(controller)
+                let sidebar = controller.sidebar, list = sidebar.list
+                defer { controller.root.debugEdgePointer(nil) }
+                func tip(_ view: InteractiveView) -> String { view.view(view, stringForToolTip: 0, point: .zero, userData: nil) }
+                let row = try #require(list.row(for: tabs[2]) as? TabRowView)
+                let favorite = try #require(sidebar.favorites.subviews.compactMap { $0 as? FavoriteTile }.first { $0.bookmark?.title == "Mail" })
+                let page = Tab(url: favorite.bookmark?.url, title: "Mail", spaceID: tabs[0].spaceID)
+                favorite.track(page)
+                // A server on this Mac: Developer Mode's line comes first.
+                let note = [TabRowView.developerTip(for: page.url), try #require(page.notLoadedNote)].joined(separator: "\n")
+                #expect(favorite.toolTip == "Mail\n\(note)")
+                let buttons: [InteractiveView] = topButtons(sidebar) + [sidebar.address.siteControlsButton, sidebar.address.saveButton, row.closeButton]
+                #expect((buttons + [favorite, sidebar.downloadsButton]).allSatisfy { tip($0).isEmpty }, "at rest")
+                rest(on: middle(row), in: controller)
+                try #require(sidebar.isWidened)
+                settle(controller)
+                favorite.track(page)
+                for button in buttons { #expect(tip(button) == button.toolTip && !tip(button).isEmpty, "\(button.toolTip ?? "")") }
+                #expect(tip(favorite) == note)
+                #expect(tip(sidebar.downloadsButton).isEmpty)
             }
         }
     }
@@ -1078,6 +1194,38 @@ struct SidebarIconsTests {
         }
     }
 
+    /// A group of four folded from the open sidebar, where its narrow parts have the small ×, has a row's × on each line
+    /// once widened (#1057).
+    @Test func aGroupFoldedFromTheOpenSidebarHasARowsClose() throws {
+        try with(["addressBarPlace": "off"]) {
+            try window { controller, tabs in
+                let manager = controller.tabManager
+                let pages = ["Maps", "Notes", "Music", "Photos"].map { manager.newTab(url: URL(string: "about:blank"), spaceID: tabs[0].spaceID, title: $0) }
+                manager.makeGroup(pages, shape: TileShape(regions: [.topLeft, .topRight, .bottomLeft, .bottomRight], column: 0.5, row: 0.5))
+                manager.select(tabs[2])
+                settle(controller)
+                let root = controller.root, sidebar = controller.sidebar
+                let group = try #require(sidebar.list.row(for: pages[0]) as? TabRowView)
+                try #require(group.pages.count == 4)
+                group.touchReveal(at: NSPoint(x: 10, y: group.bounds.midY))
+                group.layoutSubtreeIfNeeded()
+                try #require(group.closeButton.frame.width == Tokens.Sidebar.favoriteClose, "the small × while open")
+                fold(controller)
+                rest(on: middle(try #require(sidebar.list.row(for: tabs[2]))), in: controller)
+                try #require(sidebar.isWidened && sidebar.list.row(for: pages[0]) === group)
+                settle(controller)
+                let icon = try #require(group.subviews.compactMap { $0 as? FaviconView }.filter { !$0.isHidden }.map(\.frame).min { $0.minY < $1.minY })
+                group.touchReveal(at: NSPoint(x: icon.midX, y: icon.midY))
+                group.layoutSubtreeIfNeeded()
+                let close = group.closeButton
+                #expect(!close.isHidden && close.frame.size == NSSize(width: Tokens.Sidebar.rowButton, height: Tokens.Sidebar.rowButton))
+                #expect(close.frame.maxX == group.bounds.width - TabRowView.buttonEdge && abs(close.frame.midY - icon.midY) <= 0.5, "\(close.frame) \(icon)")
+                #expect(!close.showsFillAtRest && close.layer?.borderWidth == 0)
+                root.debugEdgePointer(nil)
+            }
+        }
+    }
+
     /// A row that becomes a split while widened, or is made for one, stacks a line a page as any split does (#1028).
     @Test func aSplitMadeWhileWidenedHasALineAPage() throws {
         try with(["addressBarPlace": "off"]) {
@@ -1144,6 +1292,75 @@ struct SidebarIconsTests {
         }
     }
 
+    /// ⌘ held while widened: a split's row has its number too, at the end of the line of the page it opens (#1057).
+    @Test(arguments: [false, true])
+    func widenedASplitHasItsNumber(_ onRight: Bool) throws {
+        try with(["addressBarPlace": "off", "sidebarOnRight": onRight]) {
+            try window(onRight: onRight) { controller, tabs in
+                fold(controller)
+                let sidebar = controller.sidebar, hints = try #require(controller.numberHints)
+                rest(on: middle(try #require(sidebar.list.row(for: tabs[2]))), in: controller)
+                try #require(sidebar.isWidened)
+                settle(controller)
+                hints.debugShow()
+                sidebar.layoutSubtreeIfNeeded()
+                let split = try #require(sidebar.list.row(for: tabs[0]) as? TabRowView)
+                split.layoutSubtreeIfNeeded()
+                try #require(split.stacksTitles && split.number != nil)
+                let hint = try #require(split.subviews.compactMap { $0 as? NumberHintView }.first).frame
+                let icon = try #require(split.subviews.compactMap { $0 as? FaviconView }.map(\.frame).first { split.half(at: NSPoint(x: $0.midX, y: $0.midY)) == 0 })
+                #expect(hint.height == NumberHintView.height && abs(hint.midY - icon.midY) <= 0.5, "\(hint) \(icon)")
+                #expect(abs((onRight ? hint.minX : split.bounds.width - hint.maxX) - TabRowView.buttonEdge) <= 0.5, "\(hint)")
+                // Its title ends before it.
+                let title = split.title.frame
+                #expect(!split.title.isHidden && (onRight ? title.minX >= hint.maxX : title.maxX <= hint.minX), "\(title) \(hint)")
+                hints.hide()
+                controller.root.debugEdgePointer(nil)
+            }
+        }
+    }
+
+    /// The column going back with ⌘ still held takes the numbers with it: none stays on a tile (#1057).
+    @Test func tuckedTheTilesKeepNoNumbers() throws {
+        try with(["addressBarPlace": "off"]) {
+            try window { controller, tabs in
+                fold(controller)
+                let root = controller.root, sidebar = controller.sidebar, hints = try #require(controller.numberHints)
+                rest(on: middle(try #require(sidebar.list.row(for: tabs[2]))), in: controller)
+                try #require(sidebar.isWidened)
+                hints.debugShow()
+                @MainActor func numbers() -> [Int] { sidebar.favorites.subviews.compactMap { ($0 as? FavoriteTile)?.number } }
+                try #require(!numbers().isEmpty)
+                root.debugEdgePointer(nil)
+                root.reveal(false)
+                root.debugFinishTravel()
+                settle(controller)
+                try #require(!sidebar.isWidened)
+                #expect(!hints.isShown && numbers().isEmpty)
+                #expect((sidebar.list.row(for: tabs[0]) as? TabRowView)?.number == nil)
+            }
+        }
+    }
+
+    /// ⌃ held shows the spaces' numbers over their keys, and none over the widened column, which has no keys for them
+    /// (#1057).
+    @Test func widenedNoSpaceNumbersShow() throws {
+        try with(["addressBarPlace": "off"]) {
+            try window { controller, tabs in
+                let sidebar = controller.sidebar, hints = try #require(controller.numberHints)
+                hints.debugShowSpaces()
+                #expect(sidebar.showsSpaceNumbers, "the open sidebar has them")
+                hints.hideSpaces()
+                fold(controller)
+                rest(on: middle(try #require(sidebar.list.row(for: tabs[2]))), in: controller)
+                try #require(sidebar.isWidened)
+                hints.debugShowSpaces()
+                #expect(!hints.areSpacesShown && !sidebar.showsSpaceNumbers)
+                controller.root.debugEdgePointer(nil)
+            }
+        }
+    }
+
     /// A split favorite widened: one row with a line a page, each page's own name beside its icon, the icons where the
     /// column has them, and the page's × where a row has its, at the line's end; no × on the corner (#1010).
     @Test(arguments: [(2, false), (3, false), (4, false), (2, true), (4, true)])
@@ -1194,6 +1411,78 @@ struct SidebarIconsTests {
         for line in lines {
             if onRight { #expect(line.frame.minX == 0 && line.frame.maxX == across - Tokens.Space.x2, "\(line.frame)") }
             else { #expect(line.frame.minX == Tokens.Space.x2 && line.frame.maxX == across, "\(line.frame)") }
+        }
+    }
+
+    /// Widened on either side, what sits on an icon's corner stays on it, where the icon is cut for it: a split page's
+    /// speaker and a live folder's chip.
+    @Test(arguments: [false, true])
+    func widenedTheMarksStayOnTheirIcons(_ onRight: Bool) throws {
+        let side = Tokens.Sidebar.foldedTile, across: CGFloat = 228
+        let tabs = (0..<2).map { Tab(url: URL(string: "https://example.com/\($0)"), title: "Page \($0)", spaceID: UUID()) }
+        for tab in tabs { tab.debugShowSound(playing: true, muted: false) }
+        let split = TabRowView(frame: NSRect(x: 0, y: 0, width: across, height: TabRowView.iconOnlyHeight(side: side, pages: 2)))
+        split.configure(tab: tabs[0])
+        split.configure(parts: [TabRowView.Part(page: tabs[1])])
+        split.iconOnly = true
+        split.stacksTitles = true
+        split.iconTrailing = onRight
+        split.layoutSubtreeIfNeeded()
+        let icons = split.subviews.compactMap { $0 as? FaviconView }.filter { !$0.isHidden }
+        let speakers = [split.audioButton, split.partnerAudioButton]
+        #expect(icons.count == 2 && speakers.allSatisfy { !$0.isHidden && SpeakerBadge.isBadge($0) })
+        for icon in icons {
+            let cut = split.convert(try #require(icon.speakerCut), from: icon)
+            #expect(speakers.contains { abs($0.frame.midX - cut.midX) < 0.01 && abs($0.frame.midY - cut.midY) < 0.01 }, "\(speakers.map(\.frame)) \(cut)")
+        }
+
+        let folder = FolderRowView(frame: NSRect(x: 0, y: 0, width: across, height: side))
+        folder.configure(name: "Feed", open: false, count: 3, live: true)
+        folder.iconTrailing = onRight
+        folder.layoutSubtreeIfNeeded()
+        let icon = try #require(folder.subviews.first { $0 is NSImageView && $0.frame.width == Tokens.Sidebar.favicon }).frame
+        #expect((icon.midX > across / 2) == onRight)
+        // The chip is a layer of the row's own, no view's.
+        let chip = try #require(folder.layer?.sublayers?.first { $0.delegate == nil && $0.contents != nil && !$0.isHidden })
+        #expect(abs(chip.frame.minX - icon.minX - FaviconView.badgeFrame(side: icon.width).minX) < 0.01, "\(chip.frame) \(icon)")
+    }
+
+    /// A shut live folder with new pages has its dot beside the chevron as the column widens, and none in the column.
+    @Test func aLiveFoldersDotIsBackAsTheColumnWidens() throws {
+        let row = FolderRowView(frame: NSRect(x: 0, y: 0, width: 228, height: Tokens.Sidebar.foldedTile))
+        row.configure(name: "Feed", open: false, count: 3, live: true, unread: 2)
+        row.layoutSubtreeIfNeeded()
+        let dot = try #require(row.subviews.first { $0 is ColorView && $0.frame.width == TabRowView.unreadSide })
+        #expect(!dot.isHidden, "the open sidebar")
+        row.iconOnly = true
+        row.layoutSubtreeIfNeeded()
+        #expect(dot.isHidden, "the column")
+        row.iconOnly = false
+        row.layoutSubtreeIfNeeded()
+        #expect(!dot.isHidden, "widened")
+        row.configure(name: "Feed", open: false, count: 3, live: true)
+        row.layoutSubtreeIfNeeded()
+        #expect(dot.isHidden, "read")
+    }
+
+    /// A moved-on pinned row's slash goes with its names as the sidebar goes back to the column.
+    @Test(arguments: [false, true])
+    func widenedAMovedOnRowsSlashGoesWithItsNames(_ onRight: Bool) throws {
+        try with(["addressBarPlace": "off", "sidebarOnRight": onRight]) {
+            try window(onRight: onRight) { controller, tabs in
+                let space = tabs[0].spaceID
+                let pin = try #require(Library.shared.addBookmark(url: URL(string: "http://127.0.0.1:9/icons/Apple")!, title: "Apple", to: space))
+                controller.tabManager.adoptBookmarkTab(Tab(url: URL(string: "http://127.0.0.1:9/icons/MacBook")!, title: "MacBook Pro", spaceID: space), bookmarkID: pin.id)
+                fold(controller)
+                rest(on: middle(try #require(controller.sidebar.list.row(for: tabs[2]))), in: controller)
+                try #require(controller.sidebar.isWidened)
+                settle(controller)
+                let row = try #require(controller.sidebar.list.row(forBookmark: pin.id) as? TabRowView)
+                try #require(row.isAway)
+                let slash = try #require(row.subviews.first { $0.layer?.sublayers?.contains { $0 is CAShapeLayer } == true })
+                #expect(controller.sidebar.debugWidenedParts.names.contains { $0 === slash })
+                controller.root.debugEdgePointer(nil)
+            }
         }
     }
 
@@ -2112,6 +2401,35 @@ struct SidebarIconsTests {
         }
     }
 
+    /// Renaming a page of a split types on that page's own line in the widened column, where its title was, the other
+    /// page's staying (#1057).
+    @Test(arguments: [false, true])
+    func renamingASplitsPageFoldedTypesOnItsLine(_ onRight: Bool) throws {
+        try with(["addressBarPlace": "off", "sidebarOnRight": onRight]) {
+            try window(onRight: onRight) { controller, tabs in
+                fold(controller)
+                let sidebar = controller.sidebar
+                sidebar.list.beginRenaming(tab: tabs[1].id)
+                let row = try #require(sidebar.list.row(for: tabs[1]) as? TabRowView)
+                try #require(row.isRenaming && row.renamingPage === tabs[1] && row.stacksTitles)
+                pointer(at: NSPoint(x: 500, y: 300), in: controller.root)
+                settle(controller)
+                row.layoutSubtreeIfNeeded()
+                let field = try #require(row.subviews.compactMap { $0 as? PlainTextField }.first)
+                let icon = try #require(row.subviews.compactMap { $0 as? FaviconView }.map(\.frame).first { row.half(at: NSPoint(x: $0.midX, y: $0.midY)) == row.renamingPart })
+                #expect(field.stringValue == tabs[1].displayTitle && !field.isHidden)
+                #expect(field.frame.height > 0 && abs(field.frame.midY - icon.midY) <= 2, "\(field.frame) \(icon)")
+                // From beside its icon to the row's inset at the far end.
+                let near = onRight ? icon.minX - field.frame.maxX : field.frame.minX - icon.maxX
+                let far = onRight ? field.frame.minX : row.bounds.width - field.frame.maxX
+                #expect(abs(near - TabRowView.titleOffset) <= 0.5 && abs(far - TabRowView.inset) <= 0.5, "\(field.frame) \(icon)")
+                let titles = row.subviews.compactMap { $0 as? Label }.filter { !$0.isHidden && !$0.stringValue.isEmpty }.map(\.stringValue)
+                #expect(titles == [tabs[0].displayTitle], "\(titles)")
+                controller.root.debugEdgePointer(nil)
+            }
+        }
+    }
+
     /// `with`, `window` and `fold` for an async body.
     private func withFolded(_ body: (BrowserWindowController, [Tab]) async throws -> Void) async throws {
         let defaults = UserDefaults.standard
@@ -2204,6 +2522,106 @@ struct SidebarIconsTests {
             #expect(offered, "the split is offered over the page")
         }
         #expect(manager.split(for: tabs[2]) != nil, "a split with the page")
+    }
+
+    /// The pointer drifting right on its way down the column nests nothing, which the column couldn't show, and the
+    /// line goes right across it, between nested rows too.
+    @Test(arguments: [false, true])
+    func aDriftInTheColumnNestsNothing(_ out: Bool) async throws {
+        let (controller, manager, tabs, close) = try foldedWindow(["A", "B", "C", "D"])
+        defer { close() }
+        let list = controller.sidebar.list, step = SidebarListView.folderIndent
+        manager.select(tabs[0])
+        settle(controller)
+        func shown() -> [String] { manager.tabs(in: tabs[0].spaceID).map(\.displayTitle) }
+        func line() {
+            #expect(list.debugInsertionLine?.minX == 0 && list.debugInsertionLine?.width == list.bounds.width, "\(String(describing: list.debugInsertionLine)) in \(list.bounds.width)")
+        }
+        let start = try grab({ list.row(for: tabs[3]) }, out: out, in: controller)
+        let b = try #require(list.row(for: tabs[1]))
+        try await carry(from: start, to: NSPoint(x: start.x + step + 2, y: edge(of: b, top: false).y), in: controller, holding: line)
+        #expect(shown() == ["A", "B", "D", "C"])
+        #expect(manager.tabs(in: tabs[0].spaceID).allSatisfy { $0.parentID == nil }, "nothing is under another tab")
+        // Between a tab two levels in and the tab it's under: the line is as long.
+        manager.nest(tabs[1], deeper: true)
+        manager.nest(tabs[3], deeper: true)
+        manager.nest(tabs[3], deeper: true)
+        try #require(tabs[3].parentID == tabs[1].id && tabs[1].parentID == tabs[0].id)
+        controller.root.reveal(false)
+        settle(controller)
+        let next = try grab({ list.row(for: tabs[2]) }, out: out, in: controller)
+        let d = try #require(list.row(for: tabs[3]))
+        try await carry(from: next, to: NSPoint(x: next.x, y: edge(of: d, top: true).y), in: controller, holding: line)
+        #expect(shown() == ["A", "B", "C", "D"])
+        #expect(tabs[2].parentID == tabs[1].id, "where the rows leave one place")
+    }
+
+    /// What's carried to below an open folder's last page: a tab, and what a level already set in.
+    enum BelowAFolder { case tab, nestedTab, groupsTab, anotherFoldersPage }
+
+    /// Nor does it file anything in the folder above the line, or a level it had elsewhere: only the folder's tile or a
+    /// place between its pages does.
+    @Test(arguments: [(BelowAFolder.tab, false), (.tab, true), (.nestedTab, false), (.groupsTab, true),
+                      (.anotherFoldersPage, false), (.anotherFoldersPage, true)])
+    func aDriftBelowAFolderInTheColumnStaysOutOfIt(_ carried: BelowAFolder, _ out: Bool) async throws {
+        let space = Library.shared.spaces[0].id
+        let (controller, manager, tabs, close) = try foldedWindow(["A", "B", "C"], addressed: true)
+        defer { close() }
+        func pin(_ title: String) throws -> UUID {
+            try #require(Library.shared.addBookmark(url: URL(string: "http://127.0.0.1:9/icons/\(title)")!, title: title, to: space)).id
+        }
+        func folder(_ name: String, with page: UUID) throws {
+            let folder = try #require(Library.shared.addFolder(named: name, with: [page], in: space))
+            Library.shared.setFolderOpen(folder.id, true)
+        }
+        var page: UUID?
+        switch carried {
+        case .tab: break
+        case .nestedTab: try #require(manager.nest(tabs[1], deeper: true))
+        case .groupsTab: try #require(manager.makeGroup(with: [tabs[1]], name: "Team") != nil)
+        case .anotherFoldersPage:
+            let other = try pin("Other")
+            try folder("Elsewhere", with: other)
+            page = other
+        }
+        let filed = try pin("Filed")
+        try folder("Reading", with: filed)
+        _ = try pin("Docs")
+        settle(controller)
+        let list = controller.sidebar.list
+        let start = try grab({ page.map { list.row(forBookmark: $0) } ?? list.row(for: tabs[1]) }, out: out, in: controller)
+        let last = try #require(list.row(forBookmark: filed))
+        try await carry(from: start, to: NSPoint(x: start.x + SidebarListView.folderIndent + 2, y: edge(of: last, top: false).y), in: controller)
+        let moved = try #require(page ?? tabs[1].bookmarkID, "pinned where the line was")
+        #expect(Library.shared.folderID(containing: moved) == nil)
+        let pages = Library.shared.bookmarks(in: space).map(\.id), names = Library.shared.bookmarks(in: space).map(\.title)
+        let at = try #require(pages.firstIndex(of: moved))
+        #expect(at > 0 && pages[at - 1] == filed && names.dropFirst(at + 1).first == "Docs", "\(names)")
+    }
+
+    /// Below the last page of its own folder a page stays in it, wherever the pointer drifts to the right; a step left
+    /// takes it out, as in the open sidebar.
+    @Test(arguments: [false, true])
+    func aStepLeftInTheColumnTakesAPageOutOfItsFolder(_ out: Bool) async throws {
+        let space = Library.shared.spaces[0].id
+        let (controller, _, _, close) = try foldedWindow(["A", "B"], addressed: true)
+        defer { close() }
+        let pages = try ["One", "Two"].map { title in
+            try #require(Library.shared.addBookmark(url: URL(string: "http://127.0.0.1:9/icons/\(title)")!, title: title, to: space)).id
+        }
+        let folder = try #require(Library.shared.addFolder(named: "Reading", with: pages, in: space))
+        Library.shared.setFolderOpen(folder.id, true)
+        settle(controller)
+        let list = controller.sidebar.list, step = SidebarListView.folderIndent + 2
+        func order() -> [UUID] { Library.shared.bookmarks(in: space).map(\.id).filter(pages.contains) }
+        let first = try grab({ list.row(forBookmark: pages[0]) }, out: out, in: controller)
+        try await carry(from: first, to: NSPoint(x: first.x + step, y: edge(of: try #require(list.row(forBookmark: pages[1])), top: false).y), in: controller)
+        #expect(order() == [pages[1], pages[0]] && Library.shared.folderID(containing: pages[0]) == folder.id)
+        controller.root.reveal(false)
+        settle(controller)
+        let next = try grab({ list.row(forBookmark: pages[1]) }, out: out, in: controller)
+        try await carry(from: next, to: NSPoint(x: next.x - step, y: edge(of: try #require(list.row(forBookmark: pages[0])), top: false).y), in: controller)
+        #expect(order() == [pages[0], pages[1]] && Library.shared.folderID(containing: pages[1]) == nil)
     }
 
     /// A tab carried onto the favorites becomes a favorite, as from its row.
@@ -2337,6 +2755,49 @@ struct SidebarIconsTests {
         let titles = Library.shared.favoriteTiles(in: profile).map(\.0.title)
         #expect(!titles.contains("Mail"), "\(titles)")
         #expect(manager.currentTabs.contains { $0.displayTitle == "Mail" }, "\(manager.currentTabs.map(\.displayTitle))")
+    }
+
+    /// Carries what `find` shows from its row to where the open sidebar has `space`'s key, over the folded column's foot,
+    /// and lets go after longer than a key held over takes to open its space.
+    private func carry(_ find: () -> NSView?, overTheKeyOf space: UUID, in controller: BrowserWindowController) async throws {
+        let sidebar = controller.sidebar, manager = controller.tabManager, home = manager.currentSpaceID
+        // Open first, so the keys have had their places.
+        controller.root.setSidebarForm(.full, animated: false)
+        settle(controller)
+        controller.root.setSidebarForm(.folded, animated: false)
+        settle(controller)
+        let start = try grab(find, out: true, in: controller)
+        let key = middle(try #require(sidebar.dot(for: space))), foot = try #require(sidebar.downloadsButton.superview)
+        try #require(foot.convert(foot.bounds, to: nil).contains(key), "over the foot")
+        #expect(sidebar.spaceDot(at: key) == nil)
+        try await carry(from: start, to: key, in: controller) {
+            try? await Task.sleep(for: .milliseconds(600))
+            #expect(manager.currentSpaceID == home)
+        }
+        #expect(manager.currentSpaceID == home)
+    }
+
+    /// Folded, the open sidebar's space keys take nothing: a tab held and let go over the foot where they'd be stays in
+    /// its space (#1057).
+    @Test func aTabLetGoOverTheFootStaysInItsSpace() async throws {
+        let (controller, manager, tabs, close) = try foldedWindow(["A", "B", "C"])
+        defer { close() }
+        let home = tabs[0].spaceID, work = Library.shared.addSpace(name: "Work").id
+        try await carry({ controller.sidebar.list.row(for: tabs[0]) }, overTheKeyOf: work, in: controller)
+        #expect(tabs[0].spaceID == home && manager.tabs(in: home).contains { $0 === tabs[0] })
+    }
+
+    /// A favorite held and let go there stays a favorite, in its place, and becomes no other space's tab (#1057).
+    @Test func aFavoriteLetGoOverTheFootGoesBackToItsPlace() async throws {
+        let profile = Library.shared.profileID(ofSpace: Library.shared.spaces[0].id)
+        let (controller, manager, tabs, close) = try foldedWindow(["A", "B", "C"])
+        defer { close() }
+        for name in ["Mail", "Calendar"] { _ = Library.shared.addFavorite(url: URL(string: "http://127.0.0.1:9/icons/\(name)")!, title: name, in: profile) }
+        let work = Library.shared.addSpace(name: "Work").id, favorites = Library.shared.favoriteTiles(in: profile).map(\.0.id)
+        let mail = try #require(Library.shared.favoriteTiles(in: profile).first { $0.0.title == "Mail" }).0.id
+        try await carry({ controller.sidebar.tile(for: mail) }, overTheKeyOf: work, in: controller)
+        #expect(Library.shared.favoriteTiles(in: profile).map(\.0.id) == favorites)
+        #expect(manager.tabs(in: work).isEmpty && manager.tabs(in: tabs[0].spaceID).count == tabs.count)
     }
 
     /// The sidebar out over the column is the whole sidebar: its row's ×, middle-click and click are the row's.
@@ -3047,6 +3508,29 @@ struct SidebarIconsTests {
         #expect(root.isSidebarFloatingVisible, "tabbed to")
     }
 
+    /// So does a favorite's tile, and a pinned tab's with pinned tabs as tiles.
+    @Test(arguments: [true, false])
+    func keyboardFocusOnAFavoriteOrPinnedTileBringsItOut(_ favorite: Bool) throws {
+        try with(["addressBarPlace": "off", SidebarView.pinnedTilesKey: true]) {
+            try window { controller, _ in
+                let space = Library.shared.spaces[0].id
+                let pin = try #require(Library.shared.addBookmark(url: URL(string: "http://127.0.0.1:9/icons/pin")!, title: "Pin", to: space))
+                fold(controller)
+                controller.reloadPinnedTiles()
+                settle(controller)
+                let root = controller.root, sidebar = controller.sidebar
+                root.debugEdgePointer(NSPoint(x: 700, y: 300))
+                defer { root.debugEdgePointer(nil) }
+                let mark = try #require(favorite ? Library.shared.favorites(in: Library.shared.profileID(ofSpace: space)).last : pin)
+                let tile = try #require((favorite ? sidebar.favorites : sidebar.pinnedTiles).tile(for: mark.id) as? FavoriteTile)
+                try #require(sidebar.isFolded && !root.isSidebarFloatingVisible)
+                tile.keyboardFocusChanged?(true)
+                #expect(root.isSidebarFloatingVisible, "at once")
+                #expect(controller.window?.firstResponder === tile, "\(String(describing: controller.window?.firstResponder))")
+            }
+        }
+    }
+
     /// The Mini player keeps clear of the whole sidebar out over the column, not of the column's width alone.
     @Test func theMiniPlayerKeepsClearOfTheWholeSlideOut() throws {
         let (controller, _, tabs, close) = try foldedWindow(["A", "B"])
@@ -3128,6 +3612,92 @@ struct SidebarIconsTests {
         controller.window?.close()
         #expect(!previews.isShowing)
         #expect(!previews.isTicking)
+    }
+
+    /// The whole sidebar, on screen but away from the pointer, with the second of two tabs selected.
+    private func withPreviews(_ body: (BrowserWindowController, [Tab]) async throws -> Void) async throws {
+        let before = Library.shared.snapshot
+        defer { Library.shared.restore(before) }
+        let space = Library.shared.spaces[0].id
+        let manager = TabManager(spaceID: space)
+        defer { manager.invalidate() }
+        let tabs = ["GitHub", "News"].map { manager.newTab(url: URL(string: "about:blank"), spaceID: space, title: $0) }
+        manager.select(tabs[1])
+        let kept = BrowserRootView.defaults, name = "SidebarIconsTests.previews"
+        BrowserRootView.defaults = UserDefaults(suiteName: name)!
+        defer { BrowserRootView.defaults.removePersistentDomain(forName: name); BrowserRootView.defaults = kept }
+        let controller = BrowserWindowController(tabManager: manager, frame: NSRect(x: -6000, y: 200, width: 1000, height: 640),
+                                                 sidebarVisible: true)
+        defer { controller.previews.hide(); controller.previews.debugRow = nil; controller.window?.close() }
+        controller.root.layoutSubtreeIfNeeded()
+        controller.window?.orderFrontRegardless()
+        controller.sidebar.layoutSubtreeIfNeeded()
+        try await body(controller, tabs)
+    }
+
+    /// Rests the pointer on `row` for as long as a card takes to come.
+    private func rest(on row: NSView, _ tab: Tab, bookmark: Bookmark? = nil, in controller: BrowserWindowController) async throws {
+        controller.previews.debugRow = row
+        controller.previews.hover(tab, row: row, bookmark: bookmark)
+        try await Task.sleep(for: .seconds(Tokens.Motion.previewDelay * 1.5))
+    }
+
+    /// A row's own menu keeps the page's card away as the Mac's menus do: the one about to come, the one that's out,
+    /// and any other while it's open.
+    @Test func noPreviewBesideARowsOpenMenu() async throws {
+        try await withPreviews { controller, tabs in
+            let previews = controller.previews
+            let row = try #require(controller.sidebar.list.row(for: tabs[0]) as? InteractiveView)
+            previews.debugRow = row
+            previews.hover(tabs[0], row: row, bookmark: nil)
+            #expect(row.showContextMenu())
+            let menu = try #require(MenuPanel.current)
+            defer { MenuPanel.current?.close(animated: false) }
+            try await Task.sleep(for: .seconds(Tokens.Motion.previewDelay * 1.5))
+            #expect(!previews.isShowing)
+            try await rest(on: row, tabs[0], in: controller)
+            #expect(!previews.isShowing)
+            menu.close(animated: false)
+            try await rest(on: row, tabs[0], in: controller)
+            try #require(previews.isShowing)
+            #expect(row.showContextMenu())
+            #expect(!previews.isShowing && !previews.isTicking)
+        }
+    }
+
+    /// The card names the page it shows as its row does: a pinned page by its own name, the page it moved on to by its
+    /// title, and a tab leading a split with it by the tab's.
+    @Test func thePreviewIsNamedForThePageItShows() async throws {
+        try await withPreviews { controller, tabs in
+            let manager = controller.tabManager, space = tabs[0].spaceID
+            @MainActor func names() -> [String] {
+                let card = controller.root.overlay.subviews.compactMap { $0 as? TabPreviewView }.last
+                return card?.subviews.flatMap(\.subviews).compactMap { $0 as? Label }.filter { !$0.isHidden }.map(\.stringValue) ?? []
+            }
+            /// A page pinned as "Pin <name>", its tab on `page`.
+            @MainActor func pinned(_ name: String, on page: String) throws -> (tab: Tab, pin: Bookmark) {
+                let pin = try #require(Library.shared.addBookmark(url: URL(string: "http://127.0.0.1:9/\(name)")!, title: "Pin \(name)", to: space))
+                let tab = Tab(url: URL(string: "http://127.0.0.1:9/\(page)")!, title: "Page \(page)", spaceID: space)
+                manager.adoptBookmarkTab(tab, bookmarkID: pin.id)
+                return (tab, pin)
+            }
+            @MainActor func named(_ page: (tab: Tab, pin: Bookmark)) async throws -> String? {
+                controller.previews.hide()
+                controller.sidebar.list.reload(animated: false)
+                controller.sidebar.layoutSubtreeIfNeeded()
+                let row = try #require(controller.sidebar.list.row(forBookmark: page.pin.id))
+                try await rest(on: row, page.tab, bookmark: page.pin, in: controller)
+                try #require(controller.previews.isShowing)
+                return names().first
+            }
+            let home = try pinned("repo", on: "repo"), moved = try pinned("docs", on: "docs/12")
+            let atHome = try await named(home), away = try await named(moved)
+            #expect(atHome == "Pin repo" && away == "Page docs/12")
+            manager.makeSplit(tabs[0], with: home.tab)
+            manager.select(tabs[1])
+            let led = try await named(home)
+            #expect(led == tabs[0].displayTitle)
+        }
     }
 
     // MARK: The edge
@@ -3398,6 +3968,29 @@ struct SidebarIconsTests {
         }
     }
 
+    /// The line a scrolled list has under its space's name: the column has no name, so no line either.
+    @Test func aScrolledColumnHasNoLineAtItsTop() throws {
+        try with(["addressBarPlace": "off"]) {
+            try window { controller, tabs in
+                let sidebar = controller.sidebar
+                for i in 0..<30 { _ = controller.tabManager.newTab(url: URL(string: "about:blank"), spaceID: tabs[0].spaceID, title: "Tab \(i)") }
+                settle(controller)
+                @MainActor func scroll() throws {
+                    let clip = try #require(sidebar.list.enclosingScrollView).contentView
+                    clip.scroll(to: .zero)
+                    clip.scroll(to: NSPoint(x: 0, y: 60))
+                    #expect(clip.bounds.minY == 60)
+                    pump(0.3)
+                }
+                try scroll()
+                #expect(sidebar.topSeparator.alphaValue == 1)
+                fold(controller)
+                try scroll()
+                #expect(sidebar.topSeparator.alphaValue == 0)
+            }
+        }
+    }
+
     // MARK: The column is the sidebar shown
 
     @Test func foldedIsTheSidebarShownNarrow() throws {
@@ -3467,6 +4060,24 @@ struct SidebarIconsTests {
                 sidebar.layoutSubtreeIfNeeded()
                 #expect(sidebar.miniButton.isHidden)
                 #expect(sidebar.foldedSpaceButton.frame == tile && sidebar.downloadsButton.frame == downloads)
+            }
+        }
+    }
+
+    /// The spaces reloading, as when an AI app starts or stops in the background, moves nothing at the column's foot (#1057).
+    @Test func theFootStaysAsTheSpacesReload() throws {
+        try with(["addressBarPlace": "off"]) {
+            try window { controller, _ in
+                fold(controller)
+                let sidebar = controller.sidebar
+                sidebar.miniCount = 1
+                sidebar.layoutSubtreeIfNeeded()
+                let foot: [NSView] = [sidebar.foldedSpaceButton, sidebar.miniButton, sidebar.downloadsButton]
+                let rested = foot.map { $0.convert($0.bounds, to: nil) }
+                Headless.changed.send()
+                #expect(foot.map { $0.convert($0.bounds, to: nil) } == rested, "at once")
+                sidebar.layoutSubtreeIfNeeded()
+                #expect(foot.map { $0.convert($0.bounds, to: nil) } == rested, "laid out again")
             }
         }
     }

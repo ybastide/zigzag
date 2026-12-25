@@ -57,10 +57,12 @@ final class FaviconStore {
     /// Whether Zigzag may fetch `icon` for `page`. A page picks its icon links, and the fetch is Zigzag's own, so it
     /// could reach what the page's own requests can't: http and https only (never file:, which reads this Mac's
     /// files), and on a public address (`IconAddress`), unless the page is itself on this Mac or its network.
-    /// `proxied`: the fetch goes through the profile's proxies; nil checks the Mac's settings only.
-    nonisolated static func mayFetch(_ icon: URL, for page: URL, proxied: Bool? = nil) async -> Bool {
+    /// `proxied`: the fetch goes through the profile's proxies; nil checks the Mac's settings only. `secureDNS`: through
+    /// Secure DNS's tunnel (`PageFetchRoute`), which checks where the name leads as this does, so it's not looked up here.
+    nonisolated static func mayFetch(_ icon: URL, for page: URL, proxied: Bool? = nil, secureDNS: Bool = false) async -> Bool {
         guard ["http", "https"].contains(icon.scheme?.lowercased() ?? "") else { return false }
         if IconAddress.isLocal(page) { return true }
+        if secureDNS { return IconAddress.mayFetchByName(icon) }
         // An intranet page (split-horizon DNS) may have its own site's icons on its network, which it reaches itself.
         if IconAddress.sameSite(icon, page), await IconAddress.resolvesLocally(page) { return true }
         // By what the name resolves to, not as written: a page writes the link, and its name can answer this Mac's
@@ -70,11 +72,11 @@ final class FaviconStore {
     }
 
     /// An icon's bytes, checked by `mayFetch` here and at every redirect, and at most `maxIconBytes` of them.
-    nonisolated static func download(_ icon: URL, for page: URL, configuration: URLSessionConfiguration,
+    nonisolated static func download(_ icon: URL, for page: URL, configuration: URLSessionConfiguration, secureDNS: Bool = false,
                                      limit: Int = maxIconBytes) async -> Data? {
         let proxied: Bool? = configuration.proxyConfigurations.isEmpty ? nil : true
-        guard await mayFetch(icon, for: page, proxied: proxied) else { return nil }
-        return await CappedDownload(limit: limit, mayFollow: { await mayFetch($0, for: page, proxied: proxied) })
+        guard await mayFetch(icon, for: page, proxied: proxied, secureDNS: secureDNS) else { return nil }
+        return await CappedDownload(limit: limit, mayFollow: { await mayFetch($0, for: page, proxied: proxied, secureDNS: secureDNS) })
             .fetch(URLRequest(url: icon), configuration: configuration)
     }
 
@@ -153,12 +155,14 @@ final class FaviconStore {
         Self.keepOldIconsAsStandIns(in: Paths.favicons)
     }
 
+    nonisolated private static let ownFirstMark = ".own-first"
+
     /// A home-screen icon could be kept as a site's own before the two were told apart (#386). Icons kept before then
     /// stay, as stand-ins that a site's own icon replaces when one of its pages loads. Marked in the folder itself,
     /// so it goes with the icons it describes.
     nonisolated static func keepOldIconsAsStandIns(in folder: URL) {
         let fm = FileManager.default
-        let ownFirst = folder.appendingPathComponent(".own-first")
+        let ownFirst = folder.appendingPathComponent(ownFirstMark)
         guard !fm.fileExists(atPath: ownFirst.path) else { return }
         try? fm.createDirectory(at: folder, withIntermediateDirectories: true)
         let files = (try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)) ?? []
@@ -245,6 +249,24 @@ final class FaviconStore {
         return (Paths.favicons.appendingPathComponent(name + ".png"), Paths.favicons.appendingPathComponent(name + ".touch.png"))
     }
 
+    nonisolated private static func fileNames(forKey key: String) -> [String] {
+        let (own, standIn) = files(forKey: key)
+        return [own.lastPathComponent, standIn.lastPathComponent]
+    }
+
+    /// Whether the icon file `name` is `page`'s site's, or its section's.
+    nonisolated static func isIcon(_ name: String, of page: URL) -> Bool {
+        [siteKey(for: page), sectionKey(for: page)].contains { $0.map { fileNames(forKey: $0).contains(name) } ?? false }
+    }
+
+    /// The hosts the icon file `name` may be of: a port follows the host after a ":", a section or one of Google's apps
+    /// after a "_", which a host may have too.
+    nonisolated static func hosts(ofIcon name: String) -> [String] {
+        let key = name.hasSuffix(".touch.png") ? name.dropLast(10) : name.dropLast(4)
+        guard let site = key.split(separator: ":", omittingEmptySubsequences: false).first, !site.isEmpty else { return [] }
+        return [String(site)] + site.indices.filter { site[$0] == "_" && $0 != site.startIndex }.map { String(site[..<$0]) }
+    }
+
     /// Icons read ahead off the main thread (`RestoreFiles`), kept as `cachedIcon` would keep them.
     func take(_ key: String, own: Data?, standIn: Data?) {
         guard memory[key] == nil, !missing.contains(key) else { return }
@@ -277,8 +299,8 @@ final class FaviconStore {
     /// gets the same icon in every tab: a page that declares none (or none yet, early in its load) wears its site's
     /// own, and a home-screen icon stands in only while the site has none of its own (#386).
     /// `fromFront`: the page is where its site's front page landed (`landedFromFront`), so it speaks for the site.
-    /// `proxies`: the page's profile's, which its icons are fetched through too.
-    func resolve(pageURL: URL, links: [[String: String]], fromFront: Bool = false, proxies: [ProxyConfiguration] = [],
+    /// `route`: the page's profile's (`ProfileProxy.pageFetchRoute`), which its icons are fetched through too.
+    func resolve(pageURL: URL, links: [[String: String]], fromFront: Bool = false, route: PageFetchRoute,
                  completion: @escaping (NSImage?) -> Void) {
         guard let key = key(for: pageURL) else { completion(nil); return }
         let hasOwn = hasOwnIcon(key)
@@ -287,7 +309,7 @@ final class FaviconStore {
         // A section's front page decides once its icon is in whether it's the site's or the section's own.
         let section = hasOwn && !fromFront ? Self.sectionFront(of: pageURL) : nil
         let save = section == nil && (fromFront || Self.speaksForSite(pageURL, hasIcon: hasOwn))
-        fetchFirst(icons, touch: touch, page: pageURL, key: key, save: save, proxies: proxies) { [weak self] image, fromTouch in
+        fetchFirst(icons, touch: touch, page: pageURL, key: key, save: save, route: route) { [weak self] image, fromTouch in
             // Only home-screen icons loaded this time, yet the site has its own: that one.
             if fromTouch, let self, self.hasOwnIcon(key), let own = self.cachedIcon(for: pageURL) { completion(own); return }
             if let self, let section, let image, !fromTouch { completion(self.place(image, section: section, site: key)); return }
@@ -377,7 +399,7 @@ final class FaviconStore {
     nonisolated static let unreadWait: TimeInterval = 15
 
     /// A site's icon with no page to go by: through the first profile's Secure DNS while it's in use there (#996).
-    private static var siteProxies: [ProxyConfiguration] { SecureDNSRoutes.fetchRoute(for: Profile.defaultID)?.proxies ?? [] }
+    private static func siteRoute(for page: URL) -> PageFetchRoute { ProfileProxy.pageFetchRoute(profile: Profile.defaultID, for: page) }
 
     /// Loads an icon for a URL we have never visited (bookmarks, imports, history): the site's usual addresses
     /// first, then the icons its page lists, then the ones its front page lists. One fetch per site at a time.
@@ -413,7 +435,7 @@ final class FaviconStore {
         var pages = [url]
         if let home = URL(string: "/", relativeTo: url)?.absoluteURL, home.path() != url.path() { pages.append(home) }
         let (icons, touch) = Self.rank(links: [], pageURL: url)
-        fetchFirst(icons, touch: touch, page: url, key: key, proxies: Self.siteProxies) { [weak self] image, _ in
+        fetchFirst(icons, touch: touch, page: url, key: key, route: Self.siteRoute(for: url)) { [weak self] image, _ in
             guard image == nil else { done(true); return }
             // Nothing at the usual addresses (Brave Search keeps its icons on a CDN): the icons the pages list.
             self?.fetchListed(on: pages, key: key, done: done)
@@ -428,7 +450,7 @@ final class FaviconStore {
             guard let self else { return }
             guard !links.isEmpty else { self.fetchListed(on: rest, key: key, done: done); return }
             let (icons, touch) = Self.rank(links: links, pageURL: page)
-            self.fetchFirst(icons, touch: touch, page: page, key: key, proxies: Self.siteProxies) { [weak self] image, _ in
+            self.fetchFirst(icons, touch: touch, page: page, key: key, route: Self.siteRoute(for: page)) { [weak self] image, _ in
                 if image == nil { self?.fetchListed(on: rest, key: key, done: done) } else { done(true) }
             }
         }
@@ -440,20 +462,38 @@ final class FaviconStore {
     private func declaredIcons(of url: URL, completion: @escaping @MainActor ([[String: String]]) -> Void) {
         var request = URLRequest(url: url, timeoutInterval: 10)
         request.setValue("text/html", forHTTPHeaderField: "Accept")
-        let proxies = Self.siteProxies
-        let session = proxies.isEmpty ? session : URLSession(configuration: Self.makeConfiguration(proxies: proxies))
-        defer { if session !== self.session { session.finishTasksAndInvalidate() } }
-        session.dataTask(with: request) { data, response, _ in
-            let landed = response?.url ?? url
-            let html = Self.isSignIn(landed, from: url) ? "" : data.flatMap { String(data: $0.prefix(200_000), encoding: .utf8) } ?? ""
+        // The page itself, fetched as it would load.
+        let proxies = SecureDNSRoutes.fetchRoute(for: Profile.defaultID)?.proxies ?? []
+        let own = proxies.isEmpty ? nil : URLSession(configuration: Self.makeConfiguration(proxies: proxies))
+        let session = own ?? session
+        Task {
+            let head = await Self.head(request, in: session)
+            own?.finishTasksAndInvalidate()
+            guard let head, !Self.isSignIn(head.landed, from: url) else { completion([]); return }
             // Made absolute, as a page's own script reports them.
-            let links = Self.iconLinks(in: html).map { link -> [String: String] in
+            completion(Self.iconLinks(in: head.html).map { link -> [String: String] in
                 var link = link
-                link["href"] = link["href"].flatMap { URL(string: $0, relativeTo: landed)?.absoluteString }
+                link["href"] = link["href"].flatMap { URL(string: $0, relativeTo: head.landed)?.absoluteString }
                 return link
+            })
+        }
+    }
+
+    /// The start of a page, at most `limit` bytes, and where it was found. A pin can be a video or a stream that never
+    /// ends: what isn't a page is let go of once it says so, and nothing past the limit is fetched.
+    @concurrent nonisolated static func head(_ request: URLRequest, in session: URLSession, limit: Int = 200_000) async -> (html: String, landed: URL)? {
+        guard let url = request.url, let (bytes, response) = try? await session.bytes(for: request) else { return nil }
+        defer { bytes.task.cancel() }
+        if let type = response.mimeType?.lowercased(), !type.contains("html"), !type.contains("xml"), type != "text/plain" { return nil }
+        var data = Data()
+        do {
+            for try await byte in bytes {
+                data.append(byte)
+                if data.count >= limit { break }
             }
-            Task { @MainActor in completion(links) }
-        }.resume()
+        } catch { return nil }
+        // Repaired, not refused: the limit can fall inside a character, and older pages aren't UTF-8.
+        return (String(decoding: data, as: UTF8.self), response.url ?? url)
     }
 
     /// Whether asking for `asked` landed on a sign-in somewhere else rather than on the site, by the shared navigation
@@ -538,7 +578,7 @@ final class FaviconStore {
     /// `isTouch`: these are home-screen icons, kept only as a stand-in (`standInFile`) for a site with none of its own,
     /// and the completion says so.
     private func fetchFirst(_ candidates: [URL], touch: [URL] = [], page: URL, key: String, save: Bool = true, small: NSImage? = nil,
-                            isTouch: Bool = false, proxies: [ProxyConfiguration] = [], completion: @escaping (NSImage?, Bool) -> Void) {
+                            isTouch: Bool = false, route: PageFetchRoute, completion: @escaping (NSImage?, Bool) -> Void) {
         func finish(_ image: NSImage, normalized: NSImage? = nil) {
             if isTouch {
                 if hasOwnIcon(key) { completion(normalized ?? Self.normalize(image), true); return }
@@ -554,12 +594,12 @@ final class FaviconStore {
         func found(_ image: NSImage, rest: [URL], read: Decoded? = nil) {
             // An icon that draws nothing (an SVG styled by the page, which AppKit can't follow) is passed over.
             if read?.blank ?? Self.isBlank(image) {
-                fetchFirst(rest, touch: touch, page: page, key: key, save: save, small: small, isTouch: isTouch, proxies: proxies, completion: completion)
+                fetchFirst(rest, touch: touch, page: page, key: key, save: save, small: small, isTouch: isTouch, route: route, completion: completion)
                 return
             }
             let pixels = image.representations.map(\.pixelsWide).max() ?? 0
             if pixels > 0, pixels < 32, !rest.isEmpty {
-                fetchFirst(rest, touch: touch, page: page, key: key, save: save, small: small ?? image, isTouch: isTouch, proxies: proxies, completion: completion)
+                fetchFirst(rest, touch: touch, page: page, key: key, save: save, small: small ?? image, isTouch: isTouch, route: route, completion: completion)
             } else if pixels > 0, pixels < 32, let small, (small.representations.map(\.pixelsWide).max() ?? 0) >= pixels {
                 finish(small)
             } else {
@@ -570,7 +610,7 @@ final class FaviconStore {
             if let small {
                 finish(small)
             } else if !touch.isEmpty {
-                fetchFirst(touch, page: page, key: key, save: save, isTouch: true, proxies: proxies, completion: completion)
+                fetchFirst(touch, page: page, key: key, save: save, isTouch: true, route: route, completion: completion)
             } else {
                 completion(nil, isTouch)
             }
@@ -578,14 +618,14 @@ final class FaviconStore {
         }
         let rest = Array(candidates.dropFirst())
         let side = Tokens.Metric.favicon
-        let configuration = proxies.isEmpty ? session.configuration : Self.makeConfiguration(proxies: proxies)
+        let configuration = route.proxies.isEmpty ? session.configuration : Self.makeConfiguration(proxies: route.proxies)
         Task {
             let data: Data?
             if next.scheme?.lowercased() == "data" {
                 // The page's own bytes, read like any icon.
                 data = SafePictures.bytes(ofDataURL: next.absoluteString, limit: Self.maxIconBytes)
             } else {
-                data = await Self.download(next, for: page, configuration: configuration)
+                data = await Self.download(next, for: page, configuration: configuration, secureDNS: route.secureDNS)
             }
             // Read by the picture helper, then drawn to its square and looked at off the main thread: many tabs
             // loading at once each fetch one.
@@ -594,7 +634,7 @@ final class FaviconStore {
                 found(read.image, rest: rest, read: read)
             } else {
                 if unavailable { unread.insert(key) }
-                fetchFirst(rest, touch: touch, page: page, key: key, save: save, small: small, isTouch: isTouch, proxies: proxies, completion: completion)
+                fetchFirst(rest, touch: touch, page: page, key: key, save: save, small: small, isTouch: isTouch, route: route, completion: completion)
             }
         }
     }
@@ -632,25 +672,32 @@ final class FaviconStore {
         return (decoded, false)
     }
 
-
-    /// Keeps an icon we already have (onboarding's site logos), so the sidebar never starts with a globe.
     /// Clearing history: the icons saved for sites you visited go too (all of them, or those saved since `date`), so
-    /// the icon folder never stands in for the history you cleared. Icons of your pinned pages and favorites stay.
+    /// the icon folder never stands in for the history you cleared. Icons of what names the site anyway stay: your
+    /// pinned pages and favorites, bookmarks, open tabs, and the pages left in `histories`.
     /// They're set aside rather than deleted, so ⌘Z can put them back, and are gone for good the next time Zigzag
     /// starts (`Paths.setAsideIcons`).
-    func setAsideVisited(since date: Date? = nil) -> URL? {
+    func setAsideVisited(since date: Date? = nil, leaving histories: [HistoryStore] = []) -> URL? {
         // An icon still on its way to disk is set aside with the rest, not written after.
         Self.finishWriting()
-        let kept = Set((Library.shared.favorites + Library.shared.allBookmarks.map(\.0)).flatMap { keys(for: $0.url) }
-            .flatMap { [file(for: $0).lastPathComponent, standInFile(for: $0).lastPathComponent] })
+        let tabs = WindowManager.shared.everyOpenTab + MiniWindowController.all.map(\.tab) + WebAppWindowController.all.map(\.tab)
+        let bookmarks = BookmarkStore.shared.snapshot.values.flatMap { tree in tree.items.values.compactMap(\.url) }
+        let pages = (Library.shared.favorites + Library.shared.allBookmarks.map(\.0)).map(\.url) + tabs.filter { !$0.isPrivate }.compactMap(\.url) + bookmarks
+        let kept = Set(pages.flatMap { keys(for: $0) }.flatMap(Self.fileNames(forKey:)))
         let files = (try? FileManager.default.contentsOfDirectory(at: Paths.favicons, includingPropertiesForKeys: [.contentModificationDateKey],
                                                                    options: .skipsHiddenFiles)) ?? []
         let aside = Paths.setAsideIcons.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try? FileManager.default.createDirectory(at: aside, withIntermediateDirectories: true)
-        for file in files where !kept.contains(file.lastPathComponent) {
-            if let date, let modified = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate, modified < date { continue }
-            try? FileManager.default.moveItem(at: file, to: aside.appendingPathComponent(file.lastPathComponent))
+        var going = files.filter { file in
+            guard !kept.contains(file.lastPathComponent) else { return false }
+            guard let date, let modified = try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate else { return true }
+            return modified >= date
         }
+        for history in histories where !going.isEmpty {
+            let left = history.sitesLeft(among: going.map(\.lastPathComponent))
+            going.removeAll { left.contains($0.lastPathComponent) }
+        }
+        Self.setAside(going, of: files, in: Paths.favicons, to: aside)
         // Sections whose icon went with it are forgotten too, and come back with ⌘Z.
         let gone = sections.filter { !FileManager.default.fileExists(atPath: file(for: $0).path) }
         if !gone.isEmpty {
@@ -676,14 +723,48 @@ final class FaviconStore {
             saveSections()
         }
         try? FileManager.default.removeItem(at: list)
-        let files = (try? FileManager.default.contentsOfDirectory(at: aside, includingPropertiesForKeys: nil)) ?? []
-        for file in files {
-            try? FileManager.default.moveItem(at: file, to: Paths.favicons.appendingPathComponent(file.lastPathComponent))
-        }
-        try? FileManager.default.removeItem(at: aside)
+        Self.putBack(aside, into: Paths.favicons)
         missing.removeAll()
     }
 
+    /// Moves `going`, some of `files` in `folder`, into the empty folder `aside`. When most of them go, those that stay
+    /// move and the folders change places: one at a time, months of icons held Zigzag up for a second.
+    nonisolated static func setAside(_ going: [URL], of files: [URL], in folder: URL, to aside: URL) {
+        let names = Set(going.map(\.lastPathComponent)), staying = files.filter { !names.contains($0.lastPathComponent) }
+        if staying.count < going.count {
+            // The folder's mark stays with it too, or its icons would be taken for old ones at the next launch.
+            let staying = staying + [folder.appendingPathComponent(ownFirstMark)]
+            move(staying, to: aside)
+            if swap(folder, aside) { return }
+            move(staying.map { aside.appendingPathComponent($0.lastPathComponent) }, to: folder)
+        }
+        move(going, to: aside)
+    }
+
+    /// Moves what's in `aside` back into `folder`, but for what `folder` has again, and removes `aside`.
+    nonisolated static func putBack(_ aside: URL, into folder: URL) {
+        func files(in place: URL) -> [URL] { (try? FileManager.default.contentsOfDirectory(at: place, includingPropertiesForKeys: nil)) ?? [] }
+        let since = files(in: folder)
+        var isBack = false
+        if since.count < files(in: aside).count {
+            for file in since { try? FileManager.default.removeItem(at: aside.appendingPathComponent(file.lastPathComponent)) }
+            move(since, to: aside)
+            isBack = swap(folder, aside)
+        }
+        if !isBack { move(files(in: aside), to: folder) }
+        try? FileManager.default.removeItem(at: aside)
+    }
+
+    nonisolated private static func move(_ files: [URL], to place: URL) {
+        for file in files { try? FileManager.default.moveItem(at: file, to: place.appendingPathComponent(file.lastPathComponent)) }
+    }
+
+    /// Two folders on one disk change places in one step.
+    nonisolated private static func swap(_ a: URL, _ b: URL) -> Bool {
+        renamex_np(a.path, b.path, UInt32(RENAME_SWAP)) == 0
+    }
+
+    /// Keeps an icon we already have (onboarding's site logos), so the sidebar never starts with a globe.
     func remember(_ image: NSImage, for url: URL) {
         guard let key = key(for: url), memory[key] == nil else { return }
         store(image, key: key)

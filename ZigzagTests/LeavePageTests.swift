@@ -21,9 +21,11 @@ import WebKit
     }
 
     nonisolated private static func respond(method: String, path: String) -> LocalPageServer.Reply? {
+        if let reply = TestLists.sendingOn(path) { return reply }
         switch path {
         case "/next": return LocalPageServer.Reply.html("<!doctype html><title>next</title>next")
         case "/plain": return LocalPageServer.Reply.html(page(asks: false))
+        case "/notes.md": return LocalPageServer.Reply(headers: ["Content-Type": "text/markdown"], body: Data("# Notes".utf8))
         case "/slow": return LocalPageServer.Reply.html(page(asks: true, busy: 400))
         case "/slowplain": return LocalPageServer.Reply.html(page(asks: false, busy: 400))
         case "/form": return LocalPageServer.Reply.html("""
@@ -92,6 +94,8 @@ import WebKit
                                                         windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
             if type == .leftMouseDown { webView.mouseDown(with: event) } else { webView.mouseUp(with: event) }
         }
+        // As the app notes each press on its way in.
+        PageInput.notePress(in: webView)
     }
 
     /// Clicks in each page, so WebKit lets it ask, then goes back to the tab in front.
@@ -135,6 +139,49 @@ import WebKit
         try click(page, y: 150)
         try await Task.sleep(for: .milliseconds(300))
         try await body(popup, window)
+    }
+
+    /// A tab manager's Close, or a script's: the page comes forward and asks, and whoever asked hears once it's decided.
+    @Test func anExtensionOrScriptClosingAPageAsksFirst() async throws {
+        try await inWindow(["/plain", "/draft"]) { controller, tabs in
+            let manager = controller.tabManager
+            try await use([tabs[1]], in: manager)
+            var told = 0
+            tabs[1].closeUnlessItStays { told += 1 }
+            #expect(await until { asking(controller) })
+            #expect(manager.selectedTab === tabs[1] && told == 0)
+            PageDialogSheet.debugCancel()
+            #expect(await until { told == 1 })
+            #expect(!tabs[1].isClosed)
+            // Nothing to lose: gone before the script's next line.
+            ScriptTab(tabs[0], in: controller).closeTab()
+            #expect(tabs[0].isClosed)
+        }
+    }
+
+    /// Closed from the sidebar at the screen's edge, where a page asking to be shown on its own account waits: this
+    /// question doesn't.
+    @Test func aPageClosedFromTheEdgeSidebarAsksInSight() async throws {
+        try await inWindow(["/plain", "/draft"]) { controller, tabs in
+            let manager = controller.tabManager
+            try await use([tabs[1]], in: manager)
+            manager.select(tabs[0])
+            let screen = NSRect(x: 0, y: 0, width: 1440, height: 900)
+            EdgeSidebar.debugHoldsOpen = true
+            EdgeSidebar.debugPointer = NSPoint(x: -100_000, y: -100_000)
+            defer {
+                EdgeSidebar.debugHoldsOpen = false
+                EdgeSidebar.debugPointer = nil
+                EdgeSidebar.shared.hide(animated: false)
+            }
+            EdgeSidebar.shared.show(on: .init(frame: screen, visibleFrame: screen), for: controller)
+            controller.tabWantsToBeShown(tabs[1])
+            #expect(manager.selectedTab === tabs[0], "a page comes forward on its own account")
+            tabs[1].closeUnlessItStays {}
+            #expect(await until { asking(controller) })
+            #expect(manager.selectedTab === tabs[1], "it asks out of sight")
+            PageDialogSheet.debugCancel()
+        }
     }
 
     /// WebKit gives a page 50 ms and then closes it: one that takes longer over its answer still asks, and Leave still
@@ -233,6 +280,149 @@ import WebKit
             PageDialogSheet.debugConfirm()
             #expect(await until { tab.webView?.title == "next" })
             #expect(tab.webView?.url?.path == "/next")
+        }
+    }
+
+    /// The test server's `path` under its other name, another site to WebKit and Zigzag.
+    private func elsewhere(_ path: String, from page: WKWebView) throws -> URL {
+        let port = try #require(page.url?.port)
+        return try #require(URL(string: "http://localhost:\(port)\(path)"))
+    }
+
+    private func goByScript(_ page: WKWebView, to url: URL) async throws {
+        _ = try await page.callAsyncJavaScript("location.href = address", arguments: ["address": url.absoluteString], contentWorld: .page)
+    }
+
+    /// An extension's page needs a web view of its own, so WebKit hears of no load: Zigzag asks.
+    @Test func goingToAnExtensionsPageAsksAndStayKeepsThePage() async throws {
+        try await inWindow(["/draft", "/plain"]) { controller, tabs in
+            let tab = tabs[0], page = try #require(tab.webView), draft = try #require(page.url)
+            let next = try #require(URL(string: "chrome-extension://\(String(repeating: "a", count: 32))/page.html"))
+            try await use([tab], in: controller.tabManager)
+            tab.load(next, by: .you)
+            #expect(await until { asking(controller) })
+            PageDialogSheet.debugCancel()
+            #expect(await until { !asking(controller) })
+            #expect(tab.webView === page && tab.url == draft && page.title == "draft")
+            try await Task.sleep(for: .seconds(1.2))
+            tab.load(next, by: .you)
+            #expect(await until { asking(controller) })
+            PageDialogSheet.debugConfirm()
+            #expect(await until { tab.webView !== page })
+            // The page saying that extension isn't here has no address.
+            #expect(tab.url != draft && !asking(controller))
+            // One with nothing to lose goes at once.
+            let plain = tabs[1], was = plain.webView
+            controller.tabManager.select(plain)
+            plain.load(next, by: .you)
+            #expect(plain.webView !== was && !asking(controller))
+        }
+    }
+
+    /// WebKit doesn't ask for a load that goes to another site, so Zigzag does: for a link, an address you type and Back.
+    @Test(arguments: ["link", "address", "back"]) func goingToAnotherSiteAsksAndStayKeepsThePage(by way: String) async throws {
+        try await inWindow(["/draft"]) { controller, tabs in
+            let tab = tabs[0], page = try #require(tab.webView), draft = try #require(page.url)
+            let next = try elsewhere("/next", from: page)
+            if way == "back" {
+                tab.load(next, by: .you)
+                #expect(await until { page.title == "next" && !page.isLoading })
+                tab.load(draft, by: .you)
+                #expect(await until { page.title == "draft" && !page.isLoading && page.backForwardList.backItem?.url == next })
+            }
+            try click(tab, y: 150)
+            try await Task.sleep(for: .milliseconds(300))
+            @MainActor func go() async throws {
+                switch way {
+                case "link": try await goByScript(page, to: next)
+                case "address": tab.load(next, by: .you)
+                default: tab.goBack()
+                }
+            }
+            let asked = PageDialogs.leaveQuestions
+            try await go()
+            #expect(await until { asking(controller) })
+            #expect(PageDialogSheet.debugState().first?["title"] as? String == "Leave this page?")
+            PageDialogSheet.debugCancel()
+            try await Task.sleep(for: .milliseconds(500))
+            #expect(!asking(controller) && page.title == "draft" && !page.isLoading)
+            #expect(page.backForwardList.currentItem?.url == draft && page.url == draft)
+            #expect(tab.url == draft && tab.title == "draft")
+
+            try await go()
+            #expect(await until { asking(controller) })
+            PageDialogSheet.debugConfirm()
+            #expect(await until { page.title == "next" && page.url == next })
+            #expect(PageDialogs.leaveQuestions == asked + 2)
+        }
+    }
+
+    /// The document's viewer is a load of Zigzag's in the link's place: the page has agreed to go already.
+    @Test func aDocumentOnAnotherSiteAsksOnce() async throws {
+        try await inWindow(["/draft"]) { controller, tabs in
+            let tab = tabs[0], page = try #require(tab.webView)
+            try click(tab, y: 150)
+            try await Task.sleep(for: .milliseconds(300))
+            let asked = PageDialogs.leaveQuestions, notes = try elsewhere("/notes.md", from: page)
+            try await goByScript(page, to: notes)
+            #expect(await until { asking(controller) })
+            PageDialogSheet.debugConfirm()
+            #expect(await until { tab.shownURL == notes && !page.isLoading && !asking(controller) })
+            try await Task.sleep(for: .milliseconds(500))
+            #expect(!asking(controller) && PageDialogs.leaveQuestions == asked + 1)
+        }
+    }
+
+    /// Never clicked or typed in, or with nothing to lose, it goes at once.
+    @Test func goingToAnotherSiteAsksOnlyForAUsedPageWithChanges() async throws {
+        try await inWindow(["/draft", "/plain"]) { controller, tabs in
+            let asked = PageDialogs.leaveQuestions
+            let draft = try #require(tabs[0].webView), plain = try #require(tabs[1].webView)
+            tabs[0].load(try elsewhere("/next", from: draft), by: .you)
+            #expect(await until { draft.title == "next" })
+            controller.tabManager.select(tabs[1])
+            #expect(await until { plain.window != nil })
+            try click(tabs[1], y: 150)
+            try await Task.sleep(for: .milliseconds(300))
+            try await goByScript(plain, to: try elsewhere("/next", from: plain))
+            #expect(await until { plain.title == "next" })
+            #expect(PageDialogs.leaveQuestions == asked)
+        }
+    }
+
+    /// One answer settles every load that waits on it; a close asked for meanwhile only brings the question forward.
+    @Test func loadsWaitForTheQuestionAlreadyUp() {
+        let page = WKWebView(), leaving = LeaveAsk()
+        var said: [Bool] = [], shown = 0
+        // A link in the page's own site: WebKit asks.
+        leaving.pageAsks()
+        leaving.ask(page, forLoad: true, show: { shown += 1 }) { said.append($0) }
+        leaving.ask(page, forLoad: true, show: { shown += 1 }) { said.append($0) }
+        #expect(said.isEmpty && shown == 0 && leaving.isAsking && !leaving.isClosing)
+        leaving.answered(true)
+        #expect(said == [true, true] && !leaving.isAsking && leaving.hasAgreed(page))
+        // Used since, it would be asked again.
+        PageInput.notePress(in: page)
+        #expect(!leaving.hasAgreed(page))
+    }
+
+    /// A link that a site without ad blocking sends on to a blocked one is loaded again there, and asks once all the same.
+    @Test(arguments: [false, true]) func aLinkSentOnAsksOnce(byItsOwnSite: Bool) async throws {
+        try await TestLists.using(allowed: [byItsOwnSite ? "127.0.0.1" : "localhost"]) {
+            try await inWindow(["/draft"]) { controller, tabs in
+                let tab = tabs[0], page = try #require(tab.webView)
+                try click(tab, y: 150)
+                try await Task.sleep(for: .milliseconds(300))
+                var next = try #require(page.url).deletingLastPathComponent().appending(path: "next")
+                if byItsOwnSite { next = try #require(URL(string: next.absoluteString.replacing("127.0.0.1", with: "localhost"))) }
+                let asked = PageDialogs.leaveQuestions
+                _ = try await page.callAsyncJavaScript("location.href = address", arguments: ["address": TestLists.sending(to: next).absoluteString],
+                                                       contentWorld: .page)
+                #expect(await until { asking(controller) })
+                PageDialogSheet.debugConfirm()
+                #expect(await until { page.title == "next" })
+                #expect(PageDialogs.leaveQuestions == asked + 1)
+            }
         }
     }
 
@@ -763,6 +953,69 @@ import WebKit
         }
     }
 
+    /// Delete Space closes its tabs and its open pinned pages, so each with changes asks first, wherever you are; Stay
+    /// keeps the space and all in it.
+    @Test func deletingASpaceAsksAndStayKeepsIt() async throws {
+        try await inWindow(["/plain", "/draft", "/letter"]) { controller, tabs in
+            let manager = controller.tabManager
+            if Library.shared.yourSpaces.count < 2 { _ = Library.shared.addSpace(name: "Other") }
+            try await use([tabs[1], tabs[2]], in: manager)
+            manager.bookmarkTab(tabs[1], in: space)
+            let gone = space, pin = try #require(tabs[1].bookmarkID)
+            controller.removeSpaceWithUndo(gone)
+            #expect(await until { asking(controller) })
+            PageDialogSheet.debugCancel()
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(Library.shared.space(gone) != nil)
+            #expect(tabs.allSatisfy { !$0.isClosed })
+
+            manager.select(tabs[0])
+            var deleted = false
+            controller.removeSpaceWithUndo(gone) { deleted = true }
+            for tab in [tabs[1], tabs[2]] {
+                #expect(await until { asking(controller) && manager.selectedTab === tab })
+                #expect(!deleted)
+                PageDialogSheet.debugConfirm()
+                #expect(await until { !asking(controller) || manager.selectedTab !== tab })
+            }
+            #expect(await until { deleted })
+            #expect(Library.shared.space(gone) == nil && tabs.allSatisfy { $0.isClosed })
+            controller.sidebarUndo.undo()
+            #expect(Library.shared.space(gone) != nil && manager.bookmarkTab(for: pin) != nil)
+            #expect(manager.tabs(in: gone).count == 2)
+        }
+    }
+
+    /// A pinned page dragged to a window that has it open closes here: with changes it asks first, and Stay calls the
+    /// drag off.
+    @Test func aPinDraggedToAWindowThatHasItOpenAsks() async throws {
+        try await inWindow(["/plain", "/draft"]) { controller, tabs in
+            let manager = controller.tabManager
+            try await use([tabs[1]], in: manager)
+            manager.bookmarkTab(tabs[1], in: space)
+            let pin = try #require(tabs[1].bookmarkID), other = TabManager(spaceID: space)
+            defer { other.invalidate() }
+            let target = BrowserWindowController(tabManager: other, frame: NSRect(x: 1020, y: 100, width: 900, height: 600))
+            defer { target.window?.close() }
+            other.insertBookmarkTab(Tab(url: nil, title: "there", spaceID: space), bookmarkID: pin, space: space)
+            let there = try #require(other.bookmarkTab(for: pin))
+            let first = SidebarDrop(section: .tabs, index: 0, folder: nil, place: .gap(above: nil, below: nil, depth: 0))
+            _ = target.take(pin, from: controller, to: first, at: .zero)
+            #expect(await until { asking(controller) })
+            PageDialogSheet.debugCancel()
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(Library.shared.bookmark(pin) != nil && !tabs[1].isClosed)
+
+            manager.select(tabs[0])
+            _ = target.take(pin, from: controller, to: first, at: .zero)
+            #expect(await until { asking(controller) })
+            PageDialogSheet.debugConfirm()
+            #expect(await until { tabs[1].isClosed })
+            #expect(Library.shared.bookmark(pin) == nil)
+            #expect(other.tabs(in: space).contains { $0 === there })
+        }
+    }
+
     /// ⌫ on a pinned page that asks and a tab: after Leave both go in one step, and one ⌘Z brings both back.
     @Test func deletingAPinThatAsksWithATabIsOneUndo() async throws {
         try await inWindow(["/plain", "/draft", "/plain"]) { controller, tabs in
@@ -1217,6 +1470,77 @@ import WebKit
         }, closing: { popup?.windowShouldClose($0) ?? true }, isGone: { popup?.isClosed ?? true })
     }
 
+    /// The test server's `path` in a pop-up `tab` opened, used.
+    private func openPopUp(_ path: String, from tab: Tab, in controller: BrowserWindowController) async throws -> PopupWindowController {
+        let opener = try #require(tab.webView)
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = opener.configuration.websiteDataStore
+        let page = PopupWindowController.open(configuration: configuration, features: WKWindowFeatures(), parent: controller.window, opener: tab)
+        page.load(URLRequest(url: try #require(URL(string: path, relativeTo: opener.url)?.absoluteURL)))
+        #expect(await until { !page.isLoading && page.title == "draft" })
+        try click(page, y: 150)
+        try await Task.sleep(for: .milliseconds(300))
+        return try #require(PopupWindowController.all.first { $0.webView === page })
+    }
+
+    /// Open in New Tab loads a pop-up's address again, so its page asks first; no tab opens until Leave.
+    @Test func aPopUpGoingToAnotherSiteAsksAndStayKeepsItsPage() async throws {
+        try await inPopUp("/draft") { popup, window in
+            let page = popup.webView, next = try elsewhere("/next", from: page)
+            try await goByScript(page, to: next)
+            #expect(await until { PageDialogSheet.isShowing(in: window) })
+            PageDialogSheet.debugCancel()
+            try await Task.sleep(for: .milliseconds(500))
+            #expect(page.title == "draft" && page.url?.path == "/draft" && !popup.isClosed)
+            try await goByScript(page, to: next)
+            #expect(await until { PageDialogSheet.isShowing(in: window) })
+            PageDialogSheet.debugConfirm()
+            #expect(await until { page.title == "next" && page.url == next })
+            #expect(!popup.isClosed)
+        }
+    }
+
+    @Test func openInNewTabFromAPopUpAsksAndStayKeepsIt() async throws {
+        try await inWindow(["/plain"]) { controller, tabs in
+            WindowManager.shared.debugController = controller
+            defer { WindowManager.shared.debugController = nil }
+            let manager = controller.tabManager, count = manager.allTabs.count
+            let popup = try await openPopUp("/draft", from: tabs[0], in: controller)
+            defer { if !popup.isClosed { popup.close() } }
+            try #require(popup.canOpenInTab)
+            popup.openInTab()
+            #expect(await until { PageDialogSheet.isShowing(in: popup.window) })
+            #expect(manager.allTabs.count == count)
+            PageDialogSheet.debugCancel()
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(!popup.isClosed && popup.webView.title == "draft")
+            #expect(manager.allTabs.count == count)
+
+            popup.openInTab()
+            #expect(await until { PageDialogSheet.isShowing(in: popup.window) })
+            PageDialogSheet.debugConfirm()
+            #expect(await until { popup.isClosed })
+            #expect(manager.allTabs.count == count + 1)
+            #expect(manager.selectedTab?.url?.path == "/draft")
+        }
+    }
+
+    @Test func openInNewTabFromAPopUpWithNothingToLoseDoesntAsk() async throws {
+        try await inWindow(["/plain"]) { controller, tabs in
+            WindowManager.shared.debugController = controller
+            defer { WindowManager.shared.debugController = nil }
+            let manager = controller.tabManager, count = manager.allTabs.count
+            let popup = try await openPopUp("/plain", from: tabs[0], in: controller)
+            defer { if !popup.isClosed { popup.close() } }
+            let questions = PageDialogs.leaveQuestions
+            popup.openInTab()
+            #expect(await until { popup.isClosed })
+            #expect(PageDialogs.leaveQuestions == questions)
+            #expect(manager.allTabs.count == count + 1)
+            #expect(manager.selectedTab?.url?.path == "/plain")
+        }
+    }
+
     @Test func closingZigzagMiniAsksAndStayKeepsItOpen() async throws {
         var mini: MiniWindowController?
         try await expectClosingAsks(open: { url in
@@ -1298,6 +1622,68 @@ import WebKit
         }
     }
 
+    /// ⌘Q in a pop-up over an installed app's window quits the app, so the pop-up's page is asked first.
+    @Test func quittingAnInstalledAppFromItsPopUpAsksAndStayKeepsBoth() async throws {
+        let space = self.space
+        let app = WebApp(id: "0000000000000578", name: "Draft", url: URL(string: "http://127.0.0.1:9/app")!,
+                         profileID: Library.shared.profileID(ofSpace: space), spaceID: space, bundlePath: "/nonexistent/Draft.app", created: Date())
+        WebAppWindowController.show(app)
+        let controller = try #require(WebAppWindowController.controller(for: app.id))
+        defer { if !controller.tab.isClosed { controller.window?.close() } }
+        var popup: PopupWindowController?
+        try await expectClosingAsks(open: { url in
+            let webView = PopupWindowController.open(configuration: WKWebViewConfiguration(), features: WKWindowFeatures(),
+                                                     parent: controller.window, opener: controller.tab)
+            webView.load(URLRequest(url: url))
+            popup = PopupWindowController.all.first { $0.webView === webView }
+            return (popup?.window, { popup?.webView })
+        }, closing: { _ in
+            popup?.quitWebApp(nil)
+            return popup?.isClosed ?? true
+        }, isGone: { popup?.isClosed ?? true || controller.tab.isClosed })
+        #expect(popup?.isClosed == true && controller.tab.isClosed)
+    }
+
+    /// Quit from its Dock icon while hidden: a pop-up hidden with it is asked too, and Stay brings both back.
+    @Test func quittingAHiddenAppFromItsDockIconAsksItsPopUpAndStayBringsBothBack() async throws {
+        let space = self.space, profile = Library.shared.profileID(ofSpace: space)
+        func open(_ id: String) throws -> WebAppWindowController {
+            WebAppWindowController.show(WebApp(id: id, name: "Draft", url: URL(string: "http://127.0.0.1:9/app")!, profileID: profile, spaceID: space,
+                                               bundlePath: "/nonexistent/Draft.app", created: Date()))
+            return try #require(WebAppWindowController.controller(for: id))
+        }
+        // Another window in sight, so Zigzag itself doesn't hide.
+        let app = try open("0000000000000579"), other = try open("0000000000000580")
+        defer { for controller in [app, other] where !controller.tab.isClosed { controller.window?.close() } }
+        let saved = WebAppInstaller.isLauncherRunning
+        defer { WebAppInstaller.isLauncherRunning = saved }
+        var restarts = 0, inSightAtEachQuit: [Bool] = []
+        WebAppInstaller.isLauncherRunning = { id in
+            if id == app.app.id { restarts += 1 }
+            return false
+        }
+        var popup: PopupWindowController?
+        try await expectClosingAsks(open: { url in
+            let webView = PopupWindowController.open(configuration: WKWebViewConfiguration(), features: WKWindowFeatures(), parent: app.window, opener: app.tab)
+            webView.load(URLRequest(url: url))
+            popup = PopupWindowController.all.first { $0.webView === webView }
+            return (popup?.window, { popup?.webView })
+        }, closing: { window in
+            inSightAtEachQuit.append(app.window?.isVisible == true && window.isVisible)
+            if restarts == 1 {
+                // The small app, started again, asks for the window: the pop-up stays in front.
+                WebAppWindowController.show(app.app)
+                #expect(StayBehind.madeKey === window)
+            }
+            popup?.hideWebApp(nil)
+            WebAppStore.handle(WebAppLink.make(.close, id: app.app.id))
+            return popup?.isClosed ?? true
+        }, isGone: { popup?.isClosed ?? true || app.tab.isClosed })
+        #expect(inSightAtEachQuit == [true, true], "Stay brings both back")
+        #expect(popup?.isClosed == true && app.tab.isClosed)
+        #expect(restarts == 1)
+    }
+
     @Test func quittingAnInstalledAppWhosePageDoesntAskClosesIt() async throws {
         let space = self.space
         let server = try LocalPageServer(Self.respond)
@@ -1313,6 +1699,40 @@ import WebKit
         WebAppStore.handle(WebAppLink.make(.close, id: app.id))
         #expect(await until { WebAppWindowController.controller(for: app.id) == nil })
         #expect(PageDialogs.leaveQuestions == questions)
+    }
+
+    /// Its page is loaded again on the first profile, so it asks: Stay keeps the profile, Leave deletes it.
+    @Test func deletingAnInstalledAppsProfileAsksAndStayKeepsIt() async throws {
+        let library = Library.shared, before = library.snapshot
+        let work = library.addProfile(name: "Drafts"), space = library.addSpace(name: "Drafts", profile: work.id).id
+        let app = WebApp(id: "0000000000001057", name: "Draft", url: URL(string: "about:blank")!,
+                         profileID: work.id, spaceID: space, bundlePath: "/nonexistent/Draft.app", created: Date())
+        let settings = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 600), styleMask: [.borderless], backing: .buffered, defer: false)
+        settings.isReleasedWhenClosed = false
+        var controller: WebAppWindowController?
+        defer {
+            controller?.window?.close()
+            settings.close()
+            library.restore(before)
+            library.removeProfile(work.id)
+            library.finishedRemovingProfile(work.id)
+        }
+        let host = try #require(settings.contentView)
+        let isDeleted = { library.directory.profile(work.id) == nil }
+        try await expectClosingAsks(open: { url in
+            var draft = app
+            draft.url = url
+            WebAppWindowController.show(draft)
+            controller = WebAppWindowController.controller(for: app.id)
+            return (controller?.window, { controller?.tab.webView })
+        }, closing: { _ in
+            ProfileSheets.confirmDelete(work.id, in: host)
+            guard let sheet = host.subviews.compactMap({ $0 as? FormSheet }).last else { return true }
+            sheet.selfAndDescendants(of: FilledField.self).first?.stringValue = work.displayName
+            sheet.debugAnswer(true)
+            return isDeleted()
+        }, isGone: isDeleted)
+        #expect(controller?.tab.profile.isDefault == true)
     }
 
     // MARK: Sending a form again (#1057)

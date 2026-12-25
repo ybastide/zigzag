@@ -41,11 +41,14 @@ final class DockProgress {
                 tile.display()
             }
         }
+        guard let item else { return }
+        // Tried again in the same row: how it ends this time is said too.
+        if item.state == .downloading { announced.remove(item.id) }
         // A finished download says so once, in a window of its own kind (a private one's name never shows in a
         // normal window, nor the other way round), unless the downloads panel is open there and already shows it. One
         // still flying to the button is announced after it lands, when that panel has opened. A failed one says so
         // too, with Try Again: otherwise it would only stop, unnoticed.
-        guard let item, !item.isForAIApps, item.state == .finished || item.state == .failed, !announced.contains(item.id),
+        guard !item.isForAIApps, !item.isForgotten, item.state == .finished || item.state == .failed, !announced.contains(item.id),
               let controller = Self.window(for: item) else { return }
         announced.insert(item.id)
         let failed = item.state == .failed
@@ -55,7 +58,7 @@ final class DockProgress {
                 Toast.show(String(localized: "Couldn’t download \(item.filename)", comment: "Toast when a download fails; the file's name."),
                            symbol: "exclamationmark.triangle",
                            action: DownloadManager.shared.canRetry(item)
-                               ? (String(localized: "Try Again", comment: "Button in the toast when a download fails."), { DownloadManager.shared.retry(item) }) : nil,
+                               ? (String(localized: "Try Again", comment: "Button in the toast when a download fails."), { [weak controller] in DownloadManager.shared.retry(item, in: controller?.window) }) : nil,
                            duration: 5, in: controller)
             } else {
                 Toast.show(String(localized: "Downloaded \(item.filename)", comment: "Toast when a download finishes; the file's name."),

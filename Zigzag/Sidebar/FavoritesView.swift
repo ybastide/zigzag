@@ -55,7 +55,9 @@ final class FavoritesView: NSView {
     /// The first favorite: an empty tile in the empty grid shows where it will be.
     private let dropTile = FavoriteTile(bookmark: nil)
     /// Where a tab carried over the grid would go between tiles, as the tab list shows it with a line.
-    private let dropBar = ColorView(color: Tokens.Color.accent)
+    private let dropBar = ColorView()
+    /// The bar's color, from the sidebar this grid is in.
+    var dropAccent: (() -> NSColor?)?
     /// While a tab or pinned page is carried over the grid. As in the tab list, nothing moves: a bar shows where it
     /// would go, and the middle of a tile offers to open the two side by side as one favorite.
     var isDropTarget = false {
@@ -69,8 +71,9 @@ final class FavoritesView: NSView {
                 dropBar.isHidden = true
             }
             dropTile.isHidden = !(isDropTarget && tiles.isEmpty)
+            if !dropTile.isHidden { dropTile.stateDidChange(animated: false) }
             if tiles.isEmpty {
-                onHeightChange?()
+                onHeightChange?(false)
                 relayout(gliding: false)
             }
         }
@@ -220,6 +223,7 @@ final class FavoritesView: NSView {
 
     /// The bar in the gap before tile `index` (after the last one for the end), the height of its row.
     private func placeBar(at index: Int) {
+        dropBar.color = dropAccent?() ?? Brand.Theme.for(self).accent
         // One column: a line across it between two tiles.
         if foldedSide != nil {
             let above = index > 0 ? tiles[index - 1].frame : nil, below = index < tiles.count ? tiles[index].frame : nil
@@ -251,10 +255,13 @@ final class FavoritesView: NSView {
         if subviews.last !== dropBar { addSubview(dropBar, positioned: .above, relativeTo: nil) }
     }
 
-    var onHeightChange: (() -> Void)?
+    /// Whether what's below glides to its new place, as the tiles do.
+    var onHeightChange: ((_ gliding: Bool) -> Void)?
     /// A tile is being carried: where the pointer is, in screen points. Returns true while it's over the tab list,
     /// where it would become a tab again.
     var onDragMove: ((Bookmark, NSPoint) -> Bool)?
+    /// The wheel or trackpad while it's off the grid: how far the list under it should move.
+    var onDragScroll: ((CGFloat) -> Void)?
     /// Dropped somewhere outside the grid: whether that did something, and the row it became, to land on.
     var onDrop: ((Bookmark, NSPoint) -> (handled: Bool, landing: NSView?))?
     /// The drag is over, dropped or called off with Esc (true).
@@ -265,6 +272,10 @@ final class FavoritesView: NSView {
     /// A page of a split's or group's tile pressed with ⌥ and dragged: it alone is carried out, its icon faint
     /// meanwhile (the closure). Returns whether it was picked up.
     var onDragPart: ((Bookmark, FavoriteTile, @escaping (Bool) -> Void, NSEvent) -> Bool)?
+    /// Off in the screen edge's sidebar: a drag would leave its panel.
+    var allowsDragging = true
+    /// Keyboard focus came onto a tile, or left it.
+    var onTileFocus: ((NSView, Bool) -> Void)?
 
     static var tileHeight: CGFloat { Tokens.Sidebar.favoriteHeight }
 
@@ -274,7 +285,7 @@ final class FavoritesView: NSView {
             guard foldedSide != oldValue else { return }
             for tile in tiles + [dropTile] { tile.stacks = foldedSide != nil }
             relayout(gliding: false)
-            onHeightChange?()
+            onHeightChange?(false)
         }
     }
     /// Folded and widened over the page (#1010): each tile a row across the view, its icon where it was and its
@@ -338,15 +349,15 @@ final class FavoritesView: NSView {
         perRowObserver = NotificationCenter.default.addObserver(forName: Self.perRowChanged, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                self.onHeightChange?()
                 self.relayout(gliding: true)
+                self.onHeightChange?(true)
             }
         }
         // Settings › Sidebar › Sidebar size: the tiles take their new height and icons at once.
         sizeObserver = NotificationCenter.default.addObserver(forName: Tokens.Sidebar.sizeChanged, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
-                self.onHeightChange?()
+                self.onHeightChange?(false)
                 self.relayout(gliding: false)
                 self.tiles.forEach { $0.needsLayout = true }
             }
@@ -356,7 +367,7 @@ final class FavoritesView: NSView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
 
     /// A favorite's × hangs past its tile's corner, and past this grid's edge in the top row or last column.
     override func hitTest(_ point: NSPoint) -> NSView? {
@@ -421,7 +432,7 @@ final class FavoritesView: NSView {
                     self?.onClosePage?(tile.pageUnderPointer ?? favorite)
                 }
                 tile.onDragStart = { [weak self, weak tile] event in
-                    guard let self, let tile, let favorite = tile.bookmark else { return false }
+                    guard let self, self.allowsDragging, let tile, let favorite = tile.bookmark else { return false }
                     // ⌥ on a part of a split's tile carries that page alone; without it, the tile whole.
                     if event.modifierFlags.contains(.option), !tile.partners.isEmpty,
                        let page = tile.page(at: tile.convert(event.locationInWindow, from: nil)),
@@ -436,6 +447,7 @@ final class FavoritesView: NSView {
                     guard let self, let tile else { return }
                     self.onHoverPage?(hovering ? tile.pageUnderPointer : nil, tile)
                 }
+                tile.keyboardFocusChanged = { [weak self, weak tile] focused in if let tile { self?.onTileFocus?(tile, focused) } }
                 // Moving across a split's or tile group's parts reports each part.
                 tile.onHoverPart = { [weak self, weak tile] page in
                     guard let self, let tile, let page else { return }
@@ -542,6 +554,8 @@ final class FavoritesView: NSView {
             // place again once the tiles have moved.
             if event.type == .scrollWheel {
                 let delta = DragScroll.step(for: event)
+                // Off the grid, the list it's over.
+                if !inside { self.onDragScroll?(delta) }
                 if inside, delta != 0, let scroll = self.enclosingScrollView {
                     let clip = scroll.contentView
                     let top = scroll.contentInsets.top
@@ -561,11 +575,15 @@ final class FavoritesView: NSView {
             let point = window.convertPoint(fromScreen: last)
             // The rest of the sidebar first: the first favorite's place opening or going moves this grid.
             copy.showsAlternate = self.onDragMove?(favorite, last) ?? false
-            inside = self.takes(point)
-            if inside { self.aim(at: self.convert(point, from: nil), carried: carried, moving: tile) } else { self.clearAim() }
-            self.scrollNearEdge(at: inside ? point : nil) { [weak self] in
-                guard let self, let window = self.window else { return }
-                self.aim(at: self.convert(window.convertPoint(fromScreen: last), from: nil), carried: carried, moving: tile)
+            // Showing another space's tiles by now, or another profile's favorites, this grid has no place of the
+            // tile's: it takes it as it takes a row (`isDropTarget`), and the bar is that drop's.
+            inside = self.tile(for: favorite.id) != nil && self.takes(point)
+            if !self.isDropTarget {
+                if inside { self.aim(at: self.convert(point, from: nil), carried: carried, moving: tile) } else { self.clearAim() }
+                self.scrollNearEdge(at: inside ? point : nil) { [weak self] in
+                    guard let self, let window = self.window else { return }
+                    self.aim(at: self.convert(window.convertPoint(fromScreen: last), from: nil), carried: carried, moving: tile)
+                }
             }
             // Over the tree's line, the card keeps its fixed lead, so the line's indent shows and the card stays on screen.
             if let (_, list) = SidebarListView.list(at: last), list.lineScreenRect != nil {
@@ -575,7 +593,7 @@ final class FavoritesView: NSView {
             self.isDragging = false
             self.scrollNearEdge(at: nil)
             let split = self.splitTarget, index = self.dropIndex
-            self.clearAim()
+            if !self.isDropTarget { self.clearAim() }
             var landing: NSView? = tile
             if released == nil {
                 copy.showsAlternate = false
@@ -672,7 +690,10 @@ final class FavoriteTile: InteractiveView {
     var carriedPage: UUID? {
         didSet {
             guard oldValue != carriedPage, let bookmark else { return }
-            for (page, view) in zip([bookmark] + partners, pageIcons) { view.alphaValue = page.id == carriedPage ? CarriedCopy.faint : 1 }
+            for (part, (page, view)) in zip([bookmark] + partners, pageIcons).enumerated() {
+                view.alphaValue = page.id == carriedPage ? CarriedCopy.faint : 1
+                speakers[part]?.alphaValue = view.alphaValue
+            }
         }
     }
     /// Page loaded in the background: shown with a fine edge. Not for sleeping pages or ones not loaded since relaunch,
@@ -776,9 +797,11 @@ final class FavoriteTile: InteractiveView {
     }
     var closingPage: Bookmark? {
         guard let bookmark else { return nil }
-        let pages = [bookmark] + partners
-        return pages.indices.contains(closingPart) ? pages[closingPart] : bookmark
+        let pages = [bookmark] + partners, part = voicedPart ?? closingPart
+        return pages.indices.contains(part) ? pages[part] : bookmark
     }
+    /// The part VoiceOver's unload action is for, while it runs.
+    private var voicedPart: Int?
     var onClose: (() -> Void)?
     /// Shown under the pointer on every page that's open, the one you're on too, as a tab's is: a small × for the
     /// page whose part the pointer is on, hanging on that part's own corner of the tile, clear of every icon even
@@ -871,6 +894,24 @@ final class FavoriteTile: InteractiveView {
         closeBacking?.isHidden = !backed
     }
 
+    /// VoiceOver unloads each open page of a split or tile group with its own action, as on its row.
+    private func refreshCloseActions() {
+        guard let bookmark, !partners.isEmpty else { setAccessibilityCustomActions(nil); return }
+        let live = livePages
+        let actions = ([bookmark] + partners).enumerated().compactMap { part, page -> NSAccessibilityCustomAction? in
+            guard live[part]?.isLoaded == true else { return nil }
+            let name = String(localized: "Unload \(page.title)", comment: "VoiceOver action on a split view's row in the sidebar: unloads one pinned page of it. The name is that page's title.")
+            return NSAccessibilityCustomAction(name: name) { [weak self] in
+                guard let self else { return false }
+                self.voicedPart = part
+                defer { self.voicedPart = nil }
+                self.onClose?()
+                return true
+            }
+        }
+        setAccessibilityCustomActions(actions)
+    }
+
     /// Under the ×, which sits partly off the tile: a solid disc, so it reads the same over the sidebar.
     private var closeBacking: ColorView?
 
@@ -881,12 +922,12 @@ final class FavoriteTile: InteractiveView {
         super.updateTrackingAreas()
         if let badgeTracking { removeTrackingArea(badgeTracking) }
         badgeTracking = nil
-        let area = NSTrackingArea(rect: closeFrame(forPart: closingPart), options: [.mouseEnteredAndExited, .activeInActiveApp], owner: self)
+        // The edge panel answers hover with another app in front, so its parts and the × must too.
+        let active: NSTrackingArea.Options = tracksHoverWhileInactive ? .activeAlways : .activeInActiveApp
+        let area = NSTrackingArea(rect: closeFrame(forPart: closingPart), options: [.mouseEnteredAndExited, active], owner: self)
         addTrackingArea(area)
         badgeTracking = area
         if let moveTracking { removeTrackingArea(moveTracking) }
-        // The edge panel answers hover with another app in front, so its parts must too.
-        let active: NSTrackingArea.Options = tracksHoverWhileInactive ? .activeAlways : .activeInActiveApp
         let moves = NSTrackingArea(rect: .zero, options: [.mouseMoved, active, .inVisibleRect], owner: self)
         addTrackingArea(moves)
         moveTracking = moves
@@ -971,21 +1012,25 @@ final class FavoriteTile: InteractiveView {
     var debugDropFrame: NSRect { dropHalf.frame }
     #endif
 
-    /// While its page plays sound, or is muted: a small speaker badge on the icon's bottom corner (`SpeakerBadge`), as
-    /// a status sits on an avatar. Clicking it mutes the page, or unmutes it.
-    private lazy var audioButton: IconButton = {
+    /// While a page plays sound, or is muted: a small speaker badge on its icon's bottom corner (`SpeakerBadge`), as
+    /// a status sits on an avatar. Clicking it mutes that page, or unmutes it. By the page's part, made when first needed.
+    private var speakers: [Int: IconButton] = [:]
+
+    private func makeSpeaker(forPart part: Int) -> IconButton {
         let button = IconButton(symbol: "speaker.wave.2", size: Self.closeSide, symbolSize: Tokens.Sidebar.favoriteCloseGlyph,
                                 toolTip: String(localized: "Mute Tab", comment: "Tooltip of the speaker on a favorite whose page plays sound."))
         button.tint = Tokens.Color.textSecondary
         SpeakerBadge.style(button)
         button.onClick = { [weak self] _ in
-            guard let tab = self?.tab else { return }
-            tab.setMuted(!tab.isMuted)
+            guard let pages = self?.livePages, pages.indices.contains(part), let page = pages[part] else { return }
+            page.setMuted(!page.isMuted)
         }
         button.isHidden = true
-        addSubview(button)
+        // Under the ×, which takes the click where a narrow tile's part has both in one corner.
+        addSubview(button, positioned: .below, relativeTo: closeBacking ?? closeButton)
+        speakers[part] = button
         return button
-    }()
+    }
 
     /// Developer Mode (#141): the icon of a favorite whose open page is in it has the chip a tab's row has
     /// (`FaviconView.developerBadge`), and its tooltip says so, with the host.
@@ -996,16 +1041,29 @@ final class FavoriteTile: InteractiveView {
         stateDidChange(animated: false)
     }
 
+    /// The camera or microphone on the icon of a page using it; a split's tile shows none, as its row.
+    private func refreshCapture() {
+        let mark = partners.isEmpty ? TabRowView.captureMark(for: tab) : nil
+        guard icon.capture != mark else { return }
+        icon.capture = mark
+        refreshSpokenState()
+    }
+
     private func refreshAudio() {
-        let shows = tab.map { $0.isPlayingAudio || $0.isMuted } ?? false
-        guard shows || !audioButton.isHidden else { return }
-        audioButton.isHidden = !shows
-        if !shows { icon.speakerCut = nil }
-        let muted = tab?.isMuted == true
-        SpeakerBadge.show(audioButton, muted: muted)
-        audioButton.toolTip = muted ? String(localized: "Unmute Tab", comment: "Tooltip of the speaker on a favorite whose page is muted.")
-            : String(localized: "Mute Tab", comment: "Tooltip of the speaker on a favorite whose page plays sound.")
-        needsLayout = true
+        var sounds = false
+        for (part, page) in livePages.enumerated() {
+            let shows = page.map { $0.isPlayingAudio || $0.isMuted } ?? false
+            guard shows || speakers[part]?.isHidden == false else { continue }
+            sounds = true
+            let button = speakers[part] ?? makeSpeaker(forPart: part)
+            if button.isHidden == shows { button.isHidden = !shows; needsLayout = true }
+            if !shows { pageIcons[part].speakerCut = nil }
+            let muted = page?.isMuted == true
+            SpeakerBadge.show(button, muted: muted)
+            button.toolTip = muted ? String(localized: "Unmute Tab", comment: "Tooltip of the speaker on a favorite whose page is muted.")
+                : String(localized: "Mute Tab", comment: "Tooltip of the speaker on a favorite whose page plays sound.")
+        }
+        if sounds { refreshSpokenState() }
     }
 
     /// While ⌘ is held: the number that opens it with ⌘, in the corner its × uses (the × steps aside meanwhile).
@@ -1119,6 +1177,8 @@ final class FavoriteTile: InteractiveView {
         let name = self.name
         toolTip = name
         setAccessibilityLabel(name)
+        refreshSpokenState()
+        refreshCloseActions()
         refreshIcon()
         // Only its own sites' icons arriving redraw it.
         let keys = Set(([bookmark] + partners.map { Optional($0) }).compactMap { $0.flatMap { FaviconStore.shared.iconKey(for: $0.url) } })
@@ -1136,18 +1196,21 @@ final class FavoriteTile: InteractiveView {
             partnerTokens = partners.compactMap { $0 }.map { page in
                 page.changed.observe { [weak self] change in
                     if change == .webView || change == .url || change == .title || change == .favicon || change == .loading { self?.refreshLoading() }
+                    if change == .audio || change == .webView { self?.refreshAudio() }
                 }
             }
         }
-        guard tab !== self.tab else { refreshLoading(); return }
+        guard tab !== self.tab else { refreshLoading(); refreshAudio(); refreshCapture(); return }
         self.tab = tab
         tabToken = tab?.changed.observe { [weak self] change in
             if change == .loading || change == .favicon || change == .webView || change == .url || change == .title { self?.refreshLoading() }
             if change == .audio || change == .webView { self?.refreshAudio() }
+            if change == .capture || change == .webView { self?.refreshCapture() }
             if change == .developer { self?.refreshDeveloperMode() }
         }
         refreshLoading()
         refreshAudio()
+        refreshCapture()
         refreshDeveloperMode()
     }
 
@@ -1158,14 +1221,23 @@ final class FavoriteTile: InteractiveView {
         }
         isOpen = TabRowView.showsOpenCard(pinned: true, loaded: live.compactMap { $0?.isLoaded })
         refreshClose()
+        refreshCloseActions()
         refreshAway()
-        let name = self.name
-        // Favorites have no hover card, so the tooltip explains an unloaded page (asleep and memory freed, or not loaded since
-        // relaunch). Shown without an edge, like an unopened favorite.
-        let notes = [inDeveloperMode ? TabRowView.developerTip(for: tab?.url) : nil, tab?.notLoadedNote].compactMap { $0 }
         toolTip = ([name].filter { !$0.isEmpty } + notes).joined(separator: "\n")
         if awayParts.first != true, let image = tab?.displayIcon, !(tab?.isLoading ?? false) { icon.image = image; needsLayout = true }
         refreshAwayIcons()
+    }
+
+    /// What the tooltip says after the name. Favorites have no hover card, so it explains an unloaded page (asleep and
+    /// memory freed, or not loaded since relaunch). Shown without an edge, like an unopened favorite.
+    private var notes: [String] {
+        [inDeveloperMode ? TabRowView.developerTip(for: tab?.url) : nil, tab?.notLoadedNote].compactMap { $0 }
+    }
+
+    override func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint, userData data: UnsafeMutableRawPointer?) -> String {
+        let tip = super.view(view, stringForToolTip: tag, point: point, userData: data)
+        // Titled, its name is drawn beside it.
+        return titledSide == nil || tip.isEmpty ? tip : notes.joined(separator: "\n")
     }
 
     func refreshIcon() {
@@ -1230,8 +1302,9 @@ final class FavoriteTile: InteractiveView {
             dropHalf.frame = NSRect(x: splitSide == 1 ? bounds.midX : inset, y: inset, width: bounds.width / 2 - inset, height: bounds.height - inset * 2)
         }
         if splitSide != nil {
-            dropHalf.color = Tokens.Color.accent.withAlphaComponent(Tokens.Color.dropAlpha)
-            dropHalf.layer?.borderColor = cgColor(Tokens.Color.accent.withAlphaComponent(Tokens.Color.dropEdgeAlpha))
+            let accent = Brand.Theme.for(self).accent
+            dropHalf.color = accent.withAlphaComponent(Tokens.Color.dropAlpha)
+            dropHalf.layer?.borderColor = cgColor(accent.withAlphaComponent(Tokens.Color.dropEdgeAlpha))
         }
         layoutStackLines()
         let area = iconArea
@@ -1275,7 +1348,8 @@ final class FavoriteTile: InteractiveView {
         closeButton.frame = closeFrame(forPart: closingPart)
         rowClose?.frame = closeButton.frame
         closeBacking?.frame = closeButton.frame
-        if !audioButton.isHidden { layoutSpeaker() }
+        // Each on its icon's bottom corner, its button centered on it.
+        for (part, button) in speakers where !button.isHidden { SpeakerBadge.place(button, on: pageIcons[part]) }
         layoutNumber()
         layoutName()
     }
@@ -1358,9 +1432,6 @@ final class FavoriteTile: InteractiveView {
         }
     }
 
-    /// The speaker badge on the icon's bottom corner, its button centered on it.
-    private func layoutSpeaker() { SpeakerBadge.place(audioButton, on: icon) }
-
     /// The number tucked into the top-right corner: the digit alone, one mark as the × is, so it
     /// stays clear of the icon however narrow the tile.
     private func layoutNumber() {
@@ -1370,19 +1441,26 @@ final class FavoriteTile: InteractiveView {
         hint.frame = NSRect(x: bounds.width - edge - hint.width, y: isFlipped ? edge : bounds.height - height - edge, width: hint.width, height: height)
     }
 
-    override func stateDidChange(animated: Bool) {
-        // VoiceOver says which favorite you're on and which are open, as it does for tab rows.
+    /// VoiceOver says which favorite you're on, which are open and which of its pages play sound, as it does for tab rows.
+    private func refreshSpokenState() {
         let state = isSelected ? String(localized: "current tab", comment: "Spoken by VoiceOver after a tab row's name: it's the tab you're on.") : isOpen ? String(localized: "open", comment: "Spoken by VoiceOver after a favorite's name: its page is loaded.") : nil
         let mode = inDeveloperMode ? DeveloperTool.modeName : nil
-        let value = [state, mode].compactMap { $0 }.joined(separator: String(localized: "accessibility.state-separator", defaultValue: ", ", comment: "Separates the states VoiceOver reads after a tab row's name, like “current tab, playing audio”."))
+        let sounds = zip([bookmark].compactMap { $0 } + partners, livePages).map { TabRowView.soundWords(for: $1, page: partners.isEmpty ? nil : $0.title) }
+        let capture = partners.isEmpty ? TabRowView.captureWords(for: tab) : nil
+        let value = ([state, mode, capture] + sounds).compactMap { $0 }.joined(separator: String(localized: "accessibility.state-separator", defaultValue: ", ", comment: "Separates the states VoiceOver reads after a tab row's name, like “current tab, playing audio”."))
         setAccessibilityValue(value.isEmpty ? nil : value)
         setAccessibilitySelected(isSelected)
+    }
+
+    override func stateDidChange(animated: Bool) {
+        refreshSpokenState()
         // In the space's color, so it follows the space as the tile's own fill does.
         icon.developerBadge = inDeveloperMode ? Brand.Theme.for(self).badge : nil
         if isPlaceholder {
             // Where the first favorite will land: the drop target's look.
-            layer?.backgroundColor = cgColor(Tokens.Color.accent.withAlphaComponent(Tokens.Color.dropAlpha))
-            layer?.borderColor = cgColor(Tokens.Color.accent.withAlphaComponent(Tokens.Color.dropEdgeAlpha))
+            let accent = Brand.Theme.for(self).accent
+            layer?.backgroundColor = cgColor(accent.withAlphaComponent(Tokens.Color.dropAlpha))
+            layer?.borderColor = cgColor(accent.withAlphaComponent(Tokens.Color.dropEdgeAlpha))
             layer?.borderWidth = Tokens.Metric.dropEdge
             return
         }
@@ -1397,7 +1475,7 @@ final class FavoriteTile: InteractiveView {
             layer?.borderColor = cgColor(Tokens.Chrome.cardEdge)
             setCardShadow(isSelected)
         }
-        if !audioButton.isHidden { SpeakerBadge.refreshColor(audioButton) }
+        for button in speakers.values where !button.isHidden { SpeakerBadge.refreshColor(button) }
         setCardRim(isSelected)
     }
 

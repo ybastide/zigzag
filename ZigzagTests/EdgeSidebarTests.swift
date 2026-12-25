@@ -311,6 +311,20 @@ struct EdgeSidebarTests {
         #expect(!SidebarView(frame: .zero).backButton.tracksHoverWhileInactive)
     }
 
+    /// The part of a tile's × past its corner tells of the pointer leaving with another app in front too.
+    @Test(arguments: [false, true])
+    func aTilesCloseButtonAnswersHoverWithAnotherAppInFront(_ inPanel: Bool) throws {
+        let sidebar = SidebarView(frame: NSRect(x: 0, y: 0, width: 240, height: 800))
+        sidebar.hoversWhileInactive = inPanel
+        let page = Bookmark(url: URL(string: "https://example.com/")!, title: "Page")
+        sidebar.favorites.reload(favorites: [(page, partners: [])], selectedID: nil)
+        let tile = try #require(sidebar.favorites.tile(for: page.id) as? FavoriteTile)
+        tile.frame = NSRect(x: 0, y: 0, width: 80, height: 48)
+        tile.updateTrackingAreas()
+        let corner = try #require(tile.trackingAreas.first { $0.rect == tile.closeFrame(forPart: 0) })
+        #expect(corner.options.contains(inPanel ? .activeAlways : .activeInActiveApp))
+    }
+
     /// The AI Apps window, shown to watch or parked again, is never the window whose sidebar comes out, nor is a
     /// private one; your windows are.
     @Test func theAIAppsWindowNeverHasTheEdgesSidebar() throws {
@@ -380,6 +394,40 @@ struct EdgeSidebarTests {
         #expect(Library.shared.spaces.map(\.id) == before)
     }
 
+    /// The bars of a drag in the panel, between the spaces' keys and between favorites, are the accent of the space it
+    /// shows, given a color after it came out: the panel itself is no space's window.
+    @Test func aDragsBarsInThePanelTakeItsSpacesColor() async throws {
+        try await panelWithTiles { controller, manager, space in
+            for name in ["c", "d"] {
+                manager.favoriteTab(manager.newTab(url: URL(string: "https://example.test/bars/\(name)"), spaceID: space), at: 0)
+            }
+            let second = Library.shared.addSpace(name: "Second", color: .sky).id
+            EdgeSidebar.shared.show(on: display, for: controller)
+            let mirror = try #require(controller.edgeSidebar)
+            #expect(await until { mirror.dot(for: space) != nil && mirror.dot(for: second) != nil })
+            mirror.window?.contentView?.layoutSubtreeIfNeeded()
+            Library.shared.setHue(0.33, intensity: 0.8, for: space)
+            let accent = mirror.cgColor(Brand.Theme.of(Library.shared.space(space)).accent)
+            try #require(accent != mirror.cgColor(Brand.Theme.brand.accent))
+            /// The bar on show in a view: two points wide, as nothing else there is.
+            func bar(in view: NSView?) throws -> ColorView {
+                try #require(view?.subviews.first { $0 is ColorView && !$0.isHidden && $0.frame.width == 2 } as? ColorView)
+            }
+            let last = try #require(mirror.dot(for: second))
+            mirror.debugSpaceDrag("begin 0")
+            defer { mirror.debugSpaceDrag("cancel") }
+            mirror.debugSpaceDrag("move \(last.convert(last.bounds, to: nil).maxX)")
+            #expect(try bar(in: last.superview).layer?.backgroundColor == accent)
+            let grid = mirror.favorites
+            let tile = try #require(grid.tileIDs.first.flatMap(grid.tile(for:)))
+            let frame = tile.convert(tile.bounds, to: nil)
+            grid.isDropTarget = true
+            defer { grid.isDropTarget = false }
+            grid.hoverDrop(at: NSPoint(x: frame.maxX + 1, y: frame.midY), carrying: nil)
+            #expect(try bar(in: grid).layer?.backgroundColor == accent)
+        }
+    }
+
     /// Puts a window well away from the test's display, whatever size the real screen is.
     private func moveOff(_ controller: BrowserWindowController) throws {
         let window = try #require(controller.window)
@@ -430,6 +478,26 @@ struct EdgeSidebarTests {
         #expect(EdgeSidebar.shared.pagePreview == nil)
         // Once its fold is done, the page is the browser's again.
         #expect(await until(3) { tabs[1].host === controller })
+        #expect(panel.frame.width == host.cardWidth + host.inset)
+    }
+
+    /// The panel keeps its width until the page has folded back behind the sidebar.
+    @Test func thePanelStaysWideWhileThePageFoldsBack() async throws {
+        let (controller, _, tabs, done) = panelWithTabs(["https://example.test/first", "https://example.test/second"])
+        Tokens.Motion.debugAnimationsOn = true
+        defer { Tokens.Motion.debugAnimationsOn = false; done() }
+        let (panel, host) = try panelParts()
+        EdgeSidebar.shared.previewNow(tabs[1], in: controller)
+        let wide = panel.frame.width
+        #expect(wide > host.cardWidth + host.inset)
+        #expect(EdgeSidebar.shared.dismissPreview())
+        var looks = 0
+        for _ in 0..<200 where host.pageShowing {
+            looks += 1
+            #expect(panel.frame.width == wide)
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(looks > 5, "the fold took \(looks) looks")
         #expect(panel.frame.width == host.cardWidth + host.inset)
     }
 
@@ -746,10 +814,72 @@ struct EdgeSidebarTests {
         let mini = try #require(EdgeSidebar.shared.pagePreview)
         #expect(mini.tab === tabs[1] && mini.asleepCardTitle == nil)
         #expect(!TabManager.mayStillSleep(tabs[1]))
-        // As a crash or a busy page's sleep would, without asking whether it may.
         tabs[1].suspend(because: EnergyWatch.sleepReason)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(!tabs[1].isAsleep)
+        tabs[1].debugSleepNow()
         #expect(await until { tabs[1].isAsleep && !tabs[1].isLoaded })
         #expect(await until { mini.asleepCardTitle == tabs[1].displayTitle })
+    }
+
+    /// A tab you use only from the panel, days after its window last showed it: never archived while its page is out,
+    /// and used until it was put away (#1057).
+    @Test func aPageOutInThePanelIsntArchivedAndCountsAsSeen() async throws {
+        let (controller, manager, tabs, done) = panelWithTabs(["https://example.test/first", "https://example.test/chat"])
+        defer { done() }
+        // The setting is put back before anything else runs.
+        func look() {
+            let key = "ArchiveTabsAfter", before = UserDefaults.standard.string(forKey: key)
+            TabArchive.after = .twelveHours
+            defer { UserDefaults.standard.set(before, forKey: key) }
+            manager.sleepIdleTabs()
+        }
+        tabs[1].lastActivated = Date().addingTimeInterval(-3 * 24 * 3600)
+        EdgeSidebar.shared.previewNow(tabs[1], in: controller)
+        let mini = try #require(EdgeSidebar.shared.pagePreview)
+        look()
+        #expect(!tabs[1].isClosed && EdgeSidebar.shared.pagePreview === mini)
+        // A click into it: no window has the keyboard in a test.
+        mini.windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification, object: mini.window))
+        #expect(EdgeSidebar.shared.dismissPreview())
+        #expect(await until(3) { tabs[1].host === controller })
+        look()
+        #expect(!tabs[1].isClosed && TabSleep.uptime - tabs[1].lastSeen < 60)
+        #expect(Date().timeIntervalSince(tabs[1].lastActivated) < 60)
+    }
+
+    /// A page the pointer brought out on its way down the rows counts as seen, for sleep, but not as used, for the
+    /// Archive, Clear and its row's fading (#1057).
+    @Test func aPageThePointerOnlyPassedIsntUsed() throws {
+        let (controller, _, tabs, done) = panelWithTabs(["https://example.test/first", "https://example.test/second"])
+        defer { done() }
+        let left = Date().addingTimeInterval(-3 * 3600)
+        tabs[1].lastActivated = left
+        EdgeSidebar.shared.previewNow(tabs[1], in: controller)
+        let mini = try #require(EdgeSidebar.shared.pagePreview)
+        #expect(mini.asleepCardTitle == nil)
+        // Without the fold, so it's out for no longer than this takes.
+        #expect(mini.closeInPage(focusBack: false, animated: false))
+        #expect(tabs[1].host === controller)
+        #expect(tabs[1].lastActivated == left && TabSleep.uptime - tabs[1].lastSeen < 60)
+        #expect(!EdgePreviewHoverPolicy.wasUsed(out: 1, hadKeyboard: false))
+        #expect(EdgePreviewHoverPolicy.wasUsed(out: 1, hadKeyboard: true))
+        #expect(EdgePreviewHoverPolicy.wasUsed(out: 6, hadKeyboard: false))
+    }
+
+    /// A sleeping tab's card shows none of its page: resting on it leaves when you last saw the tab as it was (#1057).
+    @Test func aCardInThePanelIsntSeeingItsPage() async throws {
+        let (controller, _, tabs, done) = panelWithTabs(["https://example.test/first", "https://example.test/second"])
+        defer { done() }
+        tabs[1].suspend(because: "test", chosen: true)
+        #expect(await until { tabs[1].isAsleep && !tabs[1].isLoaded })
+        let left = Date().addingTimeInterval(-3 * 3600)
+        tabs[1].lastActivated = left
+        EdgeSidebar.shared.previewNow(tabs[1], in: controller)
+        #expect(EdgeSidebar.shared.pagePreview?.asleepCardTitle != nil)
+        #expect(EdgeSidebar.shared.dismissPreview())
+        #expect(await until(3) { !MiniWindowController.all.contains { $0.tab === tabs[1] } })
+        #expect(tabs[1].lastActivated == left)
     }
 
     /// A click on a sleeping row's card wakes its page there, in the panel: the card is the page's place, so the page
@@ -935,8 +1065,98 @@ struct EdgeSidebarTests {
         let window = try #require(mini.window)
         #expect(!window.isKeyWindow)
         mini.tabWantsToBeShown(tabs[1])
+        #expect(StayBehind.madeKey !== window)
         #expect(!window.isKeyWindow)
         #expect(EdgeSidebar.shared.isShowing)
+    }
+
+    /// A preview clicked into has the keyboard already: its page asking to be shown comes forward with it.
+    @Test func aClickedPreviewStillLetsItsPageComeForward() throws {
+        let (controller, _, tabs, done) = panelWithTabs(["https://example.test/first", "https://example.test/second"])
+        defer { done() }
+        EdgeSidebar.shared.previewNow(tabs[1], in: controller)
+        let mini = try #require(EdgeSidebar.shared.pagePreview)
+        let window = try #require(mini.window)
+        (window as? BrowserWindow)?.debugActsKey = true
+        defer { (window as? BrowserWindow)?.debugActsKey = false }
+        mini.tabWantsToBeShown(tabs[1])
+        #expect(StayBehind.madeKey === window)
+        #expect(EdgeSidebar.shared.isShowing)
+    }
+
+    /// A card preview of a loaded page that was never shown keeps the page in the browser window; the page asking to be
+    /// shown by itself never brings that window forward.
+    @Test func aCardPreviewNeverBringsTheBrowserForwardByItself() async throws {
+        let server = try LocalPageServer { _, _ in .html(Self.startsWhenSeen) }
+        let base = try await server.start()
+        defer { server.stop() }
+        let (controller, manager, _, done) = panelWithTabs(["https://example.test/first"])
+        defer { done() }
+        let tab = manager.newTab(url: base, select: false)
+        #expect(await until { tab.title == "Starts when seen" && !tab.isLoading })
+        #expect(tab.webView?.hasBeenShown == false)
+        let webView = try #require(tab.webView)
+
+        EdgeSidebar.shared.previewNow(tab, in: controller)
+        let mini = try #require(EdgeSidebar.shared.pagePreview)
+        #expect(mini.tab === tab && mini.asleepCardTitle != nil)
+        #expect(tab.host === controller)
+        tab.webViewFullscreenMayReturnToInline(webView)
+        #expect(StayBehind.madeKey !== controller.window)
+        #expect(EdgeSidebar.shared.isShowing)
+        #expect(EdgeSidebar.shared.pagePreview === mini)
+        #expect(mini.asleepCardTitle != nil)
+    }
+
+    /// A Picture in Picture card keeps the page in the browser window; WebKit's Return asking to show it never brings
+    /// the browser window forward.
+    @Test func aPictureInPictureCardNeverBringsTheBrowserForwardByItself() throws {
+        let (controller, _, tabs, done) = panelWithTabs(["https://example.test/pip", "https://example.test/b"])
+        defer { done() }
+        let video = FloatingVideo(tabs[0])
+        defer { video.stop() }
+        let webView = try #require(tabs[0].webView)
+        EdgeSidebar.shared.previewNow(tabs[0], in: controller)
+        let mini = try #require(EdgeSidebar.shared.pagePreview)
+        #expect(mini.asleepCardTitle == tabs[0].displayTitle)
+        #expect(tabs[0].host === controller)
+        tabs[0].webViewFullscreenMayReturnToInline(webView)
+        #expect(StayBehind.madeKey !== controller.window && StayBehind.madeKey !== mini.window)
+        #expect(EdgeSidebar.shared.isShowing)
+        #expect(EdgeSidebar.shared.pagePreview === mini)
+        #expect(mini.asleepCardTitle != nil)
+    }
+
+    /// An unloaded pinned page's card is not borrowing a page, and the page asking to be shown by itself never brings
+    /// Zigzag or the card forward.
+    @Test func aBookmarkPreviewNeverBringsZigzagForwardByItself() async throws {
+        let (controller, manager, _, done) = panelWithTabs(["https://example.test/first"])
+        defer { done() }
+        let mark = try #require(Library.shared.addBookmark(url: URL(string: "https://example.test/unloaded-show")!,
+                                                          title: "Unloaded Show", to: manager.currentSpaceID))
+        EdgeSidebar.shared.hover(nil, bookmark: mark, in: controller)
+        #expect(await until(3) { EdgeSidebar.shared.pagePreview?.previewBookmark?.id == mark.id })
+        let mini = try #require(EdgeSidebar.shared.pagePreview)
+        #expect(!mini.isBorrowingPage)
+        mini.tabWantsToBeShown(mini.tab)
+        #expect(StayBehind.madeKey !== mini.window && StayBehind.madeKey !== controller.window)
+        #expect(EdgeSidebar.shared.isShowing)
+        #expect(EdgeSidebar.shared.pagePreview === mini)
+        #expect(mini.asleepCardTitle == mark.title)
+    }
+
+    /// Another page in the browser window behind the panel asking to be shown by itself never brings that window
+    /// forward while the edge sidebar is out.
+    @Test func aPageInTheBrowserWindowNeverBringsItForwardWhileTheEdgeSidebarIsOut() throws {
+        let (controller, manager, tabs, done) = panelWithTabs(["https://example.test/behind", "https://example.test/preview"])
+        defer { done() }
+        EdgeSidebar.shared.previewNow(tabs[1], in: controller)
+        #expect(EdgeSidebar.shared.pagePreview?.tab === tabs[1])
+        controller.tabWantsToBeShown(tabs[0])
+        #expect(StayBehind.madeKey !== controller.window)
+        #expect(EdgeSidebar.shared.isShowing)
+        #expect(EdgeSidebar.shared.pagePreview?.tab === tabs[1])
+        #expect(manager.selectedTab === tabs[0])
     }
 
     /// A pinned page with no live tab shows a clickable not-loaded card in the panel, without opening or waking a
@@ -1186,6 +1406,51 @@ struct EdgeSidebarTests {
         EdgeSidebar.shared.hover(nil, in: controller)
         #expect(await until(3) { EdgeSidebar.shared.pagePreview == nil })
         #expect(EdgeSidebar.shared.isShowing)
+    }
+
+    /// A hover rest pending when the pointer leaves the panel never brings a preview out, though the panel stays held open.
+    @Test func aHoverRestCheckStopsWhenThePointerLeavesThePanel() async throws {
+        let (controller, _, tabs, done) = panelWithTabs(["https://example.test/a", "https://example.test/b"])
+        defer { done() }
+        let row = try rowOnScreen(tabs[1], in: controller)
+        EdgeSidebar.debugPointer = NSPoint(x: row.midX, y: row.midY)
+        EdgeSidebar.shared.hover(tabs[1], in: controller)
+        EdgeSidebar.debugPointer = offScreen
+        try? await Task.sleep(for: .milliseconds(500))
+        #expect(EdgeSidebar.shared.pagePreview == nil)
+        #expect(EdgeSidebar.shared.isShowing)
+    }
+
+    /// Showing the panel again cancels an activation change waiting to hide the panel it replaced.
+    @Test func showingAgainCancelsAPendingActivationHide() async throws {
+        let (controller, _, _, done) = panelWithTabs(["https://example.test/first"])
+        defer { done() }
+        let (panel, _) = try panelParts()
+        EdgeSidebar.debugAppIsActive = true
+        EdgeSidebar.debugPageHasKeyboard = false
+        EdgeSidebar.debugHoldsOpen = false
+        EdgeSidebar.debugPointer = NSPoint(x: panel.frame.midX, y: panel.frame.midY)
+        defer {
+            EdgeSidebar.debugAppIsActive = nil
+            EdgeSidebar.debugPageHasKeyboard = nil
+        }
+        EdgeSidebar.shared.debugActivationChanged()
+        EdgeSidebar.shared.show(on: display, for: controller)
+        try? await Task.sleep(for: .milliseconds(250))
+        #expect(EdgeSidebar.shared.isShowing)
+    }
+
+    /// Hiding the panel cancels a dwell timer waiting to bring it back out.
+    @Test func hidingCancelsAPendingDwellTimer() async throws {
+        let (controller, _, _, done) = panelWithTabs(["https://example.test/first"])
+        defer { done() }
+        EdgeSidebar.shared.hide(animated: false)
+        EdgeSidebar.shared.debugScheduleDwell()
+        #expect(EdgeSidebar.shared.debugDwellPending)
+        EdgeSidebar.shared.hide(animated: false)
+        #expect(!EdgeSidebar.shared.debugDwellPending)
+        try? await Task.sleep(for: .milliseconds(300))
+        #expect(!EdgeSidebar.shared.isShowing)
     }
 
     /// A row with no page of its own puts the page away, even though the pointer is on the panel: there is nothing
@@ -1580,6 +1845,34 @@ struct EdgeSidebarTests {
         }
     }
 
+    /// A favorite or a pinned tab's tile in the panel isn't picked up, as a row there isn't; the same tile in the
+    /// window is.
+    @Test func aTileInThePanelIsNotPickedUp() async throws {
+        try await panelWithTiles { controller, manager, space in
+            let pin = try #require(Library.shared.addBookmark(url: URL(string: "https://example.test/drag/pin")!, title: "Pin", to: space))
+            let tab = manager.newTab(url: URL(string: "https://example.test/drag/favorite"), spaceID: space)
+            manager.favoriteTab(tab, at: 0)
+            let favorite = try #require(tab.bookmarkID)
+            EdgeSidebar.shared.show(on: display, for: controller)
+            controller.reloadPinnedTiles()
+            let mirror = try #require(controller.edgeSidebar)
+            for (grid, id) in [(mirror.favorites, favorite), (mirror.pinnedTiles, pin.id)] {
+                let tile = try #require(grid.tile(for: id) as? FavoriteTile)
+                let window = try #require(tile.window)
+                let middle = tile.convert(NSPoint(x: tile.bounds.midX, y: tile.bounds.midY), to: nil)
+                let down = try #require(NSEvent.mouseEvent(with: .leftMouseDown, location: middle, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                           windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+                let finger = TouchCarry()
+                TouchCarry.starting = finger
+                defer { TouchCarry.starting = nil }
+                #expect(tile.onDragStart?(down) == false)
+                #expect(!finger.isAttached && tile.alphaValue == 1)
+                if finger.isAttached { finger.release(at: middle) }
+            }
+            #expect(controller.sidebar.favorites.allowsDragging && controller.sidebar.pinnedTiles.allowsDragging)
+        }
+    }
+
     /// A page showing its video in full screen still stays in the browser window, not in the edge preview; a page out
     /// folds back (#985).
     @Test func aPageInFullScreenStaysWhereItIs() async throws {
@@ -1834,6 +2127,71 @@ struct EdgeSidebarTests {
         #expect(EdgeSidebar.shared.isShowing)
     }
 
+    /// New Tab opens the panel's bar on the keys Settings › Shortcuts gives it, and ⌘T is then free for another command.
+    @Test func newTabInThePanelFollowsItsShortcut() throws {
+        let (controller, _, _, done) = panelWithTabs(["https://example.test/a"])
+        defer { done() }
+        let (panel, _) = try panelParts()
+        func find(_ menu: NSMenu?) -> NSMenuItem? {
+            for item in menu?.items ?? [] {
+                if item.action == #selector(BrowserWindowController.newTab(_:)), !item.keyEquivalent.isEmpty { return item }
+                if let found = find(item.submenu) { return found }
+            }
+            return nil
+        }
+        let newTab = try #require(find(NSApp.mainMenu))
+        let (key, mask) = (newTab.keyEquivalent, newTab.keyEquivalentModifierMask)
+        defer { newTab.keyEquivalent = key; newTab.keyEquivalentModifierMask = mask }
+        newTab.keyEquivalent = "j"
+        newTab.keyEquivalentModifierMask = [.command, .control]
+        _ = panel.performKeyEquivalent(with: try keys("t", code: 17, in: panel))
+        #expect(EdgeSidebar.shared.newTabBar?.isVisible != true)
+        #expect(panel.performKeyEquivalent(with: try keys("j", code: 38, [.command, .control], in: panel)))
+        let bar = try #require(EdgeSidebar.shared.newTabBar)
+        #expect(bar.isVisible && bar.panelView.window === panel && EdgeSidebar.shared.isShowing)
+        #expect(!controller.commandBar.isVisible)
+        bar.dismiss()
+    }
+
+    /// ⌘Z in the panel takes back what was done there, and ⇧⌘Z does it again.
+    @Test func undoInThePanelTakesBackWhatWasDoneThere() throws {
+        let (controller, _, _, done) = panelWithTabs(["https://example.test/a"])
+        defer { done() }
+        let (panel, _) = try panelParts()
+        let name = Library.shared.spaces[0].name
+        let space = Library.shared.spaces[0].id
+        controller.sidebarUndo.removeAllActions()
+        controller.libraryChange("Rename Space") { Library.shared.renameSpace(space, to: "Renamed in the panel") }
+        #expect(Library.shared.spaces[0].name == "Renamed in the panel")
+        #expect(panel.performKeyEquivalent(with: try keys("z", code: 6, in: panel)))
+        #expect(Library.shared.spaces[0].name == name)
+        #expect(panel.performKeyEquivalent(with: try keys("z", code: 6, [.command, .shift], in: panel)))
+        #expect(Library.shared.spaces[0].name == "Renamed in the panel")
+    }
+
+    /// A folder's name being typed keeps the panel out with the pointer off it, and a panel that goes keeps the name.
+    @Test func namingAFolderKeepsThePanelOut() async throws {
+        let (controller, _, tabs, done) = panelWithTabs(["https://example.test/a"])
+        EdgeSidebar.debugPageHasKeyboard = true
+        defer { EdgeSidebar.debugPageHasKeyboard = nil; done() }
+        let (panel, _) = try panelParts()
+        let folder = try #require(Library.shared.addFolder(named: "Reading", with: [], in: tabs[0].spaceID)).id
+        let list = try #require(controller.edgeSidebar?.list)
+        #expect(await until(3) { list.folderRow(folder) != nil })
+        list.renameFolder(folder)
+        let editor = try #require(panel.firstResponder as? NSTextView)
+        #expect(editor.isFieldEditor)
+        editor.string = "Reading list"
+        editor.didChangeText()
+        EdgeSidebar.debugHoldsOpen = false
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(EdgeSidebar.shared.isShowing)
+        // The keyboard gone to another app, it goes as usual.
+        EdgeSidebar.debugPageHasKeyboard = false
+        #expect(await until(3) { !EdgeSidebar.shared.isShowing })
+        #expect(Library.shared.folder(folder)?.name == "Reading list")
+    }
+
     /// ⌘T in the page beside the panel opens the panel's New Tab bar over the screen, as ⌘T in the panel does: the
     /// page folds back and the browser window stays behind (#991).
     @Test func commandTInThePreviewOpensThePanelsBar() async throws {
@@ -1967,6 +2325,26 @@ struct EdgeSidebarTests {
         editor.close()
     }
 
+    /// In the panel too, a second click on the space's dot puts its editor away (#1057).
+    @Test func theSpacesDotClosesItsEditorInThePanel() async throws {
+        let (controller, manager, _, done) = panelWithTabs(["https://example.test/a"])
+        defer { done() }
+        let (panel, host) = try panelParts()
+        _ = Library.shared.addSpace(name: "Second", color: .sky)
+        let bar = try #require(controller.edgeSidebar), space = manager.currentSpaceID
+        try #require(await until { bar.dot(for: space) != nil })
+        host.layoutSubtreeIfNeeded()
+        let dot = try #require(bar.dot(for: space))
+        try SpaceEditorTests.click(dot)
+        let editor = try #require(SpaceEditorPanel.current)
+        #expect(editor.window === panel)
+        // Standing just above the dot clicked, not under the space's name.
+        #expect(editor.convert(editor.bounds, to: host).maxY == dot.convert(dot.bounds, to: host).minY - Tokens.Space.x2)
+        try SpaceEditorTests.click(dot)
+        #expect(SpaceEditorPanel.current == nil)
+        #expect(EdgeSidebar.shared.isShowing)
+    }
+
     /// Picks `title` in `dropdown`'s menu with the keys.
     private func pick(_ title: String, in dropdown: DropdownButton) throws {
         dropdown.openMenu()
@@ -2078,6 +2456,43 @@ struct EdgeSidebarTests {
         // The test host stays behind, so the panel is only made key: it would take your typing otherwise.
         #expect(StayBehind.madeKey === panel)
         #expect(controller.window?.isKeyWindow == false)
+    }
+
+    /// Closing a clicked-into preview before the activation grace ends keeps the panel out with the keyboard.
+    @Test func aPreviewClosedDuringActivationGraceKeepsThePanelOut() async throws {
+        EdgeSidebar.debugAppIsActive = true
+        EdgeSidebar.debugPageHasKeyboard = true
+        let (controller, _, tabs, done) = panelWithTabs(["https://example.test/a", "https://example.test/b"])
+        defer {
+            done()
+            EdgeSidebar.debugAppIsActive = nil
+            EdgeSidebar.debugPageHasKeyboard = nil
+        }
+        let (panel, _) = try panelParts()
+        EdgeSidebar.debugHoldsOpen = false
+        EdgeSidebar.debugPointer = NSPoint(x: panel.frame.midX, y: panel.frame.midY)
+        EdgeSidebar.shared.previewNow(tabs[1], in: controller)
+        EdgeSidebar.shared.debugActivationChanged()
+        #expect(EdgeSidebar.shared.dismissPreview())
+        try? await Task.sleep(for: .milliseconds(250))
+        #expect(EdgeSidebar.shared.isShowing)
+    }
+
+    /// An activation change with the sidebar not holding the keyboard puts the panel away after the grace.
+    @Test func activationWithoutTheSidebarKeyboardHidesThePanel() async throws {
+        EdgeSidebar.debugAppIsActive = true
+        EdgeSidebar.debugPageHasKeyboard = false
+        let (controller, _, _, done) = panelWithTabs(["https://example.test/a"])
+        defer {
+            done()
+            EdgeSidebar.debugAppIsActive = nil
+            EdgeSidebar.debugPageHasKeyboard = nil
+        }
+        let (panel, _) = try panelParts()
+        EdgeSidebar.debugHoldsOpen = false
+        EdgeSidebar.debugPointer = NSPoint(x: panel.frame.midX, y: panel.frame.midY)
+        EdgeSidebar.shared.debugActivationChanged()
+        #expect(await until(2) { !EdgeSidebar.shared.isShowing })
     }
 
     /// A page that never had the keyboard leaves it where it is when it folds back.

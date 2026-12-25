@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 @testable import Zigzag
@@ -107,6 +108,80 @@ import Testing
             host.write(SyncOpenTabs.lay(items, onto: before, aliases: SyncAliases()), over: before)
             #expect(!closing.isClosed)
             #expect(moving.url == address("moving"))
+        }
+    }
+
+    /// In a call with nobody talking, in the mini player or sharing the screen: closing it on another Mac doesn't end it.
+    @Test func aTabInUseIsNeverClosedFromAnotherMac() {
+        windows { host, w in
+            let call = asleep("call", in: w[0])
+            call.isInMiniPlayer = true
+            defer { call.isInMiniPlayer = false }
+            let before = read(host)
+            #expect(before.protected.contains(call.id))
+            var record = SyncOpenTabs(tabs: [], closed: [call.id: later])
+            record.ordered = later
+            let items = [SyncName.tabs(space): SyncItem(.openTabs(record), modified: later)]
+            host.write(SyncOpenTabs.lay(items, onto: before, aliases: SyncAliases()), over: before)
+            #expect(!call.isClosed)
+        }
+    }
+
+    /// A group in the second window takes a name and a fold from another Mac, and neither is sent back as it was.
+    @Test func aGroupInAnotherWindowIsRenamedAndFoldedThere() throws {
+        try windows(2) { host, w in
+            asleep("first", in: w[0])
+            let tab = asleep("trip", in: w[1])
+            let group = try #require(w[1].makeGroup(with: [tab], name: "Trip"))
+            let before = read(host)
+            #expect(before.groups[group]?.name == "Trip")
+            var target = before
+            target.groups[group]?.name = "Japan"
+            target.groups[group]?.isOpen = false
+            host.write(target, over: before)
+            #expect(w[1].group(group)?.name == "Japan" && w[1].group(group)?.isOpen == false)
+            #expect(w[0].group(group) == nil)
+            let after = read(host).groups[group]
+            #expect(after?.name == "Japan" && after?.isOpen == false)
+        }
+    }
+
+    /// A tab that goes to another space with a new group there, moved on another Mac, is in that group here too.
+    @Test func aTabMovedToAnotherSpaceArrivesInItsGroup() {
+        windows { host, w in
+            let other = Library.shared.addSpace(name: "Other").id
+            asleep("stays", in: w[0])
+            let tab = asleep("goes", in: w[0])
+            let before = read(host)
+            var target = before
+            let group = TabGroup(name: "Trip")
+            target.groups[group.id] = group
+            var moved = entry("goes", id: tab.id, at: later)
+            moved.group = group.id
+            target.spaces[space]?.removeAll { $0.id == tab.id }
+            target.spaces[other] = [moved]
+            host.write(target, over: before)
+            #expect(w[0].tabs(in: other).map(\.id) == [tab.id])
+            #expect(w[0].tabs(inGroup: group.id).map(\.id) == [tab.id])
+            #expect(w[0].group(group.id)?.name == "Trip")
+        }
+    }
+
+    /// Tabs arriving in several spaces redraw the window once.
+    @Test func tabsArrivingInSeveralSpacesRedrawTheWindowOnce() {
+        windows { host, w in
+            let spaces = [space] + (0..<4).map { Library.shared.addSpace(name: "Space \($0)").id }
+            let before = read(host)
+            var target = before
+            for space in spaces { target.spaces[space] = [entry("one"), entry("two")] }
+            var redraws = 0
+            let token = w[0].changed.observe { change in
+                if change == .structure, !w[0].isBatching { redraws += 1 }
+            }
+            defer { token.cancel() }
+            host.write(target, over: before)
+            #expect(spaces.allSatisfy { w[0].tabs(in: $0).count == 2 })
+            #expect(redraws == 1)
         }
     }
 
@@ -266,6 +341,34 @@ import Testing
             // A name you give it is yours: sent.
             a.customTitle = "Mine"
             #expect(read(host).spaces[space]?.first?.modified != later)
+        }
+    }
+
+    /// A sleeping tab's row and card never show the page it was on before another Mac moved it: its picture goes with any
+    /// other page, its icon with another site.
+    @Test func aSleepingTabMovedFromAnotherMacDropsTheLastPagesPictureAndIcon() {
+        windows { host, w in
+            let a = asleep("a", in: w[0])
+            defer { SnapshotStore.remove(a.id) }
+            @MainActor func goes(to url: URL, title: String) {
+                let before = read(host)
+                var target = before
+                target.spaces[space]?[0].url = url
+                target.spaces[space]?[0].title = title
+                target.spaces[space]?[0].modified = later
+                host.write(target, over: before)
+                #expect(a.url == url && a.title == title)
+            }
+            let image = NSImage(size: NSSize(width: 32, height: 32), flipped: false) { NSColor.systemBlue.setFill(); $0.fill(); return true }
+            a.debugUseFavicon(image)
+            a.debugUseSnapshot(image)
+            goes(to: address("a"), title: "Renamed")
+            #expect(a.favicon === image && a.snapshot != nil)
+            goes(to: address("b"), title: "b")
+            #expect(a.favicon === image && a.snapshot == nil)
+            a.debugUseSnapshot(image)
+            goes(to: URL(string: "https://example.org/")!, title: "Other")
+            #expect(a.favicon !== image && a.snapshot == nil)
         }
     }
 

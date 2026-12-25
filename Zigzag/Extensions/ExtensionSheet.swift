@@ -65,6 +65,7 @@ final class ExtensionSheet: FloatingPanelView {
     private let confirmButton: PillButton
     private let cancelButton: PillButton
     private var monitor: Any?
+    private var closeToken: NSObjectProtocol?
     private var onConfirm: () -> Void = {}
     private var onCancel: () -> Void = {}
     private var returnConfirms = true
@@ -135,7 +136,7 @@ final class ExtensionSheet: FloatingPanelView {
         addSubview(buttons)
         buttons.trailing = [cancelButton, confirmButton]
         buttons.stacksWhenNarrow = true
-        confirmButton.onClick = { [weak self] _ in self?.finish(confirmed: true) }
+        confirmButton.onClick = { [weak self] _ in self?.confirm() }
         cancelButton.onClick = { [weak self] _ in self?.finish(confirmed: false) }
         frame.size = NSSize(width: width, height: layoutContent(dryRun: true))
     }
@@ -173,10 +174,17 @@ final class ExtensionSheet: FloatingPanelView {
         host.addSubview(sheet)
         sheet.needsLayout = true
         sheet.present()
+        sheet.shownAt = Date()
         current = sheet
         sheet.monitor = EventMonitors.add(matching: .keyDown) { [weak sheet] event in
             guard let sheet, let window = sheet.window, event.window === window else { return event }
             return sheet.handle(event, in: window)
+        }
+        // Its window closed under it is a no: whoever asked is waiting for an answer.
+        if let window = host.window {
+            sheet.closeToken = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { [weak sheet] _ in
+                MainActor.assumeIsolated { sheet?.finish(confirmed: false) }
+            }
         }
         return sheet
     }
@@ -192,8 +200,12 @@ final class ExtensionSheet: FloatingPanelView {
         switch event.keyCode {
         case 36 where !typing, 76 where !typing:   // Return, Enter
             guard returnConfirms else { return nil }
-            finish(confirmed: true); return nil
-        case 53: finish(confirmed: false); return nil      // Escape
+            confirm(); return nil
+        case 53:   // Escape
+            // The command bar over it, or a word being composed, has its own.
+            if (window.windowController as? PromptHost)?.promptIsCovered == true
+                || (window.firstResponder as? NSTextInputClient)?.hasMarkedText() == true { return event }
+            finish(confirmed: false); return nil
         default: return event
         }
     }
@@ -204,9 +216,20 @@ final class ExtensionSheet: FloatingPanelView {
     static func debugChoose(destination index: Int) { current?.destinationButton.selectedIndex = index }
     #endif
 
+    /// When it came up. An extension's page chooses the moment it asks, so for the first half second a double-click or
+    /// Return meant for the page doesn't allow anything.
+    var shownAt = Date.distantPast
+
+    private func confirm() {
+        guard Toast.acceptsAction(shownAt: shownAt) else { return }
+        finish(confirmed: true)
+    }
+
     private func finish(confirmed: Bool) {
         if let monitor { EventMonitors.remove(monitor) }
         monitor = nil
+        closeToken.map(NotificationCenter.default.removeObserver)
+        closeToken = nil
         if Self.current === self { Self.current = nil }
         dismiss()
         confirmed ? onConfirm() : onCancel()
@@ -339,18 +362,22 @@ extension ExtensionSheet {
             confirm: String(localized: "Add Extension", comment: "Button that adds the extension, in the sheet that asks first."),
             cancel: String(localized: "Cancel", comment: "Button that closes a sheet without doing anything."))
         guard prepared.fromFile else { return content }
-        content.subtitle = String(localized: "Chrome extension from a file, version \(prepared.version)",
-                                  comment: "Under the title of the sheet that asks before adding a Chrome extension from a .crx file.")
-        var lines = [prepared.isStoreSigned
-            ? String(localized: "Added from a file, so Zigzag won’t update it from the Chrome Web Store.",
-                     comment: "In the sheet before adding a .crx file that the Chrome Web Store signed. Chrome Web Store is Google's name.")
-            : String(localized: "This file isn’t from the Chrome Web Store. Add it only if you trust where it came from. Zigzag won’t update it.",
-                     comment: "In the sheet before adding a .crx file the Chrome Web Store didn't sign. Chrome Web Store is Google's name.")]
+        var lines: [String] = []
+        // The Chrome Web Store has nothing to do with a Firefox package.
+        if prepared.kind != .firefox {
+            content.subtitle = String(localized: "Chrome extension from a file, version \(prepared.version)",
+                                      comment: "Under the title of the sheet that asks before adding a Chrome extension from a .crx file.")
+            lines.append(prepared.isStoreSigned
+                ? String(localized: "Added from a file, so Zigzag won’t update it from the Chrome Web Store.",
+                         comment: "In the sheet before adding a .crx file that the Chrome Web Store signed. Chrome Web Store is Google's name.")
+                : String(localized: "This file isn’t from the Chrome Web Store. Add it only if you trust where it came from. Zigzag won’t update it.",
+                         comment: "In the sheet before adding a .crx file the Chrome Web Store didn't sign. Chrome Web Store is Google's name."))
+        }
         if let installedVersion {
             lines.append(String(localized: "It replaces the version installed now: \(installedVersion) → \(prepared.version).",
                                 comment: "In the sheet before adding a .crx file of an extension already installed. The placeholders are the installed version and the file's, like “2.1 → 1.9”."))
         }
-        content.note = lines.joined(separator: " ")
+        if !lines.isEmpty { content.note = lines.reduce("") { Words.sentences($0, $1) } }
         content.returnConfirms = false
         return content
     }

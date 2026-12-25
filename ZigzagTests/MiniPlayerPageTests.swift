@@ -177,6 +177,44 @@ struct MiniPlayerPageTests {
         #expect(try await script("return document.querySelectorAll('[data-zigzag-mini]').length", in: webView) as? Int == 0)
     }
 
+    /// A player that's a web component, put into another's slot: its video is in a tree of its own, with its bar over
+    /// it, and the outer one lays a title and a shade around the slot (#1057).
+    @Test func aVideoInAWebComponentIsShownAloneAndGivenBack() async throws {
+        let webView = await load("""
+        <html><body><x-post id="post"><x-player id="player" slot="media"></x-player><p id="text">Comments</p></x-post>
+        <script>
+        document.getElementById('post').attachShadow({ mode: 'open' }).innerHTML =
+          '<header id="title">Title</header><div id="frame"><slot name="media"></slot><div id="shade"></div></div><slot></slot>';
+        document.getElementById('player').attachShadow({ mode: 'open' }).innerHTML =
+          '<div id="box"><video controls style="width:640px;height:360px"></video><div id="bar">0:12</div></div>';
+        </script></body></html>
+        """)
+        let parts = "const post = document.getElementById('post'), player = document.getElementById('player');"
+        let html = "\(parts) return [document.documentElement.outerHTML, post.shadowRoot.innerHTML, player.shadowRoot.innerHTML].join('')"
+        func seen(_ part: String) async throws -> Bool {
+            try await script("\(parts) return getComputedStyle(\(part)).visibility", in: webView) as? String == "visible"
+        }
+        let before = try await script(html, in: webView) as? String
+        #expect(try await script("return window.__zigzagVideos.isolate(0)", in: webView) as? Bool == false)
+        #expect(try await script("return window.__zigzagVideos.look()", in: webView) as? Bool == true)
+        #expect(try await script("return window.__zigzagVideos.isolate(0)", in: webView) as? Bool == true)
+        for part in ["player.shadowRoot.querySelector('video')", "player.shadowRoot.getElementById('box')", "player", "post.shadowRoot.getElementById('frame')", "post"] {
+            #expect(try await seen(part), "\(part)")
+        }
+        for part in ["player.shadowRoot.getElementById('bar')", "post.shadowRoot.getElementById('shade')", "post.shadowRoot.getElementById('title')", "document.getElementById('text')"] {
+            #expect(try await !seen(part), "\(part)")
+        }
+        #expect(try await script("\(parts) return player.shadowRoot.querySelector('video').controls", in: webView) as? Bool == false)
+        // Again for the same video: nothing changes.
+        let alone = try await script(html, in: webView) as? String
+        #expect(try await script("return window.__zigzagVideos.isolate(0)", in: webView) as? Bool == true)
+        #expect(try await script(html, in: webView) as? String == alone)
+
+        #expect(try await script("return window.__zigzagVideos.unisolate()", in: webView) as? Bool == true)
+        #expect(try await script(html, in: webView) as? String == before)
+        #expect(try await seen("player.shadowRoot.getElementById('bar')"))
+    }
+
     /// A page's Web Audio that only outputs silence (a call app's idle graph) isn't playing sound to WebKit, so it
     /// never keeps a covered window's page on screen; any sound at all is (#199).
     @Test func silentWebAudioIsNotPlayingSound() async throws {
@@ -526,6 +564,17 @@ struct MiniPlayerPageTests {
         return videos
     }
 
+    /// The page's videos once `done` says they're as wanted, or as they are after four seconds.
+    private func videos(in webView: WKWebView, once done: ([PageVideo]) -> Bool) async throws -> [PageVideo] {
+        var videos: [PageVideo] = []
+        for _ in 0..<80 {
+            videos = PageVideos.shared.frames(in: webView).first(where: \.isMain)?.videos ?? []
+            if done(videos) { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        return videos
+    }
+
     private func followed(in webView: WKWebView) -> PageVideo? {
         PageVideos.shared.followed(in: webView, leavingPage: false)?.video
     }
@@ -613,6 +662,95 @@ struct MiniPlayerPageTests {
             try await Task.sleep(for: .milliseconds(50))
         }
         #expect(other?.isStartedByUser == false)
+    }
+
+    /// A feed that keeps a hundred videos on its page, the last of them the one you hear: it follows as the first
+    /// would, stays the card's while paused, and what the page says stays short however many play (#1057).
+    @Test(.enabled("Needs a page canvas that draws") { await canvasDraws() })
+    func aVideoFarDownALongFeedFollows() async throws {
+        let (webView, window) = await open(Self.playing("""
+        <div id='feed' style='display:none'>\(String(repeating: "<video muted></video>", count: 99))</div>
+        <video data-autoplay playsinline style='width:640px;height:360px'></video>
+        <script>document.querySelectorAll('#feed video').forEach((v) => { v.play().catch(() => {}); });</script>
+        """))
+        defer { close(webView, window) }
+        let playing = try await videos(in: webView) { _ in followed(in: webView) != nil }
+        #expect(followed(in: webView)?.index == 99, "\(playing.map(\.index))")
+        #expect(playing.count <= 24, "\(playing.map(\.index))")
+        // In the card, a pause leaves it listed, and the card's button plays it again.
+        #expect(try await script("return window.__zigzagVideos.isolate(99)", in: webView) as? Bool == true)
+        try await script("return window.__zigzagVideos.toggle(99)", in: webView)
+        let paused = try await videos(in: webView) { $0.contains { $0.index == 99 && !$0.isPlaying } }
+        #expect(paused.contains { $0.index == 99 && !$0.isPlaying }, "\(paused.map(\.index))")
+        try await script("return window.__zigzagVideos.toggle(99)", in: webView)
+        let again = try await videos(in: webView) { $0.contains { $0.index == 99 && $0.isPlaying } }
+        #expect(again.contains { $0.index == 99 && $0.isPlaying }, "\(again.map(\.index))")
+    }
+
+    /// A player in a web component, whose video's events never reach the document: once looked for, it follows and
+    /// its pause is heard, and so are a new component's as it stops; one inside a link, the page's or a card's own
+    /// around the slot it's in, is still a preview (#1057).
+    @Test(.enabled("Needs a page canvas that draws") { await canvasDraws() })
+    func aVideoInAWebComponentFollows() async throws {
+        let (webView, window) = await open(Self.playing("""
+        <x-player id='first'></x-player><a href='/next'><x-player id='second'></x-player></a>
+        <x-card id='card'><x-player id='slotted'></x-player></x-card><div id='more'></div>
+        <script>
+        window.player = (host) => {
+          host.attachShadow({ mode: 'open' }).innerHTML = "<video playsinline style='display:block;width:640px;height:170px'></video>";
+          return host.shadowRoot.firstChild;
+        };
+        addEventListener('load', () => {
+          document.getElementById('card').attachShadow({ mode: 'open' }).innerHTML = "<a href='/next'><slot></slot></a>";
+          window.first = player(document.getElementById('first')); window.second = player(document.getElementById('second'));
+          window.slotted = player(document.getElementById('slotted'));
+          start(first);
+        });
+        </script>
+        """))
+        defer { close(webView, window) }
+        func page(_ source: String) async throws {
+            _ = try await webView.callAsyncJavaScript(source, arguments: [:], in: nil, contentWorld: .page)
+        }
+        func looked() async throws {
+            for _ in 0..<80 where followed(in: webView) == nil {
+                try await script("window.__zigzagVideos.look(); window.__zigzagVideos.report(); return true", in: webView)
+                try await Task.sleep(for: .milliseconds(50))
+            }
+        }
+        try await looked()
+        #expect(followed(in: webView)?.index == 0)
+        // Another component comes and plays as the first stops: heard of with no look asked for.
+        try await page("first.pause(); window.third = player(document.getElementById('more')); start(third); return true")
+        let moved = try await videos(in: webView) { $0.count == 4 && $0[3].isPlaying }
+        #expect(moved.map(\.isPlaying) == [false, false, false, true])
+        #expect(moved.map(\.isInLink) == [false, true, true, false])
+        // One in a link plays with its sound on: the page's own preview, which stays.
+        try await page("third.pause(); start(second); return true")
+        let preview = try await videos(in: webView) { $0.count == 4 && $0[1].isPlaying }
+        #expect(preview.map(\.isPlaying) == [false, true, false, false])
+        #expect(followed(in: webView) == nil)
+    }
+
+    /// A clip with no sound track, left unmuted, plays on a page whose player is a web component: the page is searched
+    /// for the video that's heard all the same (#1057).
+    @Test(.enabled("Needs a page canvas that draws") { await canvasDraws() })
+    func aSilentClipDoesntKeepAWebComponentsVideoFromFollowing() async throws {
+        let (webView, window) = await open(Self.playing("""
+        <video data-autoplay data-silent loop playsinline style='width:640px;height:360px'></video><x-player id='player'></x-player>
+        """))
+        defer { close(webView, window) }
+        let clip = try await playingVideos(1, in: webView)
+        #expect(clip.map(\.isPlaying) == [true] && clip.map(\.isMuted) == [false] && clip.map(\.hasAudio) == [false])
+        _ = try await webView.callAsyncJavaScript("""
+            const root = document.getElementById('player').attachShadow({ mode: 'open' });
+            root.innerHTML = "<video playsinline style='display:block;width:640px;height:240px'></video>";
+            start(root.firstChild); return true
+            """, arguments: [:], in: nil, contentWorld: .page)
+        PageVideos.shared.look(in: webView)
+        let found = try await videos(in: webView) { _ in followed(in: webView) != nil }
+        #expect(found.count == 2)
+        #expect(followed(in: webView)?.index == 1)
     }
 }
 

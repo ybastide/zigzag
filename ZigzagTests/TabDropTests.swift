@@ -133,8 +133,8 @@ struct TabDropFixture {
 
     /// The snapshot a drag of `item` resolves against. It holds the rows on show, the tabs each shows, the list
     /// without the moving ones, and the tree without the carried ones. The line reads it too, so the test compares both
-    /// answers from the same value.
-    func snapshot(carrying item: SidebarItem, kind: DragKind? = nil) -> TabDropSnapshot {
+    /// answers from the same value. `folded`: in the folded column. `alone`: no other picked rows go with it.
+    func snapshot(carrying item: SidebarItem, kind: DragKind? = nil, folded: Bool = false, alone: Bool = true) -> TabDropSnapshot {
         let leaving = carried(item)
         var kept = nodes
         for case .tab(let id) in leaving { kept = TabTree.removing(id, from: kept) }
@@ -153,7 +153,8 @@ struct TabDropFixture {
                                list: tabs.map(\.id).filter { !moving(item).contains($0) },
                                nodes: kept, groups: groupOf, openGroups: openGroups,
                                carried: leaving, kind: resolved, moving: moving(item),
-                               takesGroup: { if case .tab = item { true } else { false } }())
+                               takesGroup: { if case .tab = item { true } else { false } }(), splits: alone, isFlat: folded,
+                               home: tabs.first { .tab($0.id) == item }?.parent)
     }
 
     /// The resolver's answer for `item` picked up and the pointer at `point`. `grabbedAt` is the x it was picked up
@@ -401,6 +402,60 @@ struct TabDropTests {
         let shown = tree.snapshot(carrying: c)
         let line = try #require(shown.line(for: inside, rowGap: Tokens.Sidebar.rowGap))
         #expect(line.depth == 2)
+    }
+
+    /// A picked set over a tab's middle takes the gap on that side of it, at the level its line shows. A group's row
+    /// still takes the whole set.
+    @Test func aPickedSetOnATabsMiddleTakesTheGap() throws {
+        let b = SidebarItem.tab(try tree.tabID("B")), c = SidebarItem.tab(try tree.tabID("C"))
+        let a1a = SidebarItem.tab(try tree.tabID("A1a"))
+        let team = SidebarItem.tabGroup(try tree.groupID("Team"))
+        let picked = tree.snapshot(carrying: c, alone: false)
+        let row = try tree.row(b).frame
+        let above = try #require(picked.drop(at: NSPoint(x: row.minX, y: row.midY - 2)))
+        #expect(above.place == .gap(above: a1a, below: b, depth: 0) && above.index == 3)
+        let below = try #require(picked.drop(at: NSPoint(x: row.minX, y: row.midY + 2)))
+        #expect(below.place == .gap(above: b, below: team, depth: 0) && below.index == 4)
+        let onGroup = try tree.point(in: team, .onto)
+        #expect(picked.drop(at: onGroup)?.place == .onto(team))
+    }
+
+    /// The folded column sets no row in, so a step right nests nothing there: a tab goes where the rows either side put
+    /// it. One that was under a tab or in a group stays so at the end of that run until a step left takes it out, and
+    /// never goes under or into another.
+    @Test func inTheFoldedColumnMovingAcrossNestsNothing() throws {
+        let c = SidebarItem.tab(try tree.tabID("C"))
+        let a = try tree.tabID("A"), a1 = try tree.tabID("A1"), a1a = try tree.tabID("A1a")
+        let b = SidebarItem.tab(try tree.tabID("B")), t2 = SidebarItem.tab(try tree.tabID("T2"))
+        let team = try tree.groupID("Team")
+        let step = SidebarListView.folderIndent
+        func drop(_ carried: SidebarItem, at gap: SidebarItem, _ band: RowBand, depth: Int = 0, x: CGFloat = 200) throws -> SidebarDrop {
+            try #require(tree.snapshot(carrying: carried, folded: true)
+                .drop(at: try tree.point(in: gap, band, x: x), grabbedAt: 100, grabDepth: depth))
+        }
+        func parent(of carried: SidebarItem, at gap: SidebarItem, _ band: RowBand, depth: Int = 0, x: CGFloat = 200) throws -> UUID? {
+            try drop(carried, at: gap, band, depth: depth, x: x).folder
+        }
+        // Set in as far as the pointer goes, C isn't under B, nor under A1 past the end of A's run.
+        #expect(try parent(of: c, at: b, .below) == nil)
+        #expect(try parent(of: c, at: .tab(a1a), .below) == nil)
+        // Between A1 and the tab under it there's one place: under A1.
+        #expect(try parent(of: c, at: .tab(a1a), .above) == a1)
+        // A nested tab let go where it was keeps its tab; elsewhere it's under none.
+        #expect(try parent(of: .tab(a1a), at: .tab(a1a), .above, depth: 2) == a1)
+        #expect(try parent(of: .tab(a1), at: .tab(a1), .above, depth: 1) == a)
+        #expect(try parent(of: .tab(a1), at: b, .below, depth: 1) == nil)
+        // A step left takes it out a level, as in the open sidebar.
+        #expect(try parent(of: .tab(a1a), at: .tab(a1a), .above, depth: 2, x: 100 - step) == a)
+        #expect(try parent(of: .tab(a1a), at: .tab(a1a), .above, depth: 2, x: 100 - step * 2) == nil)
+        // After a group's last tab: in the group for its own tab until a step left, past it for any other.
+        let t1 = SidebarItem.tab(try tree.tabID("T1"))
+        #expect(try drop(t2, at: t2, .above, depth: 1).place == .gap(above: t1, below: c, depth: 1))
+        #expect(try drop(t2, at: t2, .above, depth: 1, x: 100 - step).place == .gap(above: t1, below: c, depth: 0))
+        #expect(try drop(.tab(a1), at: t2, .below, depth: 1).place == .gap(above: t2, below: c, depth: 0))
+        let set = SidebarListView.indent(depth: 1)
+        #expect(tree.snapshot(carrying: t2, folded: true).tabGapGroup(above: t1, below: c, parent: nil, nestX: set) == team)
+        #expect(tree.snapshot(carrying: .tab(a1), folded: true).tabGapGroup(above: t2, below: c, parent: nil, nestX: set) == nil)
     }
 
     /// Below a row with no tabs under it: short of a step the tab lands after it, a step in the tab

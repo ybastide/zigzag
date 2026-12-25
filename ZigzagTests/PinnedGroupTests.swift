@@ -872,6 +872,91 @@ import Testing
         }
     }
 
+    /// The window's tabs at addresses of this Mac, where nothing answers.
+    private func stayLocal(_ tabs: [Tab]) {
+        for (i, tab) in tabs.enumerated() { tab.moveUnloaded(to: URL(string: "http://127.0.0.1:9/pinned/\(i)")!, title: tab.title) }
+    }
+
+    /// The tabs pinned as a split, and `wandered` of them gone on to another page, all loaded.
+    private func pinSplit(_ manager: TabManager, _ tabs: [Tab], in space: UUID, wandered: Set<Int>) throws -> [UUID] {
+        stayLocal(tabs)
+        manager.makeGroup(tabs, shape: Self.shapes[tabs.count == 2 ? 0 : tabs.count == 3 ? 2 : 4])
+        manager.bookmarkTab(tabs[0], in: space)
+        let marks = tabs.compactMap(\.bookmarkID)
+        try #require(marks.count == tabs.count)
+        // Side by side they load, and each has landed on its pinned page before any goes on.
+        for tab in tabs { tab.landingUntil = nil }
+        for i in wandered { tabs[i].load(URL(string: "http://127.0.0.1:9/elsewhere/\(i)")!) }
+        return marks
+    }
+
+    /// One page of a pinned split away from its pinned page: only its own part has Back to Pinned Page, and every other
+    /// part keeps its ×, for VoiceOver too, whichever page it is.
+    @Test(arguments: [2, 4], [0, 1]) func onlyAWanderedPagesPartGoesBack(count: Int, wandered: Int) throws {
+        let names = Array(["Mail", "Calendar", "Notes", "Tasks"].prefix(count))
+        try inWindow(names) { controller, tabs, space in
+            let manager = controller.tabManager, list = controller.sidebar.list
+            let marks = try pinSplit(manager, tabs, in: space, wandered: [wandered])
+            list.reload(animated: false)
+            list.layoutSubtreeIfNeeded()
+            let row = try #require(list.row(forBookmark: marks[0]) as? TabRowView)
+            row.isHovered = true
+            for part in 0..<count {
+                row.debugPoint(atPart: part)
+                row.layoutSubtreeIfNeeded()
+                #expect(!row.closeButton.isHidden)
+                #expect(row.closeButton.toolTip == (part == wandered ? "Back to Pinned Page" : "Unload Page"))
+                #expect(row.closeButton.symbol == (part == wandered ? "arrow.uturn.backward" : "xmark"))
+                #expect(row.half(at: NSPoint(x: row.closeButton.frame.midX, y: row.closeButton.frame.midY)) == part, "on its own part")
+            }
+            let actions = (row.accessibilityCustomActions() ?? []).map(\.name)
+            for (part, name) in names.enumerated() {
+                #expect(actions.contains(part == wandered ? "\(name): Back to Pinned Page" : "Unload \(name)"), "\(actions)")
+            }
+            // It goes back, still open, and nothing else changes.
+            row.debugPoint(atPart: wandered)
+            row.onClose?()
+            #expect(tabs[wandered].url?.path == "/pinned/\(wandered)")
+            #expect(marks.indices.allSatisfy { manager.bookmarkTab(for: marks[$0]) === tabs[$0] })
+            // Another part's × unloads its own page.
+            row.debugPoint(atPart: 1 - wandered)
+            row.onClose?()
+            #expect(manager.bookmarkTab(for: marks[1 - wandered]) == nil)
+            #expect(marks.indices.allSatisfy { $0 == 1 - wandered || manager.bookmarkTab(for: marks[$0]) === tabs[$0] })
+        }
+    }
+
+    /// VoiceOver goes to any page of a split from its row, pinned or in the tab list, and pressing the row goes to the
+    /// page you're in, or from another tab to the first.
+    @Test(arguments: [false, true], [2, 4]) func voiceOverGoesToEachPageOfASplitsRow(pinned: Bool, count: Int) throws {
+        let names = Array(["Mail", "Calendar", "Notes", "Tasks"].prefix(count))
+        try inWindow(names + ["Here"]) { controller, tabs, space in
+            let manager = controller.tabManager, list = controller.sidebar.list
+            let pages = Array(tabs.prefix(count))
+            stayLocal(tabs)
+            let pin = try pinned ? pinSplit(manager, pages, in: space, wandered: [])[0] : nil
+            if !pinned { manager.makeGroup(pages, shape: Self.shapes[count == 2 ? 0 : 4]) }
+            manager.select(tabs[count])
+            list.reload(animated: false)
+            func row() throws -> TabRowView {
+                list.refreshRows()
+                list.layoutSubtreeIfNeeded()
+                let view = pin.map { list.row(forBookmark: $0) } ?? list.row(for: pages[0])
+                return try #require(view as? TabRowView)
+            }
+            #expect(try row().accessibilityPerformPress())
+            #expect(manager.selectedTab === pages[0])
+            for (page, name) in zip(pages, names).reversed() {
+                let actions = try row().accessibilityCustomActions() ?? []
+                let going = try #require(actions.first { $0.name == "Go to \(name)" })
+                #expect(going.handler?() == true)
+                #expect(manager.selectedTab === page, "\(name)")
+                #expect(try row().accessibilityPerformPress())
+                #expect(manager.selectedTab === page, "\(name) again")
+            }
+        }
+    }
+
     /// Unloading the top-left page of a pinned split of four on screen, by its part's × or a middle-click there: the
     /// other three stay side by side, you stay on one of them, and the pin opens all four again.
     @Test(arguments: [false, true], [0, 3]) func unloadingOnePinnedPageKeepsTheRestOnScreen(middleClick: Bool, selected: Int) throws {
@@ -1252,6 +1337,29 @@ import Testing
         #expect(close == FavoriteTile.badgeFrame(in: single.bounds, flipped: single.isFlipped))
         #expect(close == split.debugCloseButton.frame)
         #expect(!close.intersects(single.pageIcons[0].frame))
+    }
+
+    /// A double-click on a favorite's × unloads its page once: the second click, on the tile once the × has gone,
+    /// doesn't open it again. A click after that does.
+    @Test func aDoubleClickOnTheCloseButtonDoesntOpenItAgain() throws {
+        let (tile, _) = tile([.left])
+        var closed = 0, opened = 0
+        tile.onClose = { closed += 1 }
+        tile.onClick = { _ in opened += 1 }
+        func click(_ view: InteractiveView, count: Int, at time: TimeInterval) throws {
+            let point = view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                let event = try #require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: time, windowNumber: 0,
+                                                            context: nil, eventNumber: 0, clickCount: count, pressure: 0))
+                if type == .leftMouseDown { view.mouseDown(with: event) } else { view.mouseUp(with: event) }
+            }
+        }
+        let start = ProcessInfo.processInfo.systemUptime
+        try click(tile.debugCloseButton, count: 1, at: start)
+        try click(tile, count: 2, at: start + 0.1)
+        #expect(closed == 1 && opened == 0)
+        try click(tile, count: 1, at: start + 60)
+        #expect(closed == 1 && opened == 1)
     }
 
     /// Folded to icons, a split's tile stacks its pages as a folded row does: a square per page in the group's order,

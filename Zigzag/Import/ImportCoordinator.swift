@@ -75,7 +75,11 @@ enum ImportCoordinator {
 
         /// What trying again after these problems should run: just the parts that failed, or everything.
         static func retrying(_ problems: [ImportProblem], else all: Choice) -> Choice {
-            let scopes: [Choice] = problems.filter { $0.fix == .retry || $0.fix == .primaryPassword }
+            // Extensions are asked about once, for every browser together: never again from one browser's Try Again,
+            // unless macOS kept all of its files private, so none were found.
+            let wasPrivate = problems.contains { $0.fix == .fullDiskAccess && $0.retries == 0 }
+            let all = wasPrivate ? all : all.subtracting(.extensions)
+            let scopes: [Choice] = problems.filter { [.retry, .primaryPassword, .fullDiskAccess].contains($0.fix) }
                 .map { $0.fix == .primaryPassword ? Choice.passwords : Choice(rawValue: $0.retries) }
             guard !scopes.isEmpty, !scopes.contains(where: { $0.isEmpty }) else { return all }
             var union: Choice = []
@@ -219,6 +223,15 @@ enum ImportCoordinator {
         Source(kind: .file(url), name: url.lastPathComponent, bundleID: nil)
     }
 
+    /// What of `choice` macOS asks for the Mac's password for. Only Chrome and its kin keep their passwords and
+    /// sign-ins behind a Keychain item.
+    static func behindKeychain(_ sources: [Source], _ choice: Choice) -> Choice {
+        sources.reduce(into: []) { result, source in
+            guard case .chromium(let browser) = source.kind, browser.safeStorage != nil else { return }
+            result.formUnion(choice.intersection(source.offers).intersection([.passwords, .signIns]))
+        }
+    }
+
     /// What a source holds, counted without decrypting anything: "6 passwords, 57 bookmarks and history".
     /// "Spaces, 6 passwords, history": what a browser holds, in one short line.
     nonisolated private static func sentence(_ parts: [String]) -> String {
@@ -317,6 +330,21 @@ enum ImportCoordinator {
         /// Something came over: anything counted above.
         var broughtAny: Bool { passwords + updatedPasswords + bookmarks + history + spaces + tabs + signedInSites + extensions > 0 }
 
+        /// Adds what an earlier run from the same browser brought: trying again brings only the rest. Its problems
+        /// are what this run tried again, and passwords kept and sites signed in to can be the same ones twice.
+        mutating func add(earlier: Summary) {
+            passwords += earlier.passwords
+            updatedPasswords += earlier.updatedPasswords
+            keptPasswords = max(keptPasswords, earlier.keptPasswords)
+            bookmarks += earlier.bookmarks
+            history += earlier.history
+            spaces += earlier.spaces
+            tabs += earlier.tabs
+            signedInSites = max(signedInSites, earlier.signedInSites)
+            extensions += earlier.extensions
+            notes = earlier.notes + notes.filter { !earlier.notes.contains($0) }
+        }
+
         /// Adds what brought-over history changed, and says when the import rolled back or left pages out over its cap.
         mutating func addHistory(_ result: HistoryImport) {
             history += result.imported
@@ -372,16 +400,12 @@ enum ImportCoordinator {
     /// Imports Arc's history per target profile and records the rows it changed, so Undo It can take Arc's history
     /// back like every other browser's.
     static func applyArcHistory(_ byProfile: [UUID?: [(URL, String, Int, Date)]], into profile: Profile,
-                                undo: ImportUndo?, summary: inout Summary) {
+                                undo: ImportUndo?, summary: inout Summary) async {
         for (profileID, visits) in byProfile {
             let target = profileID.map { Profiles.shared.profile($0) } ?? profile
-            if let undo {
-                let (result, changes) = target.history.importVisitsRecording(visits)
-                summary.addHistory(result)
-                undo.record(history: changes, in: target.id)
-            } else {
-                summary.addHistory(target.history.importVisits(visits))
-            }
+            let (result, changes) = await target.history.importVisits(visits, recording: undo != nil)
+            summary.addHistory(result)
+            undo?.record(history: changes, in: target.id)
         }
     }
 
@@ -454,7 +478,7 @@ enum ImportCoordinator {
                 }.value
                 switch read {
                 case .success(let byProfile):
-                    applyArcHistory(byProfile, into: profile, undo: undo, summary: &summary)
+                    await applyArcHistory(byProfile, into: profile, undo: undo, summary: &summary)
                 case .failure(let error):
                     summary.problems.append(ArcImporter.historyProblem(error))
                 }
@@ -529,13 +553,9 @@ enum ImportCoordinator {
         }
         if choice.contains(.history), !batch.history.isEmpty {
             // Only pages new here count: the same browser again brings nothing new, and says so.
-            if let undo {
-                let (result, changes) = profile.history.importVisitsRecording(batch.history)
-                summary.addHistory(result)
-                undo.record(history: changes, in: profile.id)
-            } else {
-                summary.addHistory(profile.history.importVisits(batch.history))
-            }
+            let (result, changes) = await profile.history.importVisits(batch.history, recording: undo != nil)
+            summary.addHistory(result)
+            undo?.record(history: changes, in: profile.id)
         }
         // Only ever a profile's own store: private windows each have their own, which nothing imported reaches.
         if choice.contains(.signIns) {

@@ -401,6 +401,13 @@ struct SpaceInfo: Identifiable, Equatable {
     }
     /// The hue the space is built on, curated or custom.
     var baseHue: Double { hue ?? color.hue }
+    /// The palette color it shows, made with it or picked since (a pick leaves `color` as it was); else `color`.
+    var shownColor: SpaceColor {
+        guard let hue else { return color }
+        return SpaceColor.palette.first { palette in
+            palette.paletteLook.map { abs($0.hue - hue) < 0.002 && abs($0.tint - tintAmount) < 0.01 } ?? false
+        } ?? color
+    }
     /// Where the gradient ends.
     var background2: NSColor? {
         hue2.map { h in
@@ -413,6 +420,29 @@ struct SpaceInfo: Identifiable, Equatable {
         }
     }
     var gradientAngle: Double { angle ?? 45 }
+
+    /// Everything about how `other` looks; the name, icon, picture and pages stay.
+    mutating func takeLook(of other: SpaceInfo) {
+        color = other.color
+        hue = other.hue
+        intensity = other.intensity
+        hue2 = other.hue2
+        intensity2 = other.intensity2
+        brightness = other.brightness
+        brightness2 = other.brightness2
+        dayDepth = other.dayDepth
+        nightDepth = other.nightDepth
+        angle = other.angle
+        tint = other.tint
+        tint2 = other.tint2
+        translucency = other.translucency
+        clearGlass = other.clearGlass
+        clearTint = other.clearTint
+        glass = nil
+        grain = other.grain
+        texture = other.texture
+        appearance = other.appearance
+    }
 
     /// The frame as the window lays it down: the color, thinned when see-through so the desktop shows under it.
     /// Over glass the color leans toward the space's strong version (its dot's) the more shows through, so a thin
@@ -1060,7 +1090,7 @@ final class Library {
     /// A new space on `profile`, or with `ownProfile` on a new profile named after it.
     @discardableResult
     func addSpace(name: String? = nil, color: SpaceColor? = nil, profile: UUID = Profile.defaultID, ownProfile: Bool = false) -> SpaceInfo {
-        let pick = color ?? SpaceColor.next(unused: spaces.map(\.color))
+        let pick = color ?? SpaceColor.next(unused: spaces.map(\.shownColor))
         // The first number from the count up that no space is named with yet.
         let names = Set(spaces.map(\.name))
         let number = ((spaces.count + 1)...).first { !names.contains(String(localized: "Space \($0)", comment: "The name of a new space: its number. People can rename it.")) }!
@@ -1094,13 +1124,11 @@ final class Library {
         commit()
     }
 
-    /// Sets the space's background, deleting the previous file.
+    /// Sets the space's background. The previous file stays for ⌘Z until the next launch (`SpaceBackground.prune`).
     func setBackgroundImage(_ name: String?, forSpace id: UUID) {
         guard let i = index(of: id), spaces[i].backgroundImage != name else { return }
-        let old = spaces[i].backgroundImage
         spaces[i].backgroundImage = name
         commit()
-        SpaceBackground.remove(old)
     }
 
     /// The color each space was given when it was made, in order. A space from before that was kept still has it as
@@ -1168,25 +1196,7 @@ final class Library {
     func setLook(_ look: SpaceInfo) {
         guard let i = index(of: look.id) else { return }
         keepDefaultColor(i)
-        spaces[i].color = look.color
-        spaces[i].hue = look.hue
-        spaces[i].intensity = look.intensity
-        spaces[i].hue2 = look.hue2
-        spaces[i].intensity2 = look.intensity2
-        spaces[i].brightness = look.brightness
-        spaces[i].brightness2 = look.brightness2
-        spaces[i].dayDepth = look.dayDepth
-        spaces[i].nightDepth = look.nightDepth
-        spaces[i].angle = look.angle
-        spaces[i].tint = look.tint
-        spaces[i].tint2 = look.tint2
-        spaces[i].translucency = look.translucency
-        spaces[i].clearGlass = look.clearGlass
-        spaces[i].clearTint = look.clearTint
-        spaces[i].glass = nil
-        spaces[i].grain = look.grain
-        spaces[i].texture = look.texture
-        spaces[i].appearance = look.appearance
+        spaces[i].takeLook(of: look)
         commit()
     }
 
@@ -1226,6 +1236,14 @@ final class Library {
         commit()
     }
 
+    /// Takes back a space just made. Unlike a removed one it never returns, so which profile it was on goes too.
+    func takeBackSpace(_ id: UUID) {
+        together {
+            removeSpace(id)
+            if index(of: id) == nil { directory.assign(space: id, to: Profile.defaultID) }
+        }
+    }
+
     /// Puts back a removed space, bookmarks and all, at its old place (undo).
     func insertSpace(_ space: SpaceInfo, at index: Int, routes: [(offset: Int, element: SiteRoutes.Route)] = []) {
         guard self.index(of: space.id) == nil else { return }
@@ -1237,6 +1255,9 @@ final class Library {
     // MARK: Sites that open in a space (#286)
 
     func siteRoute(for url: URL?) -> SiteRoutes.Route? { SiteRoutes.route(for: url, in: siteRoutes) }
+
+    /// The space a link from another app opens in by its site's rule, while there is one.
+    func routedSpace(for url: URL) -> UUID? { siteRoute(for: url).flatMap { space($0.spaceID)?.id } }
 
     func saveRoute(_ rule: SiteRoutes.Route) {
         guard space(rule.spaceID) != nil else { return }
@@ -1258,10 +1279,11 @@ final class Library {
         commit()
     }
 
-    func moveSpace(_ id: UUID, to newIndex: Int) {
-        guard let i = index(of: id) else { return }
+    /// `next` nil: to the end.
+    func moveSpace(_ id: UUID, before next: UUID?) {
+        guard id != next, let i = index(of: id) else { return }
         let space = spaces.remove(at: i)
-        spaces.insert(space, at: max(0, min(newIndex, spaces.count)))
+        spaces.insert(space, at: next.flatMap(index(of:)) ?? spaces.count)
         commit()
     }
 
@@ -1723,6 +1745,8 @@ final class Library {
         guard pages.count == spaces[s].bookmarks.count else { return false }
         spaces[s].bookmarks = pages
         spaces[s].folders = moved.folders.isEmpty ? nil : moved.folders
+        // A live folder keeps its own pages, and one put in it lands beside it.
+        keepLive(s)
         commit()
         return true
     }
@@ -1749,6 +1773,15 @@ final class Library {
     // MARK: Folders
 
     func folders(in spaceID: UUID) -> [BookmarkFolder] { space(spaceID)?.folders ?? [] }
+
+    /// A space's pinned pages and folders as a window lists them. A private one has no live folders: what's new and
+    /// read is yours.
+    func pins(in spaceID: UUID, isPrivate: Bool) -> (pages: [Bookmark], folders: [BookmarkFolder]) {
+        let pages = bookmarks(in: spaceID), all = folders(in: spaceID)
+        guard isPrivate, all.contains(where: { $0.live != nil }) else { return (pages, all) }
+        let live = Set(all.filter { $0.live != nil }.flatMap(\.bookmarkIDs))
+        return (pages.filter { !live.contains($0.id) }, all.filter { $0.live == nil })
+    }
 
     func folder(_ id: UUID) -> BookmarkFolder? {
         for space in spaces { if let f = space.folders?.first(where: { $0.id == id }) { return f } }
@@ -2684,13 +2717,52 @@ final class Library {
     /// Spaces, bookmarks and favorites as they are now, for undo.
     struct Snapshot: Equatable {
         fileprivate let siteRoutes: [SiteRoutes.Route]
-        fileprivate let spaces: [SpaceInfo]
+        fileprivate var spaces: [SpaceInfo]
         fileprivate let favorites: [Bookmark]
         fileprivate let favoriteSplits: [PinnedSplit]
         /// Which space was on which profile: moving a space to another profile can be undone. The profiles
         /// themselves aren't kept: making or removing one isn't undone.
         fileprivate let spaceProfiles: ProfileDirectory.Assignments
         var spaceIDs: Set<UUID> { Set(spaces.map(\.id)) }
+        func name(ofSpace id: UUID) -> String? { spaces.first { $0.id == id }?.name }
+        func folder(_ id: UUID) -> BookmarkFolder? { spaces.lazy.compactMap { $0.folders?.first { $0.id == id } }.first }
+
+        /// Opening or shutting a folder isn't an edit: snapshots that differ only in that are equal.
+        static func == (a: Snapshot, b: Snapshot) -> Bool {
+            a.siteRoutes == b.siteRoutes && a.favorites == b.favorites && a.favoriteSplits == b.favoriteSplits
+                && a.spaceProfiles == b.spaceProfiles && (a.spaces == b.spaces || a.unfolded == b.unfolded)
+        }
+
+        /// The spaces with every folder open.
+        private var unfolded: [SpaceInfo] {
+            spaces.map { space in
+                var space = space
+                space.folders = space.folders.map { $0.folding(Set($0.map(\.id)), open: true) }
+                return space
+            }
+        }
+
+        /// This library with `edits` to one space as they were in `earlier`, and all the rest as it is.
+        func takingBack(_ edits: SpaceEdits, of id: UUID, to earlier: Snapshot) -> Snapshot {
+            guard let i = spaces.firstIndex(where: { $0.id == id }), let was = earlier.spaces.first(where: { $0.id == id }) else { return self }
+            var spaces = spaces, profiles = spaceProfiles
+            if edits.contains(.name) { spaces[i].name = was.name }
+            if edits.contains(.icon) { spaces[i].icon = was.icon }
+            if edits.contains(.look) {
+                spaces[i].takeLook(of: was)
+                spaces[i].defaultColor = was.defaultColor
+            }
+            if edits.contains(.picture) { spaces[i].backgroundImage = was.backgroundImage }
+            if edits.contains(.profile) { profiles.spaces[id.uuidString] = earlier.spaceProfiles.spaces[id.uuidString] }
+            return Snapshot(siteRoutes: siteRoutes, spaces: spaces, favorites: favorites, favoriteSplits: favoriteSplits, spaceProfiles: profiles)
+        }
+    }
+
+    /// What the space editor changed about its space, for its one ⌘Z.
+    struct SpaceEdits: OptionSet {
+        let rawValue: Int
+        static let name = SpaceEdits(rawValue: 1 << 0), icon = SpaceEdits(rawValue: 1 << 1), look = SpaceEdits(rawValue: 1 << 2)
+        static let picture = SpaceEdits(rawValue: 1 << 3), profile = SpaceEdits(rawValue: 1 << 4)
     }
 
     var snapshot: Snapshot {
@@ -2706,6 +2778,26 @@ final class Library {
         commit()
     }
 
+    /// Puts `snapshot` back after a change that left `done`; a folder opened or shut since stays as it is now.
+    func restore(_ snapshot: Snapshot, undoing done: Snapshot) {
+        func byID(_ spaces: [SpaceInfo]) -> [UUID: BookmarkFolder] {
+            Dictionary(spaces.flatMap { $0.folders ?? [] }.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        }
+        let now = byID(spaces), left = byID(done.spaces)
+        var target = snapshot
+        for s in target.spaces.indices {
+            target.spaces[s].folders = target.spaces[s].folders?.map { folder in
+                guard let now = now[folder.id], let left = left[folder.id],
+                      now.isOpen != left.isOpen || now.tucked != left.tucked else { return folder }
+                var folder = folder
+                folder.isOpen = now.isOpen
+                folder.tucked = now.tucked
+                return folder
+            }
+        }
+        restore(target)
+    }
+
     /// Puts back the pinned pages, folders and pinned splits a change took out of a space (`before` to `after`), each
     /// where it was, and leaves the rest as it is now: a folder folded since, a live folder's fetch, a sync.
     func putBack(_ before: Snapshot, removedBy after: Snapshot) {
@@ -2715,16 +2807,39 @@ final class Library {
             guard let done = after.spaces.first(where: { $0.id == old.id }), let s = index(of: old.id) else { continue }
             let doneIDs = Set(done.bookmarks.map(\.id)), doneFolders = Set((done.folders ?? []).map(\.id))
             var folders = spaces[s].folders ?? []
-            let returning = Set(old.bookmarks.map(\.id).filter { !doneIDs.contains($0) && !held.contains($0) })
+            var returning = Set(old.bookmarks.map(\.id).filter { !doneIDs.contains($0) && !held.contains($0) })
             let gone = (old.folders ?? []).filter { folder in !doneFolders.contains(folder.id) && !folders.contains { $0.id == folder.id } }
             guard !returning.isEmpty || !gone.isEmpty else { continue }
-            // Each page just after the one before it that's still there.
+            let places = Dictionary((old.folders ?? []).compactMap { f in f.rank.map { (f.id, $0) } }, uniquingKeysWith: { a, _ in a })
             var list = spaces[s].bookmarks
+            // A live folder kept the entry with a page of its own (`keepLive`): the one coming back takes its place.
+            for was in old.folders ?? [] {
+                guard let f = folders.firstIndex(where: { $0.id == was.id }), var live = folders[f].live else { continue }
+                for item in was.live?.items ?? [] where returning.contains(item.bookmarkID) {
+                    guard let i = live.items.firstIndex(where: { $0.key == item.key }),
+                          let at = list.firstIndex(where: { $0.id == live.items[i].bookmarkID }) else { continue }
+                    folders[f].bookmarkIDs = folders[f].bookmarkIDs.map { $0 == list[at].id ? item.bookmarkID : $0 }
+                    list[at].id = item.bookmarkID
+                    live.items[i].bookmarkID = item.bookmarkID
+                    returning.remove(item.bookmarkID)
+                    held.insert(item.bookmarkID)
+                }
+                folders[f].live = live
+            }
+            // Each page just after the one before it that's still there.
             for (i, page) in old.bookmarks.enumerated() where returning.contains(page.id) {
                 let previous = old.bookmarks[..<i].last { p in list.contains { $0.id == p.id } }
                 let at = previous.flatMap { p in list.firstIndex { $0.id == p.id } }.map { $0 + 1 } ?? 0
                 list.insert(page, at: at)
                 held.insert(page.id)
+                // The folders below it move down with the pages; one right where it goes in stays on the side it was on.
+                for f in folders.indices {
+                    guard let rank = folders[f].rank, rank > Double(at) - 1 else { continue }
+                    let was = places[folders[f].id] ?? -.infinity
+                    guard rank > Double(at) || was > Double(i) else { continue }
+                    // Back at its old place, it's that number exactly, whatever adding and taking 1 rounded.
+                    folders[f].rank = abs(rank + 1 - was) < 1e-9 ? was : rank + 1
+                }
             }
             spaces[s].bookmarks = list
             let here = Set(list.map(\.id))
@@ -2747,8 +2862,8 @@ final class Library {
             }
             if spaces[s].folders != nil || !folders.isEmpty { spaces[s].folders = folders }
             var splits = spaces[s].pinnedSplits ?? []
-            for split in old.pinnedSplits ?? [] where split.ids.contains(where: returning.contains) && split.ids.allSatisfy(here.contains) {
-                if !splits.contains(where: { !Set($0.ids).isDisjoint(with: split.ids) }) { splits.append(split) }
+            for (i, split) in (old.pinnedSplits ?? []).enumerated() where split.ids.contains(where: returning.contains) && split.ids.allSatisfy(here.contains) {
+                if !splits.contains(where: { !Set($0.ids).isDisjoint(with: split.ids) }) { splits.insert(split, at: min(i, splits.count)) }
             }
             spaces[s].pinnedSplits = splits.isEmpty ? nil : splits
             tidyFolders(s)
@@ -2837,7 +2952,7 @@ final class Library {
     @discardableResult
     func addProfile(forSpace id: UUID) -> ProfileInfo? {
         guard let space = space(id) else { return nil }
-        let pick = ProfileDirectory.ownColor(for: space.color, used: profiles.map { color(of: $0) })
+        let pick = ProfileDirectory.ownColor(for: space.shownColor, used: profiles.map { color(of: $0) })
         let info = directory.addOwn(for: id, named: space.name, taken: profiles.map(\.displayName), color: pick)
         commit()
         return info

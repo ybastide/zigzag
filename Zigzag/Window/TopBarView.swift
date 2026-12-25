@@ -63,9 +63,13 @@ final class TopBarView: NSView {
     var pageColor: NSColor? {
         didSet {
             guard pageColor != oldValue else { return }
-            appearance = PageBar.inkAppearance(on: pageColor).flatMap(NSAppearance.init(named:))
+            appearance = PageBar.ink(on: pageColor, in: look)
             refreshOnPage()
         }
+    }
+    /// The window's light or dark, which a color that differs between them is read in.
+    var look: NSAppearance? {
+        didSet { if look?.name != oldValue?.name { appearance = PageBar.ink(on: pageColor, in: look) } }
     }
 
     /// The bar is over one page, whose color it wears or, before the page shows, will (#1029): the address keeps one
@@ -190,7 +194,7 @@ final class TopBarView: NSView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
     override var mouseDownCanMoveWindow: Bool { true }
     override func mouseDown(with event: NSEvent) { window?.titleBarMouseDown(event) }
 
@@ -383,6 +387,10 @@ final class TopBarView: NSView {
             tools = accessory.width(fitting: max(0, frames(accessory: 0, alone: true).address.width - (holdsAddress ? Self.addressMinWidth + Tokens.Space.x2 : 0)))
         }
         accessory?.isHidden = tools <= 0
+        // Extension buttons give way before the site does, as in the sidebar's field.
+        if holdsAddress, let address = address as? AddressView {
+            address.buttonsRoom = max(0, frames(accessory: tools, alone: true).address.width - Tokens.Pane.addressMinWidth - Tokens.Space.x2)
+        }
         let frames = frames(accessory: tools)
         var places: [(view: NSView, frame: NSRect)] = []
         if let accessory, let rect = frames.accessory { places.append((accessory, rect)) }

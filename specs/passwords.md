@@ -7,14 +7,24 @@
   Test: PasswordMenuTests.aFieldOffThePageYouSeeGetsNoMenu
 - A field in Zigzag Mini or an installed app's window → the same menu as in a browser window, over that window's page.
   Test: PasswordMenuTests.aFieldInAnInstalledAppGetsTheMenu
+- A field in a site's pop-up window, like Sign in with… → the same menu as in a tab, over the pop-up's page, and the key icon where tabs have it. A private window's pop-up is private, one of an AI app's own pages gets nothing, and neither does an extension's own page in a pop-up.
+  Test: PasswordMenuTests.aFieldInAPopUpGetsTheMenu
+  Test: PasswordMenuTests.aPrivateWindowsPopUpIsPrivate
+  Test: NothingOfYoursTests.noPasswordsInAPopUp
 - A sign-in field inside a frame → no menu; only the page's own fields get one.
   No test yet.
 - What it offers → logins saved for this exact address, newest used first, then one row for other parts of the site, which lists them once you pick it; Passwords… is always last, alone when nothing is saved.
   Test: SystemPasswordsTests.passwordsComesLastOnEverySignIn
+  Test: PasswordMenuTests.theOtherPartsOfTheSiteEndWithPasswords
+- The arrow keys in it → VoiceOver says the row they reach.
+  Test: PasswordMenuTests.theArrowKeysSayWhichRowTheyreOn
+- A field for your own name on a sign-up form (first, last or full name) → offers My Card, not your logins, and has no key icon.
+  Test: PasswordSafetyTests.yourNameOnASignUpFormIsntASignInField
 - A new-password field → Use Strong Password first, then your logins; in a private window a note takes its place.
   Test: PasswordMenuTests.aNewPasswordFieldOffersAStrongOneAndYourLogins
-- Start scrolling over the page or the menu → it goes at once; the glide of an earlier scroll leaves it.
+- Start scrolling over the page or the menu → it goes at once; the glide of an earlier scroll leaves it, and so does a box on the page that scrolls by itself.
   Test: SystemPasswordsTests.aScrollHidesTheMenuAsItStarts
+  Test: PasswordMenuTests.aBoxThatScrollsByItselfLeavesTheMenu
 - Click a sign-in field in another window, or the other page of a split, while the menu is up → the menu moves there, and the first page has its arrow keys, Return and Esc back.
   Test: PasswordMenuTests.theMenuMovingToAnotherWindowGivesTheFirstPageItsKeysBack
 - Switch tabs → the menu goes, and the Mac's list with it.
@@ -29,10 +39,14 @@
 ## Filling
 - Pick a login → the username and password go into the fields you can see, under any placeholder; a field covered by something else stays empty.
   Test: PasswordMenuTests.aPasswordFillsUnderItsPlaceholder
+- Pick Fill from My Card → fills the fields of that form your card has something for; a username, nickname or middle name is left to you, and a Chinese, Japanese or Korean name goes in family name first.
+  Test: PasswordSafetyTests.myCardLeavesUsernamesToYou
+  Test: PasswordSafetyTests.yourNameIsInItsLanguagesOrder
 - The page went to another site before the fill → nothing is filled, and a note says the page changed.
   Test: PasswordMenuTests.aPageThatMovedOnSaysSo
-- A fill that didn't happen, a strong password saved or not → a note over the page, in a browser window, Zigzag Mini or an installed app.
+- A fill that didn't happen, a strong password saved or not → a note over the page, in a browser window, Zigzag Mini, an installed app or a pop-up.
   Test: PasswordMenuTests.whatAFillHasToSayShowsInZigzagMiniAndInstalledApps
+  Test: PasswordMenuTests.whatAFillHasToSayShowsInAPopUp
 
 ## Passwords… (the Mac's list)
 - Passwords… → the Mac's own AutoFill list, opened on the field the menu was for.
@@ -53,14 +67,73 @@
 ## Saving
 - Sign in with a password you typed → once the site takes it, Save password? (or Update password?) at the top of the page; a wrong one, the form back empty, is never offered.
   Test: DialogPasswordFixesTests.failedSignInIsDropped
+- A sign-in that ends on another site (login.example.com, then the app's own) → the question stays there too, also as that page changes its own address, and goes once the tab goes on to a third site.
+  Test: PasswordMenuTests.aSignInThatLandsOnAnotherSiteKeepsItsQuestion
+- Sign in on a site's pop-up window → once the site takes it, or the pop-up closes itself, the same question comes up as the pop-up closes, over the page that opened it, and stays while that page is on its own site.
+  Test: PasswordMenuTests.aSignInPopUpThatClosesItselfOffersToSave
+  Test: PasswordMenuTests.aPopUpYouCloseOnceSignedInOffersToSave
+- A pop-up no tab opened, or whose tab has closed → the question comes up over the front tab of the window it came from, past any pop-up between.
+  Test: PasswordMenuTests.aPopUpWithNoOpenTabAsksOverTheWindowItCameFrom
+- A pop-up closed by you, or by a Cancel in it or in the page that opened it, before the site answered → nothing is offered.
+  Test: PasswordMenuTests.aPopUpClosedBeforeTheSiteAnswersOffersNothing
+  Test: PasswordMenuTests.aCancelThatLeadsToAnotherPageOffersNothing
+  Test: PasswordMenuTests.aPopUpThatClosesAtThePressTookNothing
+- Type a password and press Cancel, Forgot password? or a link to another page → it wasn't sent, or was turned down, so nothing is offered.
+  Test: PasswordMenuTests.aCancelThatLeadsToAnotherPageOffersNothing
+  Test: PasswordMenuTests.aPopUpsOwnCancelSendsNothing
+  Test: PasswordMenuTests.aStrongPasswordCanceledInAPopUpStaysPending
+- A sign-in turned down for a mistyped name, put right with the password still in its field → the question has the right name.
+  Test: PasswordMenuTests.aNamePutRightIsTheOneAskedAbout
+- A page that only asks you to confirm your password, one that's saved → nothing is asked.
+  Test: PasswordMenuTests.confirmingASavedPasswordAsksNothing
+- A pop-up that stays open after a sign-in → only the last login sent there is asked about as it closes, and not if that account was saved or changed since.
+  Test: PasswordMenuTests.aStrongPasswordTakenSinceLeavesNothingToAsk
+  Test: PasswordMenuTests.aLaterSignInLeavesNothingToAsk
+  Test: PasswordMenuTests.aLoginChangedSinceIsNotAskedAbout
 - A page that fills and sends its own password → nothing is offered.
   Test: PasswordSafetyTests.aPageCantOfferItsOwnPasswordForSaving
 - Never → that site isn't asked again.
   Test: PasswordStoreTests.remembersNeverSaveForASite
 - A private window → nothing is offered for saving, and a filled login isn't marked as used.
   No test yet.
+- A private window's pop-up → nothing is offered for saving.
+  Test: PasswordMenuTests.aPrivateWindowsPopUpOffersNothingToSave
 - Use Strong Password → filled and saved at once as a pending login; the account's old password is replaced only after you say Update.
   Test: StrongPasswordTests.aStrongPasswordAsksBeforeReplacingTheOldOne
+  Test: PasswordMenuTests.aStrongPasswordInAPopUpSettlesAsItCloses
+
+## The Passwords window
+- A login saved, changed or deleted, or a site you chose Never for, while the window is open and unlocked → the list has it at once, however long ago you unlocked.
+  Test: PasswordsWindowTests.theListKeepsUpAfterTheUnlockRanOut
+  Test: PasswordsWindowTests.aSiteYouChooseNeverForIsListedAtOnce
+- ⌘F → the cursor goes to Search sites and usernames. Esc there clears it, also when nothing matched.
+  Test: PasswordsWindowTests.findGoesToTheSearchAndEscClearsIt
+- Reused → passwords used on more than one site; one account saved on several addresses of its site (www. or not, http or https) isn't.
+  Test: PasswordHealthTests.reusedAcrossSitesOnly
+  Test: PasswordHealthTests.oneSitesAddressesArentReuse
+- A shown password changes, updated from a page → it goes back to dots until you show it again; used to sign in, it stays shown.
+  Test: PasswordsWindowTests.aShownPasswordGoesBackToDotsOnceItChanges
+- A site's icon arrives → its row and the pane beside it show it in place of the letter; icons are fetched only for the rows in view.
+  Test: PasswordsWindowTests.iconsShowAsTheyArriveAndOnlyForRowsInView
+- Go to another login or kind, or close the window, with changes to a login not saved → asks Save your changes? first, with Save, Don't Save and Cancel; with nothing changed it goes without asking, and locking drops them. A search leaves the login you're editing beside the list, also when it finds nothing; saved or canceled, it gives way to what the search found.
+  Test: PasswordsWindowTests.leavingUnsavedChangesAsksFirst
+  Test: PasswordsWindowTests.aSearchThatFindsNothingLeavesTheFieldsInView
+  Test: PasswordsWindowTests.theSearchTakesOverOnceTheEditIsOver
+  Test: PasswordsWindowTests.closingWithUnsavedChangesAsksFirst
+  Test: PasswordsWindowTests.lockingDropsTheEditAndItsQuestion
+- Give a login a username another login of its site has → a note says so, and the fields stay open.
+  Test: PasswordsWindowTests.aUsernameTheSiteAlreadyHasSaysSo
+- The list changes while you edit a login → its fields keep what you typed, and the cursor.
+  Test: PasswordsWindowTests.theCursorStaysInTheFieldWhileTheListUpdates
+- A page updates a login's password while you edit the login → saving a username or a note keeps the new password.
+  Test: PasswordsWindowTests.savingANoteKeepsAPasswordUpdatedMeanwhile
+- Delete → the login goes from the list at once and the next one is chosen; a second press right after deletes nothing. Allow Saving, and a password no longer weak or reused, go on to the next one too.
+  Test: PasswordsWindowTests.deletingGoesOnToTheNextLogin
+  Test: PasswordsWindowTests.allowingASiteGoesOnToTheNextOne
+  Test: PasswordsWindowTests.aPasswordThatIsntWeakAnymoreGivesWayToTheNext
+- Undo after Delete → the login is back just as it was, a generated password still marked as one; another login of the site is never changed.
+  Test: PasswordsWindowTests.undoPutsADeletedLoginBackAsItWas
+  Test: PasswordStoreTests.aDeletedLoginGoesBackAsItWas
 
 ## Password managers
 - A password manager extension on in a profile → Zigzag stops filling and offering to save there until you choose; passwords brought over from another browser still fill.
@@ -87,10 +160,15 @@
   Test: ExtensionScriptTests.theBridgeSendsPasswordSavingToZigzag
 - 1Password waiting on its app → "1Password is waiting for you" only after you used it or a field just before; a background connect never shows it.
   Test: CompanionAppNoticeTests.aBackgroundConnectWithNoUseNeverShowsIt
+  Test: CompanionAppNoticeTests.aClockSetBackSlightlyStillShowsItAtTheFirstLook
+  Test: LooksAfterUseTests.itsLookedAtOnceAfterUsesAndNeverOnItsOwn
 
 ## Passkeys
 - A site asks for a passkey while its page is waiting on one → the waiting request ends first, so the new one goes through.
   Test: PasskeyRequestsTests.aSecondRequestEndsTheWaitingOneFirst
+- Close a page that waits for a passkey, a tab's or a sign-in window's, or go to another page in it → its request ends first, so passkeys go on working everywhere.
+  Test: PasskeyRequestsTests.aRetiredPageEndsItsWaitingRequestFirst
+  Test: PageReleaseTests.aClosedPopUpWindowLetsGoOfItsPageAndScripts
 - Click a field the site marks for passkeys (autocomplete "webauthn") while its page waits for one → the fill menu lists the passkeys saved on this Mac for that site, by name, before your logins; with Fill saved passwords off, the passkeys alone.
   Test: PasskeySuggestionsTests.passkeysComeFirstThenLoginsThenPasswords
 - Which passkeys → only those for the page's own site or the parent domain it names, and only those the request allows; never another site's or a public suffix's, never in a frame, a new-password field, a page not served securely, or AI apps' profile.
@@ -113,6 +191,12 @@
 ## Site sign-in sheet
 - A site asks for a name and password (HTTP sign-in) → a sheet on its tab; only the page's own site can ask, other sites' images and frames get nothing.
   Test: PasswordSafetyTests.savedSignInsAnswerOnlyTheirOwnSite
+- It asks in a tab behind the one you're on, or while the window is minimized or Zigzag hidden → the page waits, and its sheet is there when you go to it. Close the tab, and it goes unanswered.
+  Test: SiteSignInTests.aBackgroundTabAsksOnceYouGoToIt
+  Test: SiteSignInTests.aPageOutOfSightKeepsItsQuestion
+  Test: SiteSignInTests.closingATabAtTheBackEndsItsQuestion
+- Such a tab is pictured for Show All Tabs, or for an AI app → what you're typing in keeps the keyboard; the sheet has it once you go to the tab.
+  Test: SiteSignInTests.aQuestionPicturedOutOfSightLeavesTheKeyboard
 - One login saved for that exact address → comes filled in; several, or one from another part of the site, wait behind Saved Passwords.
   Test: PasswordSafetyTests.signInSheetFillsInOnlyThisAddresssLogin
 - An extension that answers sign-ins (1Password) → its name and password sign in, before the sheet or while it's up.
@@ -121,6 +205,17 @@
   Test: SiteSignInTests.stopTakesTheSignInAway
   Test: SiteSignInTests.aPageStillWaitingAsksOnceTheOneThatAskedHasGone
   Test: SiteSignInTests.aWaitingPageStoppedTooNeverAsks
+  Test: SiteSignInTests.aWaitingPagesRequestEndsWithIt
+- Tabs side by side wait for the same sign-in, a site's or a proxy's → one sheet for both; close the tab it's on, and the other asks for itself. A tab anywhere else, left in front as the one that asks goes to the back, or zoomed over it, has its own sheet. Signing in on one sheet answers the others too; Cancel leaves them up.
+  Test: SiteSignInTests.aTabLeftInFrontAsksForItself
+  Test: SiteSignInTests.aPaneEnlargedOverTheOneThatAsksAsksForItself
+  Test: SiteSignInTests.tabsAtTheBackEachAskOnceShown
+  Test: SiteSignInTests.cancelInFrontLeavesTheTabAtTheBackAsking
+  Test: SiteSignInTests.closingTheTabThatAsksLeavesTheOtherToAsk
+- The site refuses what you entered → each of them asks again; none sends the refused one again by itself.
+  Test: SiteSignInTests.aRefusedPasswordIsntSentAgainUnasked
+- A minimized or hidden pop-up window wants the sign-in a tab asks for → what you enter there goes for it too; back in sight, it asks for itself.
+  Test: SiteSignInTests.aHiddenPopUpWaitsOnTheTabThatAsks
 - Stop while an extension is still being asked, then Reload → the new load asks for itself, with its own sheet.
   Test: SiteSignInTests.reloadAfterStopAsksAgain
 - Stop with a second sign-in waiting behind the first, or behind a message from the page → it never shows; the message stays.

@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import UserNotifications
 import WebKit
 @testable import Zigzag
 
@@ -90,5 +91,113 @@ struct WebNotificationsTests {
             """, contentWorld: .page) as? String
         #expect(asked == "function")
         withExtendedLifetime(loading) {}
+    }
+
+    // MARK: macOS's own answer
+
+    /// What System Settings › Notifications says of Zigzag, and what macOS's own question comes back with.
+    private final class SystemAnswer {
+        var status: UNAuthorizationStatus
+        var allowsWhenAsked = false
+        var asked = 0
+        init(_ status: UNAuthorizationStatus) { self.status = status }
+
+        func lets(_ notifications: WebNotifications) async -> Bool {
+            await notifications.mayNotify(status: { status }, ask: { asked += 1; return allowsWhenAsked })
+        }
+    }
+
+    /// macOS said no once, then Zigzag was turned on in System Settings: the next one shows, with no relaunch (#1057).
+    @Test func turnedOnInSystemSettingsTheyShowAgain() async {
+        let notifications = WebNotifications(), system = SystemAnswer(.denied)
+        let refused = await system.lets(notifications)
+        #expect(!refused)
+        system.status = .authorized
+        let allowed = await system.lets(notifications)
+        #expect(allowed)
+        system.status = .denied
+        let offAgain = await system.lets(notifications)
+        #expect(!offAgain)
+        #expect(system.asked == 0)
+    }
+
+    /// The first one asks macOS, and shows once that's allowed.
+    @Test func allowedWhenMacOSAsksTheyShow() async {
+        let notifications = WebNotifications(), system = SystemAnswer(.notDetermined)
+        system.allowsWhenAsked = true
+        let allowed = await system.lets(notifications)
+        #expect(allowed)
+        #expect(system.asked == 1)
+    }
+
+    /// macOS's question put away without an answer isn't asked again for every message, and its answer counts once
+    /// it's given (#1057).
+    @Test func macOSAsksOnceUntilAnswered() async {
+        let notifications = WebNotifications(), system = SystemAnswer(.notDetermined)
+        for _ in 0..<2 {
+            let shows = await system.lets(notifications)
+            #expect(!shows)
+        }
+        #expect(system.asked == 1)
+        system.status = .authorized
+        let allowed = await system.lets(notifications)
+        #expect(allowed)
+        #expect(system.asked == 1)
+    }
+
+    // MARK: A click on one
+
+    /// The notification of `tab`'s page clicked, or swiped away.
+    private func answer(_ tab: Tab, dismissed: Bool = false) {
+        WebNotifications.shared.answered(key: "\(tab.id.uuidString)|id:1", dismissed: dismissed)
+    }
+
+    private func inWindow(_ body: (BrowserWindowController, NSWindow) throws -> Void) throws {
+        let controller = WindowManager.shared.newWindow(spaceID: Library.shared.spaces[0].id, showCommandBar: false, placement: .behind)
+        defer { controller.window?.close() }
+        try body(controller, #require(controller.window))
+    }
+
+    private let blank = URL(string: "about:blank")!
+
+    @Test func aClickShowsTheTabInItsWindow() throws {
+        try inWindow { controller, window in
+            let tabs = controller.tabManager
+            let tab = tabs.newTab(url: blank, spaceID: tabs.currentSpaceID)
+            tabs.select(tabs.newTab(url: blank, spaceID: tabs.currentSpaceID))
+            window.orderOut(nil)
+            answer(tab)
+            #expect(window.isVisible)
+            #expect(tabs.selectedTab === tab)
+        }
+    }
+
+    /// An installed app's window comes up for its own notification, not whichever window was last in front (#1057).
+    @Test func aClickShowsTheInstalledAppsWindow() throws {
+        let space = Library.shared.spaces[0].id
+        let app = WebApp(id: UUID().uuidString, name: "Chat", url: blank, profileID: Library.shared.profileID(ofSpace: space),
+                         spaceID: space, bundlePath: "/nonexistent/Chat.app", created: Date())
+        WebAppWindowController.show(app)
+        let controller = try #require(WebAppWindowController.controller(for: app.id))
+        let window = try #require(controller.window)
+        defer { window.close() }
+        window.orderOut(nil)
+        answer(controller.tab, dismissed: true)
+        #expect(!window.isVisible)
+        answer(controller.tab)
+        #expect(window.isVisible)
+    }
+
+    /// So does Zigzag Mini, and the browser window under one that's in a page (#1057).
+    @Test(arguments: [false, true]) func aClickShowsTheMini(docked: Bool) throws {
+        try inWindow { controller, browser in
+            let mini = MiniWindowController.open(fromPage: blank, configuration: nil, opener: nil, in: controller, dockedIn: docked ? controller : nil)
+            defer { mini.window?.close() }
+            #expect(mini.isDockedInPage == docked)
+            let window = try docked ? browser : #require(mini.window)
+            window.orderOut(nil)
+            answer(mini.tab)
+            #expect(window.isVisible)
+        }
     }
 }

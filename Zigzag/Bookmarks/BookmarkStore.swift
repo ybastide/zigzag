@@ -148,6 +148,18 @@ final class BookmarkStore {
         changed.send(profile)
     }
 
+    /// Takes a deleted profile's bookmarks out, once they're read. True when the file has none of them any more; false
+    /// when it couldn't be written (a newer Zigzag's, or the disk is full).
+    func forget(_ profile: UUID) async -> Bool {
+        await withCheckedContinuation { done in whenLoaded { done.resume() } }
+        // A redo of its first bookmark no longer matches, so it can't write that back.
+        Self.emptyTrees[profile] = nil
+        guard let tree = trees.removeValue(forKey: profile) else { return fileStatus != .newer }
+        for page in tree.allPages { entries[page.id] = nil }
+        changed.send(profile)
+        return await withCheckedContinuation { done in write(waiting: false) { done.resume(returning: $0) } }
+    }
+
     func save() {
         saveDebouncer.call { [self] in write(waiting: false) }
     }
@@ -157,25 +169,34 @@ final class BookmarkStore {
         if isLoaded { write(waiting: true) } else { writer.sync {} }
     }
 
-    private func write(waiting: Bool) {
+    private var stored: Stored {
+        Stored(profiles: trees.keys.sorted { $0.uuidString < $1.uuidString }.map { Stored.Profile(profile: $0, tree: trees[$0]!) })
+    }
+
+    /// `done` hears, on the writer's queue, whether it was written.
+    private func write(waiting: Bool, done: (@Sendable (Bool) -> Void)? = nil) {
         saveDebouncer.cancel()
         guard isLoaded else { return }
         #if DEBUG
         debugWrites += 1
         #endif
-        let stored = Stored(profiles: trees.keys.sorted { $0.uuidString < $1.uuidString }.map { Stored.Profile(profile: $0, tree: trees[$0]!) })
-        let file = self.file
+        let stored = self.stored, file = self.file
         // Encoded on the writer's queue too: ten thousand bookmarks are a few milliseconds the main thread keeps.
-        writer.async { _ = JSONStore.saveVersioned(stored, to: file) }
+        writer.async {
+            let saved = JSONStore.saveVersioned(stored, to: file)
+            done?(saved)
+        }
         if waiting { writer.sync {} }
     }
 
     /// Waits for the writes already queued.
     func waitForWrites() { writer.sync {} }
 
-    #if DEBUG
-    /// Everything as it is, for a test to put back.
+    /// Every profile's bookmarks as they are.
     var snapshot: [UUID: BookmarkTree] { trees }
+
+    #if DEBUG
+    /// For a test to put back what `snapshot` gave.
     func restore(_ snapshot: [UUID: BookmarkTree]) {
         let profiles = Set(trees.keys).union(snapshot.keys)
         trees = snapshot

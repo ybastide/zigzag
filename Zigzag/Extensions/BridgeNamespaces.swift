@@ -9,14 +9,15 @@ import os
 // The smaller Chrome namespaces the bridge answers (ExtensionBridge). Each is the Chrome API's shape over what
 // Zigzag or macOS already has; anything left out says so by name rather than doing nothing.
 
-// MARK: - nativeHosts
+// MARK: - optionalPermissions
 
-/// Native messaging a manifest lists as optional, which WebKit grants every extension for Zigzag's bridge: held only
-/// as the person allowed it, for permissions.contains, request, remove and getAll (webkit-differences.js).
+/// Permissions a manifest lists as optional that Zigzag answers for (downloads, bookmarks), and native messaging, which
+/// WebKit grants every extension for Zigzag's bridge: held only as the person allowed them, for permissions.contains,
+/// request, remove and getAll (webkit-differences.js).
 @available(macOS 15.4, *)
 @MainActor
-final class BridgeNativeHosts: BridgeNamespace {
-    static let name = "nativeHosts"
+final class BridgeOptionalPermissions: BridgeNamespace {
+    static let name = "optionalPermissions"
     static let permission = ""
     /// The extensions it answers: one profile's.
     weak var host: ExtensionHost?
@@ -24,10 +25,11 @@ final class BridgeNativeHosts: BridgeNamespace {
 
     func call(_ fn: String, args: [Any], extensionID: String) async throws -> Any? {
         let host = try liveHost()
+        let names = Set(args.first as? [String] ?? [])
         switch fn {
-        case "held": return host.allowsNativeHosts(extensionID)
-        case "request": return await host.askForNativeHosts(extensionID)
-        case "remove": return host.forgetNativeHosts(extensionID)
+        case "held": return host.heldPermissions(names, by: extensionID).sorted()
+        case "request": return await host.askForPermissions(names, for: extensionID)
+        case "remove": return host.forgetPermissions(names, of: extensionID)
         default: throw BridgeError.unsupported(Self.name, fn)
         }
     }
@@ -54,10 +56,12 @@ final class BridgeHistory: BridgeNamespace {
         switch fn {
         case "search":
             let query = args.object(0)
-            let limit = Int(saturating: query.number("maxResults") ?? 100)
+            // In Chrome 0 is as many as there are.
+            let wanted = Int(saturating: query.number("maxResults") ?? 100)
+            let limit = wanted == 0 ? HistoryStore.mostItems : wanted
             // Chrome's default reaches back a day when there's no start time.
             let start = query.date("startTime") ?? (query["startTime"] == nil ? Date(timeIntervalSinceNow: -86_400) : nil)
-            return store.items(matching: query.string("text") ?? "", from: start, to: query.date("endTime"), limit: limit).map(Self.item)
+            return await store.items(matching: query.string("text") ?? "", from: start, to: query.date("endTime"), limit: limit).map(Self.item)
         case "getVisits":
             guard let url = args.object(0).string("url").flatMap(URL.init(string:)), let found = store.item(for: url) else { return [Any]() }
             // Zigzag keeps a page's latest visit and how many, not each one: the latest stands for them.
@@ -127,7 +131,7 @@ final class BridgeTopSites: BridgeNamespace {
         let host = try liveHost()
         var seen = Set<String>(), sites: [[String: Any]] = []
         let favorites = Library.shared.favorites(in: host.profileID).map { ($0.url, $0.title) }
-        let visited = (host.profile?.history.mostVisited(limit: 20) ?? []).map { ($0.url, $0.title) }
+        let visited = (await host.profile?.history.mostVisited(limit: 20) ?? []).map { ($0.url, $0.title) }
         for (url, title) in favorites + visited where sites.count < 10 && seen.insert(url.absoluteString).inserted {
             sites.append(["url": url.absoluteString, "title": title])
         }
@@ -226,15 +230,25 @@ final class BridgeSessions: BridgeNamespace {
     /// This profile's closed tabs and windows, from every everyday window.
     private func closed() -> [Entry] {
         let found = WindowManager.shared.recentlyClosed
-        return Self.mine(tabs: found.tabs, windows: found.windows, profile: profileID, profileOf: Library.shared.profileID(ofSpace:))
+        return Self.mine(tabs: found.tabs, windows: found.windows, profile: profileID, profileOf: Library.shared.profileID(ofSpace:)) { page in
+            let library = Library.shared
+            if let space = library.spaceID(ofBookmark: page) { return library.profileID(ofSpace: space) }
+            return library.isFavorite(page) ? library.directory.profileID(ofFavorite: page) : nil
+        }
     }
 
-    /// The tabs with a page and the windows on `profile`, each tab once.
+    /// The tabs with a page and the windows on `profile`, each tab once. A window has spaces of every profile: only
+    /// this one's tabs, pinned pages and favorites are listed of it, though all of it comes back when it's restored.
     static func mine(tabs: [TabManager.ClosedTab], windows: [(id: UUID, state: SessionState.WindowState, closedAt: Date)],
-                     profile: UUID, profileOf: (UUID) -> UUID) -> [Entry] {
+                     profile: UUID, profileOf: (UUID) -> UUID, profileOfPage: (UUID) -> UUID?) -> [Entry] {
         var seen = Set<UUID>()
         let kept = tabs.filter { $0.url != nil && profileOf($0.spaceID) == profile && seen.insert($0.id).inserted }.map(Entry.tab)
-        return kept + windows.filter { profileOf($0.state.currentSpaceID) == profile }.map { Entry.window(id: $0.id, state: $0.state, closedAt: $0.closedAt) }
+        return kept + windows.filter { profileOf($0.state.currentSpaceID) == profile }.map { window in
+            var state = window.state
+            state.spaces.removeAll { profileOf($0.spaceID) != profile }
+            state.bookmarkTabs.removeAll { profileOfPage($0.bookmarkID) != profile }
+            return Entry.window(id: window.id, state: state, closedAt: window.closedAt)
+        }
     }
 
     /// Newest first; a tie goes to the one listed later, as it closed after.
@@ -277,6 +291,28 @@ final class BridgeSessions: BridgeNamespace {
 
 // MARK: - notifications
 
+/// What an extension's notification says. Chrome's other fields (progress, icon, buttons) aren't shown.
+struct ExtensionNotificationText: Equatable {
+    var title = ""
+    var message = ""
+    var context: String?
+    var silent = false
+
+    /// As it is after an update, which changes only the fields it names.
+    func updated(with options: [String: Any]) -> Self {
+        Self(title: options.string("title") ?? title, message: options.string("message") ?? message,
+             context: options.string("contextMessage") ?? context, silent: options["silent"] as? Bool ?? silent)
+    }
+
+    func reads(like other: Self) -> Bool { title == other.title && message == other.message && context == other.context }
+
+    /// create(id?, options): the ID, if one was given, and the options. undefined arrives as null (bridge.js).
+    static func arguments(_ args: [Any]) -> (id: String?, options: [String: Any]) {
+        if let options = args.first as? [String: Any] { return (nil, options) }
+        return (args.string(0).flatMap { $0.isEmpty ? nil : $0 }, args.object(1))
+    }
+}
+
 /// `chrome.notifications`, shown by macOS under Zigzag, titled with the extension's name. A click opens nothing on
 /// its own; it tells the extension, which decides (most open a tab).
 @available(macOS 15.4, *)
@@ -291,19 +327,40 @@ final class BridgeNotifications: BridgeNamespace {
     init(host: ExtensionHost) { self.host = host; profileID = host.profileID }
     static let prefix = ExtensionNotificationKey.prefix
 
+    /// What each notification says and when it was made, by its key, for the updates to come. The newest are kept.
+    private var shown: [String: (text: ExtensionNotificationText, made: Date)] = [:]
+    private static let mostKept = 200
+
+    /// How one is shown; tests stand in for macOS.
+    lazy var post: @MainActor (_ key: String, _ extensionID: String, _ text: ExtensionNotificationText) async -> Bool = { [weak self] key, id, text in
+        guard let host = self?.host else { return false }
+        return await WebNotifications.shared.showForExtension(key: key, extensionID: id, name: host.displayName(for: id), title: text.title, message: text.message,
+                                                              context: text.context, silent: text.silent)
+    }
+
     func call(_ fn: String, args: [Any], extensionID: String) async throws -> Any? {
-        let host = try liveHost()
+        _ = try liveHost()
         switch fn {
-        case "create", "update":
-            // create(id?, options) or create(options); update(id, options).
-            let id = args.string(0) ?? UUID().uuidString
-            let options = args.first is String ? args.object(1) : args.object(0)
-            let shown = await WebNotifications.shared.showForExtension(key: key(extensionID, id), extensionID: extensionID, name: host.displayName(for: extensionID),
-                                                                       title: options.string("title") ?? "", message: options.string("message") ?? "",
-                                                                       context: options.string("contextMessage"), silent: options["silent"] as? Bool == true)
-            return fn == "create" ? id : shown
+        case "create":
+            let (given, options) = ExtensionNotificationText.arguments(args)
+            let id = given ?? UUID().uuidString, mine = key(extensionID, id)
+            let text = ExtensionNotificationText().updated(with: options)
+            // Before it's up: an update can come right behind it.
+            shown[mine] = (text, Date())
+            if shown.count > Self.mostKept, let oldest = shown.min(by: { $0.value.made < $1.value.made })?.key { shown[oldest] = nil }
+            if await !post(mine, extensionID, text) { shown[mine] = nil }
+            return id
+        case "update":
+            guard let id = args.string(0) else { return false }
+            let mine = key(extensionID, id)
+            guard let before = shown[mine]?.text else { return false }
+            let text = before.updated(with: args.object(1))
+            shown[mine]?.text = text
+            // Shown again only when it reads differently: a progress bar's step isn't shown, so it doesn't alert.
+            return text.reads(like: before) ? true : await post(mine, extensionID, text)
         case "clear":
             guard let id = args.string(0) else { return false }
+            shown[key(extensionID, id)] = nil
             WebNotifications.shared.clearForExtension(keys: [key(extensionID, id)])
             return true
         case "getAll":
@@ -325,15 +382,18 @@ final class BridgeNotifications: BridgeNamespace {
     static func answered(key: String, dismissed: Bool) {
         guard let key = ExtensionNotificationKey(key),
               let profile = Profiles.shared.all.first(where: { $0.id == key.profile ?? Profile.defaultID }) else { return }
+        let bridge = profile.extensions.bridge
         if dismissed {
-            profile.extensions.bridge.emit("notifications.onClosed", [key.id, true], to: key.extensionID)
+            bridge.notifications.shown[key.string] = nil
+            bridge.emit("notifications.onClosed", [key.id, true], to: key.extensionID)
         } else {
-            profile.extensions.bridge.emit("notifications.onClicked", [key.id], to: key.extensionID)
+            bridge.emit("notifications.onClicked", [key.id], to: key.extensionID)
         }
     }
 
     func release(_ extensionID: String) {
         let mine = key(extensionID, "")
+        shown = shown.filter { !$0.key.hasPrefix(mine) }
         Task { @MainActor in
             let delivered = await UNUserNotificationCenter.current().deliveredNotifications().map(\.request.identifier).filter { $0.hasPrefix(mine) }
             WebNotifications.shared.clearForExtension(keys: delivered)
@@ -647,6 +707,35 @@ final class BridgeActionClicks: BridgeNamespace {
     }
 
     func release(_ extensionID: String) { listening.remove(extensionID) }
+}
+
+// MARK: - Cookie looks kept
+
+/// What an extension's background last saw of the cookies it may read, as a digest of each, so one a cookie change
+/// wakes can tell which changed (webkit-differences.js). In memory only.
+@available(macOS 15.4, *)
+@MainActor
+final class BridgeCookieLooks: BridgeNamespace {
+    static let name = "cookieLooks"
+    static let permission = "cookies"
+    weak var host: ExtensionHost?
+    private var looks: [String: [String: String]] = [:]
+    init(host: ExtensionHost) { self.host = host }
+
+    func call(_ fn: String, args: [Any], extensionID: String) async throws -> Any? {
+        _ = try liveHost()
+        switch fn {
+        case "last": return looks[extensionID]
+        case "keep":
+            // A cookie that's gone has no digest.
+            for (cookie, digest) in args.object(0) { looks[extensionID, default: [:]][cookie] = digest as? String }
+            if looks[extensionID] == nil { looks[extensionID] = [:] }
+            return nil
+        default: throw BridgeError.unsupported(Self.name, fn)
+        }
+    }
+
+    func release(_ extensionID: String) { looks[extensionID] = nil }
 }
 
 // MARK: - Context menu items kept
@@ -983,14 +1072,16 @@ final class BridgeIdle: BridgeNamespace {
     /// The extensions it answers: one profile's.
     weak var host: ExtensionHost?
     init(host: ExtensionHost) { self.host = host }
-    private var interval: Double = 60
+    /// How long each extension wants the Mac quiet before it's idle, and what it was last told: one asking for an hour
+    /// leaves another's five minutes alone.
+    private var intervals: [String: Double] = [:]
+    private var last: [String: String] = [:]
     private var timer: Timer?
-    private var last = "active"
 
     func call(_ fn: String, args: [Any], extensionID: String) async throws -> Any? {
         switch fn {
         case "queryState": return Self.state(threshold: max(15, args.number(0) ?? 60))
-        case "setDetectionInterval": interval = max(15, args.number(0) ?? 60); return nil
+        case "setDetectionInterval": intervals[extensionID] = max(15, args.number(0) ?? 60); return nil
         case "getAutoLockDelay": return 0
         default: throw BridgeError.unsupported(Self.name, fn)
         }
@@ -998,15 +1089,38 @@ final class BridgeIdle: BridgeNamespace {
 
     func startEvents() {
         guard timer == nil else { return }
-        last = Self.state(threshold: interval)
+        // What it is now is no change to tell.
+        last = [:]
+        tell()
         timer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
                 guard let bridge = self.host?.bridge, bridge.isListened("idle.onStateChanged") else { self.timer?.invalidate(); self.timer = nil; return }
-                let now = Self.state(threshold: self.interval)
-                if now != self.last { self.last = now; bridge.emit("idle.onStateChanged", [now]) }
+                self.tell()
             }
         }
+    }
+
+    private func tell() {
+        guard let bridge = host?.bridge else { return }
+        for (id, state) in changes(for: bridge.listeners(to: "idle.onStateChanged"), state: Self.state(threshold:)) {
+            bridge.emit("idle.onStateChanged", [state], to: id)
+        }
+    }
+
+    /// The listening extensions the Mac's state has changed for since they were last told, each by its own interval. One
+    /// that has only just started listening is told from its next change on.
+    func changes(for listeners: Set<String>, state: (Double) -> String) -> [(id: String, state: String)] {
+        listeners.sorted().compactMap { id in
+            let now = state(intervals[id] ?? 60)
+            let before = last.updateValue(now, forKey: id)
+            return before == nil || before == now ? nil : (id, now)
+        }
+    }
+
+    func release(_ extensionID: String) {
+        intervals[extensionID] = nil
+        last[extensionID] = nil
     }
 
     static func state(threshold: Double) -> String {
@@ -1111,8 +1225,9 @@ final class BridgeSpeech: BridgeNamespace {
     private var lines = 0
     private let deadline: TimeInterval
     private let makeVoice: @Sendable (_ heard: @escaping @Sendable (SpeechHeard) -> Void) -> SpeechVoice
-    /// The utterance speaking, with the extension, the ID its script gave it for `onEvent`, and the line it's on.
-    private var speaking: [ObjectIdentifier: (extensionID: String, id: String, line: Int)] = [:]
+    /// The utterances speaking or waiting, each with its extension, the ID its script gave it if it listens
+    /// (`onEvent`), and the line it's on.
+    private var speaking: [ObjectIdentifier: (extensionID: String, id: String?, line: Int)] = [:]
     /// Tests hear each event sent to an extension here.
     var sent: ((_ extensionID: String, _ id: String, _ event: [String: Any]) -> Void)?
 
@@ -1229,10 +1344,9 @@ final class BridgeSpeech: BridgeNamespace {
             utterance.volume = Float(min(max(options.number("volume") ?? 1, 0), 1))
             utterance.voice = voice
             let line = currentLine()
-            if let id = options.string("__utterance") {
-                speaking[ObjectIdentifier(utterance)] = (extensionID, id, line.number)
-                kept[ObjectIdentifier(utterance)] = utterance
-            }
+            // One its script doesn't listen to is kept too, so it stops with its extension.
+            speaking[ObjectIdentifier(utterance)] = (extensionID, options.string("__utterance"), line.number)
+            kept[ObjectIdentifier(utterance)] = utterance
             let carried = Carried(value: utterance)
             _ = await onLine(line) { voice in
                 if !enqueue { voice.stop() }
@@ -1272,7 +1386,8 @@ final class BridgeSpeech: BridgeNamespace {
         kept = [:]
     }
 
-    private func tell(_ extensionID: String, _ id: String, _ event: [String: Any]) {
+    private func tell(_ extensionID: String, _ id: String?, _ event: [String: Any]) {
+        guard let id else { return }
         sent?(extensionID, id, event)
         host?.bridge.emit("tts.utterance", [id, event], to: extensionID)
     }
@@ -1572,6 +1687,7 @@ final class BridgeExtensionFetch: BridgeNamespace {
     func call(_ fn: String, args: [Any], extensionID: String) async throws -> Any? {
         if fn == "cancel", let text = args.string(0), let id = UUID(uuidString: text) {
             requests.cancel(id, extensionID: extensionID)
+            if let call = localCalls[id], call.extensionID == extensionID { call.task.cancel() }
             return nil
         }
         guard fn == "fetch" else { throw BridgeError.unsupported(Self.name, fn) }
@@ -1592,7 +1708,11 @@ final class BridgeExtensionFetch: BridgeNamespace {
             if local.credentials.sendsCookies, let cookie = await LocalReceivers.cookies(for: url, in: store, crossSite: false) {
                 local.headers["Cookie"] = cookie
             }
-            let answer = try await LocalReceivers.send(local, as: .webExtension(id: extensionID))
+            // Kept while it runs: an app may take minutes, and the extension may give up sooner.
+            let call = Task { [local] in try await LocalReceivers.send(local, as: .webExtension(id: extensionID)) }
+            localCalls[requestID] = (extensionID, call)
+            defer { localCalls[requestID] = nil }
+            let answer = try await call.value
             if local.credentials.sendsCookies { await LocalReceivers.store(answer, for: url, in: store) }
             return Self.localReceiverAnswer(answer)
         }
@@ -1633,6 +1753,8 @@ final class BridgeExtensionFetch: BridgeNamespace {
     }
 
     private let sameSiteCookies = SameSiteCookieCheck()
+    /// Calls to an app on this Mac that are still running.
+    private var localCalls: [UUID: (extensionID: String, task: Task<LocalReceivers.Response, Error>)] = [:]
 
     /// A Chrome extension whose pages are at WebKit's address (added before #668): its requests to sites it has no
     /// access to go out from Chrome's address, as they would at Chrome's, so a server's CORS answer for it applies (#1011).
@@ -1685,12 +1807,18 @@ final class BridgeExtensionFetch: BridgeNamespace {
 }
 
 /// `keepsSameSiteCookies` per host, kept until the profile's cookies change, so a burst of fetches reads them once.
+/// Where changes can't be heard, answers last only `unheardLife`.
 @available(macOS 15.4, *)
 @MainActor
 final class SameSiteCookieCheck: NSObject, WKHTTPCookieStoreObserver {
     private var known: [String: Bool] = [:]
     private var changes = 0
     private weak var watched: WKHTTPCookieStore?
+    /// The network process whose cookie changes are heard: WebKit reports none of one started after it.
+    private var heard = 0
+    /// When the answers kept without hearing changes began, in system uptime.
+    private var unheardSince = -TimeInterval.infinity
+    static let unheardLife: TimeInterval = 2
 
     // The store doesn't retain its observers.
     isolated deinit { watched?.remove(self) }
@@ -1701,12 +1829,20 @@ final class SameSiteCookieCheck: NSObject, WKHTTPCookieStoreObserver {
             watched?.remove(self)
             cookieStore.add(self)
             watched = cookieStore
+            heard = SessionCookies.watchedProcess(of: store) ?? NetworkProcessCookies.process(of: store)
             known = [:]
+        }
+        let running = NetworkProcessCookies.process(of: store), now = ProcessInfo.processInfo.systemUptime
+        if running == 0 || running != heard, now - unheardSince > Self.unheardLife {
+            known = [:]
+            unheardSince = now
         }
         let host = url.host()?.lowercased() ?? ""
         if let answer = known[host] { return answer }
         let before = changes
         let answer = await BridgeExtensionFetch.keepsSameSiteCookies(url, in: store)
+        // The process was still starting when this was added to it.
+        if heard == 0, watched === cookieStore, SessionCookies.watchedProcess(of: store) == nil { heard = NetworkProcessCookies.process(of: store) }
         // Not kept if the cookies changed while they were read.
         if changes == before, watched === cookieStore, known.count < 512 { known[host] = answer }
         return answer
@@ -1721,6 +1857,11 @@ final class SameSiteCookieCheck: NSObject, WKHTTPCookieStoreObserver {
 
     /// Hosts answered and not yet cleared.
     var count: Int { known.count }
+
+    #if DEBUG
+    /// As after the network process watched has ended.
+    func debugStopHearing() { heard = -1 }
+    #endif
 }
 
 /// One profile's in-flight requests. Kept apart from the host so transport tests use temporary stores without
@@ -1789,19 +1930,13 @@ final class ExtensionFetchRequests {
     }
 
     /// A request to a site the extension may reach, by its credentials. Omit: sent here with no cookies, as WebKit's own
-    /// fetch can still hold it to the site's CORS answer, which Chrome never asks for (#478); a read too big to carry
-    /// is safe to send again and goes to WebKit. Default: sent here when WebKit would leave SameSite cookies out.
-    /// Include: always here, with every cookie.
+    /// fetch can still hold it to the site's CORS answer, which Chrome never asks for (#478). Default: sent here when
+    /// WebKit would leave SameSite cookies out. Include: always here, with every cookie.
     func withHostAccess(_ options: [String: Any], url: URL, extensionID: String, store: WKWebsiteDataStore, requestID: UUID = UUID(),
                         keepsSameSiteCookies: @MainActor () async -> Bool, authorize: @escaping @MainActor @Sendable (URL) -> Bool) async throws -> Any? {
         switch options["credentials"] as? String {
         case "omit":
-            do {
-                return try await direct(options, url: url, extensionID: extensionID, store: store, requestID: requestID, authorize: authorize)
-            } catch let error as BridgeError where error.message == ExtensionWriteTransfer.tooLarge
-                        && ["GET", "HEAD"].contains((options["method"] as? String ?? "GET").uppercased()) {
-                return ["fallback": true]
-            }
+            return try await direct(options, url: url, extensionID: extensionID, store: store, requestID: requestID, authorize: authorize)
         case "same-origin":
             guard await keepsSameSiteCookies() else { return ["fallback": true] }
             return try await direct(options, url: url, extensionID: extensionID, store: store, requestID: requestID, authorize: authorize)
@@ -1830,7 +1965,7 @@ final class ExtensionFetchRequests {
         else { return ["fallback": true] }
         var request = try Self.writeRequest(options, body: body, url: url, extensionID: extensionID, methods: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"])
         request.sendsCookies = options["credentials"] as? String != "omit"
-        return try await send(request, key: key, store: store, followsOtherOrigins: true, authorize: authorize)
+        return try await sendOrFallBack(request, key: key, store: store, authorize: authorize)
     }
 
     /// A request to a site the extension has no access to, as Chrome sends one: from chrome-extension://<id>, with a
@@ -1856,7 +1991,18 @@ final class ExtensionFetchRequests {
         var request = try Self.writeRequest(options, body: body, url: url, extensionID: extensionID, methods: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"])
         request.sendsCookies = options["credentials"] as? String == "include"
         request.cors = true
-        return try await send(request, key: key, store: store, followsOtherOrigins: true, authorize: authorize)
+        return try await sendOrFallBack(request, key: key, store: store, authorize: authorize)
+    }
+
+    /// `send`, following redirects to other origins. A read too big to carry is safe to send again and goes to WebKit's
+    /// own fetch, which streams; a write fails, so nothing is sent twice.
+    private func sendOrFallBack(_ request: ExtensionWrite.Request, key: RequestKey, store: WKWebsiteDataStore,
+                                authorize: @escaping @MainActor @Sendable (URL) -> Bool) async throws -> Any? {
+        do {
+            return try await send(request, key: key, store: store, followsOtherOrigins: true, authorize: authorize)
+        } catch let error as BridgeError where error.message == ExtensionWriteTransfer.tooLarge && ["GET", "HEAD"].contains(request.method) {
+            return ["fallback": true]
+        }
     }
 
     /// Sends natively with the profile's cookies; only WebKit's cookie store stays on the main thread.
@@ -2150,8 +2296,12 @@ nonisolated enum ExtensionWrite {
                 guard input.redirect != "error", otherOrigins != nil || SiteOrigin.of(next) == SiteOrigin.of(url),
                       next.scheme == "https" || ExtensionFetchRequests.isLoopback(next), next.user == nil, next.password == nil
                 else { throw BridgeError("Extension request redirect is not allowed.") }
-                // As the Fetch standard has it: once another origin has answered, the request's origin is opaque.
-                if SiteOrigin.of(next) != SiteOrigin.of(hop) { request.setValue("null", forHTTPHeaderField: "Origin") }
+                // As the Fetch standard has it: once another origin has answered, the request's origin is opaque, and
+                // a sign-in token stays with the origin it was sent to.
+                if SiteOrigin.of(next) != SiteOrigin.of(hop) {
+                    request.setValue("null", forHTTPHeaderField: "Origin")
+                    request.setValue(nil, forHTTPHeaderField: "Authorization")
+                }
                 if status == 303 || ([301, 302].contains(status) && request.httpMethod == "POST") {
                     request.httpMethod = "GET"
                     request.httpBody = nil
@@ -2986,7 +3136,7 @@ final class BridgeTabCapture: NSObject, BridgeNamespace, WKScriptMessageHandler 
         let change = shared.update(SoundSource.all(capturing: webView, extensionHost: host), now: now)
         if let failure = shared.failure {
             ExtensionLog.write("tab capture for \(name): hearing WebKit's sound failed: \(failure)")
-            Diagnostics.note("Tab capture sound failed", site: webView.url?.host(), "\(failure)")
+            Diagnostics.note("Tab capture sound failed", site: webView.url?.host(), "\(failure)", isPrivate: tab.isPrivate)
             self.host?.bridge.emit("tabCapture.onStatusChanged", [["tabId": tab.id.hashValue & 0x7fffffff, "status": "error", "fullscreen": false] as [String: Any]], to: tap.extensionID)
             stopUnavailableCapture(id, because: failure)
             return

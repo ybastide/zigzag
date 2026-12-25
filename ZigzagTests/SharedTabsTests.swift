@@ -57,6 +57,20 @@ import Testing
         }
     }
 
+    /// ⌘W in an empty window beside one with the shared tabs closes it: they stay with the other.
+    @Test func commandWClosesAnEmptyWindowBesideOneWithTheTabs() {
+        shared { a, b in
+            a.newTab(url: nil, spaceID: space)
+            let controller = BrowserWindowController(tabManager: b, frame: NSRect(x: 0, y: 0, width: 900, height: 600))
+            defer { controller.window?.close() }
+            controller.window?.orderBack(nil)
+            #expect(b.selectedTab == nil)
+            controller.closeTab(nil)
+            #expect(controller.window?.isVisible != true)
+            #expect(ids(a).count == 1)
+        }
+    }
+
     @Test func choosingAPageShownInTheOtherWindowBringsItHere() {
         shared { a, b in
             let one = a.newTab(url: nil, spaceID: space)
@@ -237,6 +251,39 @@ import Testing
         }
     }
 
+    /// A pinned page open in both windows: the copy put away stays as a tab while it holds something closing it loses.
+    @Test(arguments: [true, false]) func aPinnedPageInUseInBothWindowsIsntClosedAsTheyShare(inUse: Bool) throws {
+        let before = Library.shared.snapshot
+        defer { Library.shared.restore(before) }
+        let pinned = try #require(Library.shared.addBookmark(url: URL(string: "http://127.0.0.1:9/shared/player")!, title: "Player", to: space))
+        try own { a, b in
+            a.openBookmark(pinned)
+            b.openBookmark(pinned)
+            let kept = try #require(a.bookmarkTab(for: pinned.id)), other = try #require(b.bookmarkTab(for: pinned.id))
+            b.newTab(url: nil, spaceID: space)
+            other.isInMiniPlayer = inUse
+            defer { other.isInMiniPlayer = false }
+            TabStore.share([a, b])
+            #expect(!kept.isClosed && a.bookmarkTab(for: pinned.id) === kept)
+            #expect(other.isClosed == !inUse)
+            #expect(a.tabs(in: space).contains { $0 === other } == inUse)
+        }
+    }
+
+    /// Suspend Page is only offered where it would do something.
+    @Test func aTabAnotherWindowShowsCantBeSuspendedHere() {
+        shared { a, b in
+            let one = a.newTab(url: URL(string: "http://127.0.0.1:9/shared/one"), spaceID: space, select: false)
+            let two = a.newTab(url: nil, spaceID: space), three = b.newTab(url: nil, spaceID: space)
+            one.ensureWebView()
+            a.select(two)
+            b.select(three)
+            #expect(a.maySuspend(one))
+            b.select(one)
+            #expect(a.isShownElsewhere(one) && !a.maySuspend(one))
+        }
+    }
+
     @Test func turningSharingOffGivesEachWindowItsTabsAndLosesNone() {
         shared { a, b in
             let tabs = (0..<5).map { _ in a.newTab(url: nil, spaceID: space, select: false) }
@@ -333,6 +380,34 @@ import Testing
         #expect(a.selectedTab?.id == mine[1].id)
         #expect(b.selectedTab?.id == theirs[1].id)
         #expect(store.splits.count == 1)
+    }
+
+    /// shortcuts.md: "Tabs that order leaves out (used only in another window sharing the tabs, or saved by an older
+    /// version) → they follow, the last used first".
+    @Test(arguments: [true, false])
+    func tabsWithNoSavedOrderComeBackByWhenTheyWereLastUsed(savesOrder: Bool) {
+        let before = Library.shared.snapshot
+        defer { Library.shared.restore(before) }
+        let other = Library.shared.addSpace(name: "Other").id
+        // Last used: recipes, docs, news, mail.
+        var tabs = ["mail", "docs", "news", "recipes"].map(tabState)
+        for (i, minutes) in [1.0, 3, 2, 4].enumerated() { tabs[i].lastActivated += minutes * 60 }
+        let (mail, docs, news, recipes) = (tabs[0].id, tabs[1].id, tabs[2].id, tabs[3].id)
+        var first = window([tabs[0], tabs[1]], selected: mail), second = window([], selected: docs)
+        first.spaces.append(SessionState.SpaceTabs(spaceID: other, tabs: [tabs[2], tabs[3]], selectedTabID: nil))
+        if savesOrder {
+            first.recentTabIDs = [mail]
+            second.recentTabIDs = [docs, news]
+        }
+        let store = TabStore()
+        let (a, _) = WindowManager.shared.restoredTabs(first, store: store)
+        let (b, _) = WindowManager.shared.restoredTabs(second, store: store)
+        defer {
+            b.invalidate()
+            a.invalidate()
+        }
+        #expect(a.recentTabs.map(\.id) == [mail, recipes, docs, news])
+        #expect(b.recentTabs.map(\.id) == (savesOrder ? [docs, news, recipes, mail] : [docs, recipes, news, mail]))
     }
 
     @Test func withSharingOffASharedSessionStillGivesEveryWindowItsTab() {

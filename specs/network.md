@@ -5,6 +5,8 @@
   Test: ProxyFailureTests.theMacsKindOfSettingsRouteAsInSafari
 - A page that fails through a proxy on this Mac (Clash and the like) → its error page names the proxy's address and says to check the address and that the proxy app is running; a connection the proxy cut is never called offline or a typo.
   Test: ProxyCheckTests.theErrorPageNamesTheProxy
+- A server, or something on the way, that hangs up without an answer, no proxy in between → the error page says the connection dropped, never that you're offline; for a server on this Mac, to check that it's running. If the Mac did go offline, the page loads again once it's back.
+  Test: ErrorPageTests.aDroppedConnectionIsNotCalledOffline
 - An address on the Mac's bypass list, a simple host name, or one a PAC file decides → never blamed on a proxy.
   Test: ProxyCheckTests.theBypassListIsntBlamed
 - A page that fails through an extension's proxy → its error page names the extension and the proxy's address; an address the extension sends around its proxy isn't blamed on it.
@@ -20,6 +22,10 @@
   Test: ProxyCheckTests.theReportSaysWhichProxiesAreOn
 - A profile's Proxy in Settings › Network → System unless you change it, so the lines above hold as they are. With Direct or Manual, where they say pages go by the Mac's settings, they go by the profile's setting.
   Test: ProfileProxyTests.systemLeavesTheStoresProxiesEmpty
+- The profile shown in Settings › Network is deleted → the rows show the profile that's shown instead, and a change there is that profile's.
+  Test: SettingsPageTests.aDeletedProfilesProxyRowsGoToTheProfileShown
+- Proxy or Secure DNS changed in another window's Settings → an open Settings › Network shows it at once, and a change made there keeps it. What's being typed there stays.
+  Test: SettingsPageTests.aProxyChangedInAnotherWindowShowsHereAtOnce
 - Direct → pages connect without a proxy, even one the Mac's settings name.
   Test: ProfileProxyTests.directSetsNoProxyAndIgnoresTheMacs
 - Manual → pages go through the HTTP, HTTPS or SOCKS5 server entered, signing in with the username and password kept in this Mac's Keychain. A host or port Zigzag can't use is marked and not kept; until there's a server, pages go by the Mac's settings.
@@ -29,15 +35,24 @@
   Test: SettingsPageTests.theNetworkPaneShowsTheProxyRows
 - An address on Manual's bypass list → goes around the proxy, by the Mac's settings, and its error page doesn't blame the proxy.
   Test: ProfileProxyTests.bypassedAddressesGoAroundTheProxy
+- A range on it, like 192.168.0.0/16 or 10.* → the field is marked and the line under it names what isn't used; the rest of the list works.
+  Test: SettingsPageTests.aRangeOnTheBypassListIsNamedAsNotUsed
+- Another profile chosen while you type in a field → what you typed is kept for the profile you typed it for.
+  Test: SettingsPageTests.whatsBeingTypedIsKeptForItsOwnProfile
 - An extension that sets a proxy → in control over the profile's own setting, as in Chrome, and Settings › Network names the extension. Once it's turned off, removed or clears its setting, the profile's setting applies again.
   Test: ProfileProxyTests.anExtensionsProxyWinsOverTheProfiles
 - Zigzag's own fetches for a page (site icons, dark pages, certificate details, installed sites' icons, extensions' requests and sockets) → go the way the profile's pages go.
   Test: ProfileProxyTests.zigzagsOwnFetchesFollowTheSetting
+- With Direct, Secure DNS or a proxy script on, the Mac changes network → a connection left with no network for 2 seconds ends, and the page connects again on the new one.
+  Test: ProxyTunnelTests.aConnectionWithoutANetworkEnds
 - A PDF Zigzag fetches again for a page → goes the way the page's store goes: an extension's proxy, Manual, or Direct and Secure DNS; with no proxy set it's unchanged.
   Test: ProfileProxyTests.aPDFRefetchGoesThroughTheProfilesProxy
   Test: ProfileProxyTests.anExtensionsProxyCarriesAPDFRefetch
+  Test: ProfileProxyTests.anExtensionsProxyNeverCarriesAPrivatePDFRefetch
 - Zigzag's own fetches that only know the profile (suggestions, live folders, notification pictures, site search descriptions, extension installs, icons with no page) → take the profile's Manual proxy as they take its Secure DNS.
   Test: ProfileProxyTests.aProfilesOwnFetchesTakeItsManualProxy
+- A live folder, or an extension's update check, in a profile nothing has opened since launch → goes by that profile's proxy or Secure DNS from the first fetch.
+  Test: ProfileProxyTests.aLiveFolderTakesItsProfilesProxyBeforeAnythingOpensThere
 - Those fetches while an extension's proxy is in control of the profile → go through the extension's proxy, ahead of Secure DNS and Manual, so they don't leave by the Mac's own address while its pages go through the proxy. Once the extension is turned off, removed or clears its setting, they go back to the profile's setting.
   Test: ProfileProxyTests.anExtensionsProxyCarriesAProfilesOwnFetches
   Test: ProfileProxyTests.fetchesGoBackToTheProfilesSettingWhenTheExtensionIsOff
@@ -73,6 +88,11 @@
   Test: ProfileProxyTests.aProxyThatLooksNamesUpTakesOver
 - Zigzag's own fetches for the profile (search suggestions, a private window's too, site icons, dark pages, certificate details, PDFs, live folders, site search descriptions, notification pictures, extension installs, update checks and requests) → go through the same tunnel while Secure DNS is in use. Icons fetched with no page take the first profile's; an extension's update check takes that of the first profile that has it.
   Test: ProfileProxyTests.zigzagsOwnFetchesTakeSecureDNS
+- An icon, a style sheet for dark pages or a notification's picture while Secure DNS is in use, for a tab that has closed since too → its name and its page's are never looked up by the Mac's DNS to check where they lead. The tunnel checks the address it connects to instead, before anything is sent: only a public one, or, for a page on the Mac's network, its own site's icons there. With no answer there's no icon.
+  Test: ProfileProxyTests.whatAPageNamesIsNeverLookedUpPlainly
+  Test: ProfileProxyTests.aClosedTabsIconIsNeverLookedUpPlainly
+  Test: ProfileProxyTests.whatAPageNamesIsOpenedOnlyAtAPublicAddress
+  Test: ProfileProxyTests.onlyAnIntranetPagesOwnSiteIsOpenedOnItsNetwork
 - Fetches that aren't any profile's (the update feed, ad-filter and scriptlet lists, the icons shown while setting up), download rules' services and devices on the local network → by the Mac's settings.
 - The setting → kept on this Mac and in use from launch, before any page loads.
   Test: ProfileProxyTests.theSecureDNSSettingSurvivesARelaunch
@@ -98,3 +118,10 @@
   Test: AdFiltersTests.withBlockingOffNothingIsDownloaded
   Test: AdFiltersTests.stoppingEndsTheDownloadsAndStartingAgainKeepsTheLists
   Test: AdFiltersTests.stoppingEndsTheScriptletRetries
+  Test: AdFiltersTests.stoppingEndsTheListRetries
+- An ad-filter list that can't be downloaded, as when Zigzag first opens with no network → asked for again after a while, longer each time, and as soon as the network is back.
+  Test: AdFiltersTests.listsThatDidntComeAreAskedForAgain
+- Until it comes → the lists that are here run: Zigzag's own always, uBlock Origin's only with its unbreak list among them.
+  Test: AdFiltersTests.aMissingListLeavesTheOthersRunning
+- Quit after newer lists came and before they were ready to use → the next launch has the last ones until the newer are.
+  Test: AdFiltersTests.theLastListsBuiltServeUntilTheNewOnesAre

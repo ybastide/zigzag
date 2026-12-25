@@ -61,7 +61,7 @@ final class DeskHeaderView: InteractiveView {
         duplicatesButton.frame = NSRect(x: count.frame.maxX + Tokens.Space.x3, y: countTop + (ch - bh) / 2, width: bw, height: bh)
     }
 
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
 
     var fittingWidth: CGFloat {
         CardRow.inset * 2 - Label.inset + label.textWidth + Tokens.Space.x2 + count.textWidth
@@ -182,7 +182,7 @@ final class DeskFrameView: NSView {
 /// The desk's content: every tab as a card, grouped by space, in sidebar order.
 final class DeskCanvasView: NSView {
     weak var desk: DeskController?
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
 
     override func magnify(with event: NSEvent) {
         desk?.canvasMagnified(by: event.magnification, phase: event.phase, at: convert(event.locationInWindow, from: nil))
@@ -215,7 +215,7 @@ final class DeskEmptySpaceView: NSView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
 
     override func layout() {
         super.layout()
@@ -460,7 +460,8 @@ final class DeskController {
         Tutorial.overviewOpened()
         selection = []
         controller.previews.hide()
-        // The page's link preview would float over the cards.
+        // A link's preview, a window of its own, and its address would float over the cards.
+        controller.linkPreview?.dismiss()
         controller.linkStatus.show(nil, in: controller.root.cardFrame)
         controller.commandBar.dismiss(restoringFocus: false)
         let root = controller.root
@@ -553,6 +554,23 @@ final class DeskController {
     /// Makes the pictures of `cards` ready for the screen, off the main thread, then calls `completion`.
     private func preparePictures(of cards: [TabThumbnailView], then completion: @escaping () -> Void) {
         ReadyPictures.prepare(cards.flatMap(\.pages).compactMap(\.snapshot), for: .card, in: controller?.window, completion: completion)
+    }
+
+    /// Closed, and done fading out.
+    private var isPutAway: Bool { !isVisible && (backdrop.superview == nil || backdrop.isHidden) }
+
+    #if DEBUG
+    var debugIsPutAway: Bool { isPutAway }
+    /// How many cards hold a page's picture.
+    var debugPictured: Int { cards.values.filter(\.picture.holdsPictures).count }
+    #endif
+
+    /// Closed, it stays built, a drawn picture on every card. Memory running short, those go: the next open makes them
+    /// again off the main thread, as the first did.
+    func letPicturesGo() {
+        guard isPutAway else { return }
+        for card in cards.values { card.picture.clear() }
+        for tab in manager?.allTabs ?? [] { tab.snapshot.map(ReadyPictures.forget) }
     }
 
     /// Cards whose pictures are ready show them.
@@ -1422,6 +1440,8 @@ final class DeskController {
     /// Left and right step through the cards in reading order, on from one space into the next. Up and down go to
     /// the row above or below, to the card most nearly in line.
     private func moveFocus(_ direction: Direction) {
+        // The keyboard stays in the search field, so VoiceOver has to be told.
+        defer { if let focused, let card = cards[focused] { Announcement.post(card.accessibilityLabel() ?? "", priority: .high) } }
         let order = orderedCardIDs
         guard let focused, let from = cards[focused]?.frame, let index = order.firstIndex(of: focused) else {
             setFocus(order.first)

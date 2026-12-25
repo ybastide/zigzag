@@ -18,6 +18,10 @@
   Test: SplitDropTests.aSplitIsNeverBrokenByADrop
 - Drop a link or file on the page → it opens as a tab, not a split.
   Test: SplitCloseTests.aLinkDroppedOnThePageOpensATabNotASplit
+- Drag a link out of a page onto the sidebar, its own window's or another's → it opens as a tab there; let go beside the page it came from, it does nothing.
+  Test: DroppedLinksTests.aLinkOutOfAPageOpensOnTheSidebar
+- Drop text on the sidebar → a list of links, one a line, opens them all, up to 20; a link with words after it opens the link.
+  Test: DroppedLinksTests.textGivesTheLinksInIt
 - Open in Split View in a tab's sidebar menu or the command bar → it opens on the right of the current page.
   Test: SplitCloseTests.openInSplitViewFromTheMenuOpensOnTheRight
   Test: EverydayFlowsTests.splitViewOpensClosesOnePageAndSeparates
@@ -41,6 +45,9 @@
 ## The split row
 - A split shows as one sidebar row with a part per page; clicking a part selects that page.
   Test: SplitDropTests.aSplitShowsInOneRow
+- VoiceOver on the row → an action that goes to each of its pages, before those that close them. A press on it, from VoiceOver or the keyboard, goes to the page you're in, or to its first page from another tab.
+  Test: PinnedGroupTests.voiceOverGoesToEachPageOfASplitsRow
+  Test: SplitCloseTests.aPressFromTheKeyboardIsOnThePageYoureIn
 - Click × on the row → closes only the page of the part it sits in.
   Test: SplitCloseTests.theRowsCloseButtonClosesOnePart
   Test: EverydayFlowsTests.splitViewOpensClosesOnePageAndSeparates
@@ -50,11 +57,15 @@
   Test: SplitCloseTests.aMiddleClickClosesThePartUnderThePointer
 - Close Split View in the row's menu → closes every page; one ⌘Z brings them all back.
   Test: SplitCloseTests.theMenuOffersBoth
+- Unload Pages in a pinned or favorite split's menu, then ⌘Z → every page is open again, side by side as it was laid out, on the page you were on. A split you aren't on loads when you go to it.
+  Test: SplitCloseTests.unloadPagesOnAKeptSplitUndoesWhole
 - Separate Tabs (⌃⌘\), in the row's menu or the View menu → every page becomes its own tab and the selection stays.
   Test: SidebarRowMenuTests.aSplitLeadsWithSeparatingItAndEachPageGetsItsOwnMenu
   Test: EverydayFlowsTests.splitViewOpensClosesOnePageAndSeparates
 - Remove from Split View on one page of three or four → only that page leaves; the rest close up.
   Test: SidebarRowMenuTests.onePageOfThreeCanLeaveTheRestSideBySide
+- Remove from Split View on a split you aren't on → you stay on the page you're on.
+  Test: TabCloseSelectionTests.removingFromASplitBehindKeepsThePageYouAreOn
 - ⌘Z after closing one page of a split → the split comes back on the same side at the same size.
   Test: SplitCloseTests.closingTheLeftPageLeavesTheOtherInItsPlace
   Test: EverydayFlowsTests.aReopenedPageOfASplitClosesBackToTheSplit
@@ -86,6 +97,8 @@
   Test: PinnedGroupTests.closingOnePinnedPageKeepsThePin
 - A pinned split's row has the same × in each part as a split of tabs; click it → only that page unloads.
   Test: PinnedGroupTests.aPinnedPartsCloseButtonUnloadsOnlyIt
+- A page of a pinned split wandered off its address → the button in its own part is Back to Pinned Page and takes that page back; every other part keeps its ×. VoiceOver's actions on the row say the same of each page.
+  Test: PinnedGroupTests.onlyAWanderedPagesPartGoesBack
 - Drop a tab or a pinned page on either half of a pinned split's row → it joins as a third or fourth page, as on a split of tabs; at four, the row only moves.
   Test: PinnedGroupTests.aDropGrowsAPinnedSplitAsATabSplit
 - Drag one page of a pinned split out by its strip → into Pinned it stays pinned on its own there, into the tabs it's a tab; the rest stay a pinned split, or one pinned page.
@@ -123,8 +136,9 @@
   Test: PageItemTests.removeFromSplitViewTakesOutThePageClicked
 - Right-click, or touch and hold, a part of a split's tile or row → that page's menu, open or not; a middle-click on a tile's part unloads that page.
   Test: PageItemTests.aPartsMenuIsItsOwnOnATileAndOnARow
-- A split's tile, a favorite's or a pinned one → one × per page, as its row has, never one for the whole split: pointing at a page's part (or tapping it) shows that page's ×, the size of a single favorite's, on that part's own corner of the tile and clear of every icon; it unloads that page alone.
+- A split's tile, a favorite's or a pinned one → one × per page, as its row has, never one for the whole split: pointing at a page's part (or tapping it) shows that page's ×, the size of a single favorite's, on that part's own corner of the tile and clear of every icon; it unloads that page alone. VoiceOver has an Unload action for each open page, as on its row.
   Test: FavoriteGroupTileTests.aSplitsCloseButtonHangsOnTheCornerClearOfTheIcons
+  Test: FavoriteTileStateTests.voiceOverUnloadsEachOpenPageOfASplitsTile
 - A favorite group of three or four → comes back after Zigzag reopens, syncs and restores from a backup, as a split of two does.
   Test: PageItemTests.aFavoriteGroupGrownToFourIsKeptSyncedAndBackedUp
 - A favorite's tile or a pinned tile carried over the list onto a row's middle, in its window or another → the row lights the half it would take and the line hides, as for a row carried there; let go, the two are a split kept where the row is.
@@ -148,6 +162,8 @@
   Test: TileLayoutTests.onlyShiftOrAPartedLineMovesASegmentAlone
 - Release a segment near the middle of a parted grid → it snaps to the middle, unless ⇧ is held.
   Test: DragZoneTests.aNearEvenLineSnapsOnReleaseUnlessShiftHoldsIt
+- Close enough to snap → a line shows where, in the accent of the window's space as it is now.
+  Test: DragZoneTests.theSnapGuideTakesTheSpacesColor
 - Release a segment near the other segment of its line → it snaps there instead, whichever is nearer.
   Test: TileLayoutTests.aSegmentSnapsToTheOtherColumnsLineAndTheMiddle
 - Double-click a line → that line goes to the middle; lines the other way stay put. A slip of the pointer before the
@@ -166,20 +182,28 @@
   Test: PaneStripsTests.theBarsShowUntilTurnedOff
 - Strips away, the pointer at the top of a page (or a finger tapping there) → that page's strip comes down over the page, the page staying where it is; the other pages' stay away. The pointer gone, it goes again a moment later.
   Test: PaneStripsTests.thePointerAtAPagesTopBringsItsBarOverThePage
+- The same over Reader or Settings → the strip comes over them too, on its own ground.
+  Test: PaneStripsTests.theBarComesOverReaderAndSettings
 - Strips away, a strip in use (its address being edited, its Site Controls or a menu from it open) → it stays until that's done.
   Test: PaneStripsTests.aBarInUseStays
 - Strips away, ⌘L → the address is edited in the command bar as before.
   Test: PaneStripsTests.openLocationStillEditsTheAddress
 - Click a pane's address → that pane gets focus and the command bar opens over the address to edit it.
   Test: SplitCloseTests.aPanesAddressEditsThatPane
+- A site's question, a notice, the find bar or a message in a split → under its page's strip, never over it; the find bar is never wider than its page.
+  Test: PaneStripsTests.whatFloatsOverAPageStartsUnderItsStrip
+  Test: FindCountTests.theBarFitsANarrowPage
 - Back, Forward and Reload on a strip → act on that pane's page only.
   Test: SplitCloseTests.aStripsButtonsActOnItsOwnPane
-- Swap on a strip → the two pages trade places on screen at once; the page you're in stays yours, and a click on a pane picks the page shown there.
+- Swap on a strip → the two pages trade places on screen at once; the page you're in stays yours, and a click on a pane picks the page shown there. ⌘Z puts them back, then the turn or resize before it; ⇧⌘Z swaps them again.
   Test: SplitCloseTests.swapMovesThePagesOnScreen
+  Test: SplitCloseTests.undoTakesASwapBackAndWhatCameBeforeIt
 - Narrow a strip → its buttons move into ⋯ in stages; Back and × always stay.
   Test: PaneHeaderTests.fewerButtonsAsItNarrows
 - Zoom on a strip (or ⇧⌘↩) → that pane fills the page; Zoom again puts it back.
   Test: PaneMoveTests.aPaneZoomsAndGoesBack
+- A zoomed pane whose page fills it (a video's full screen), Esc → the page leaves full screen; Esc again puts the pane back.
+  Test: SplitCloseTests.escEndsFullScreenBeforeAnEnlargedPageGoesBack
 - Drag a pane's strip with a finger → it moves or leaves the split as with the mouse, with the same preview naming it.
   Test: SplitDragTests.aFingerDragsAPaneByItsStripAsTheMouseDoes
 - An http page in a pane → its strip's address shows the not-secure mark, as the sidebar's does.
@@ -190,6 +214,8 @@
   Test: ReaderInSplitTests.everyPlaceSaysReaderIsOnInTheOtherPane
 - Reader up over one page of a split, over to the other page and back → Reader stays on, and the article has the keyboard again.
   Test: ReaderInSplitTests.goingBackToItsOwnPaneKeepsReader
+- Reader up over one page, Esc with the other page focused, or in a name being typed in the sidebar → that page or that name has the Esc, and Reader stays.
+  Test: ReaderInSplitTests.escInTheOtherHalfOrANameLeavesReader
 - Reader up over a page whose split is made, swapped, moved or parted → the article goes with its page to the pane it's in now; a page that leaves the screen takes Reader with it.
   Test: ReaderInSplitTests.readerGoesWhereItsPageGoes
   Test: ReaderInSplitTests.readerLeavesWithItsPage

@@ -46,6 +46,49 @@ import Testing
         }
     }
 
+    /// Duplicate Tab in a row's menu: the copy goes under that row, in its group or out of the one you're in.
+    @Test func aCopyGoesBesideItsOwnRow() throws {
+        let place = TabManager.newTabPlace
+        TabManager.newTabPlace = .next
+        defer { TabManager.newTabPlace = place }
+        try inWindow(["A", "B", "C", "D"]) { controller, tabs, space in
+            let manager = controller.tabManager
+            @MainActor func titles() -> [String] { manager.tabs(in: space).map { $0.displayTitle } }
+            let group = try #require(manager.makeGroup(with: [tabs[0], tabs[1]], name: "Group"))
+            manager.select(tabs[0])
+            controller.duplicate(tabs[3])
+            #expect(titles() == ["A", "B", "C", "D", "D"])
+            #expect(manager.tabs(in: space).map(\.groupID) == [group, group, nil, nil, nil])
+            #expect(manager.selectedTab === manager.tabs(in: space).last)
+            // From outside the group, a copy of one in it stays in it.
+            controller.duplicate(tabs[1])
+            #expect(titles() == ["A", "B", "B", "C", "D", "D"])
+            #expect(manager.tabs(in: space)[2].groupID == group)
+            TabManager.newTabPlace = .top
+            controller.duplicate(tabs[2])
+            #expect(titles().first == "C")
+        }
+    }
+
+    /// An extension's own page has a copy with its address, never an empty tab.
+    @Test func aCopyOfAnExtensionsPageHasItsAddress() async throws {
+        let work = try ExtensionFolderTests.Workspace(["action": [String: String]()], files: ["options.html": "<title>Options</title>"])
+        defer { work.cleanUp() }
+        let profile = await work.addProfile()
+        try #require(await ExtensionStore.loadUnpacked(work.package, in: profile) != nil)
+        let url = try #require(ExtensionOrigin.baseURL(for: work.id)).appending(path: "options.html")
+        try inWindow(["A"]) { controller, _, _ in
+            let manager = controller.tabManager, space = Library.shared.addSpace(name: "Options", profile: profile.id).id
+            manager.switchToSpace(space)
+            let page = Tab(url: url, title: "Options", spaceID: space, interactionState: Data("state".utf8))
+            manager.adopt([page], in: space)
+            try #require(Tab.isExtensionPage(page.url))
+            controller.duplicate(page)
+            let copy = try #require(manager.selectedTab)
+            #expect(copy !== page && copy.url == page.url)
+        }
+    }
+
     /// Settings › Tabs › Vim keys: ⌃J and ⌃K go down and up the sidebar, ⌃H and ⌃L through the spaces; off, the keys
     /// are nobody's. With the command bar open, ⌃J and ⌃K are its list's and the tab stays.
     @Test func vimKeysGoThroughTabsAndSpacesWhenOn() throws {
@@ -363,6 +406,78 @@ import Testing
             _ = controller.switcher.handle(letGo)
             #expect(manager.selectedTab === tabs[2])
         }
+    }
+
+    /// In a space showing empty, one ⌃Tab goes to the tab you were on last; the space list and an open command bar
+    /// make way; and each card the switcher shows is said as it's chosen.
+    @Test func controlTabFromAnEmptySpaceGoesToTheLastTab() async throws {
+        let defaults = UserDefaults.standard, saved = defaults.object(forKey: TabSwitcher.orderKey)
+        defer { defaults.set(saved, forKey: TabSwitcher.orderKey) }
+        TabSwitcher.order = .recent
+        let before = Library.shared.snapshot
+        defer { Library.shared.restore(before) }
+        let space = Library.shared.yourSpaces[0].id, empty = Library.shared.addSpace(name: "Empty").id
+        let manager = TabManager(spaceID: space)
+        defer { manager.invalidate() }
+        let tabs = ["A", "B"].map { Tab(url: URL(string: "https://example.com/last/\($0)")!, title: $0, spaceID: space) }
+        manager.adopt(tabs, in: space)
+        let controller = BrowserWindowController(tabManager: manager, frame: NSRect(x: -6000, y: 0, width: 900, height: 600))
+        defer { controller.window?.close() }
+        let window = try #require(controller.window)
+        func key(_ type: NSEvent.EventType, _ code: UInt16, _ flags: NSEvent.ModifierFlags) throws -> NSEvent {
+            try #require(NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                                           characters: "\t", charactersIgnoringModifiers: "\t", isARepeat: false, keyCode: code))
+        }
+        manager.select(tabs[1])
+        manager.select(tabs[0])
+        manager.switchToSpace(empty)
+        try #require(manager.selectedTab == nil)
+        _ = controller.switcher.handle(try key(.keyDown, 48, .control))
+        _ = controller.switcher.handle(try key(.flagsChanged, 59, []))
+        #expect(manager.selectedTab === tabs[0])
+
+        controller.showSpaceSwitcher(nil)
+        try #require(controller.spaceSwitcher.isActive)
+        var said: [String] = []
+        let token = Announcement.debugPosted.observe { said.append($0) }
+        _ = controller.switcher.handle(try key(.keyDown, 48, .control))
+        #expect(controller.switcher.isActive && !controller.spaceSwitcher.isActive)
+        for _ in 0..<100 where said.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        _ = controller.switcher.handle(try key(.keyDown, 48, .control))
+        #expect(said == ["B", "A"])
+        _ = controller.switcher.handle(try key(.keyDown, 53, .control))
+        withExtendedLifetime(token) {}
+
+        controller.openLocation(nil)
+        try #require(controller.commandBar.isVisible)
+        _ = controller.switcher.handle(try key(.keyDown, 48, .control))
+        #expect(!controller.commandBar.isVisible)
+        _ = controller.switcher.handle(try key(.keyDown, 53, .control))
+    }
+
+    /// ⌃Tab, with other modifiers too, can't be given to a command, which would never get it: the row says what ⌃Tab
+    /// does, and the command keeps its keys. ⌥⌘Tab isn't the switcher's.
+    @Test func controlTabCantBeGivenToACommand() throws {
+        let defaults = UserDefaults.standard
+        let saved = defaults.object(forKey: TabSwitcher.orderKey)
+        defer { defaults.set(saved, forKey: TabSwitcher.orderKey) }
+        let next = try #require(Shortcuts.item(for: #selector(BrowserWindowController.selectNextTab(_:)))), before = Shortcuts.combo(of: next)
+        func press(_ flags: NSEvent.ModifierFlags, _ typed: String, code: UInt16 = 48) throws -> NSEvent {
+            try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0, context: nil,
+                                           characters: typed, charactersIgnoringModifiers: typed, isARepeat: false, keyCode: code))
+        }
+        let row = ShortcutRow(title: "Next Tab", item: next)
+        row.debugRecord()
+        for (order, says) in [(TabSwitcher.Order.recent, "Used for “Recent Tabs”"), (.sidebar, "Used for “Next Tab in the Sidebar”")] {
+            TabSwitcher.order = order
+            for event in [try press(.control, "\t"), try press([.control, .shift], "\u{19}"), try press([.control, .command], "\t")] {
+                row.debugPress(event)
+                #expect(row.debugField == says)
+                #expect(Shortcuts.combo(of: next) == before)
+            }
+        }
+        row.debugPress(try press([], "\u{1b}", code: 53))
+        #expect(Shortcuts.reserved(Shortcuts.Combo(key: "\t", modifiers: NSEvent.ModifierFlags([.command, .option]).rawValue)) == nil)
     }
 
     /// With ⌃ held, ← and → step the switcher's cards and wrap as Tab does, Return switches, and macOS's own ⌃-arrow

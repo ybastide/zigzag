@@ -40,9 +40,25 @@ final class PasswordsWindowController: NSWindowController, NSWindowDelegate {
         view.unlock()
     }
 
+    /// Changes to a login that aren't saved yet ask first; the window stays until that's answered.
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        guard let view = sender.contentView as? PasswordsView, view.hasUnsavedEdits else { return true }
+        view.leaveEditing { [weak sender] in sender?.close() }
+        return false
+    }
+
     func windowWillClose(_ notification: Notification) {
         // Closing doesn't lock: reopening soon after shouldn't ask again. Sleep, screen lock or time does.
         Self.shared = nil
+    }
+
+    /// ⌘F finds a login, as it finds a page in History.
+    @objc func showFindBar(_ sender: Any?) { (window?.contentView as? PasswordsView)?.focusSearch() }
+}
+
+extension PasswordsWindowController: NSMenuItemValidation {
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        item.action != #selector(showFindBar(_:)) || (window?.contentView as? PasswordsView)?.isLocked == false
     }
 }
 
@@ -94,9 +110,10 @@ final class PasswordsView: NSView {
     private let listScroll = NSScrollView()
     private let list = FlippedView()
     private let listEdge = ColorView(color: Tokens.Color.separator)
-    private let detail = DetailView()
+    private let detail: DetailView
     private let empty = PageEmptyView()
     private let locked = PageEmptyView()
+    private let vault: PasswordStore
 
     private var credentials: [Credential] = []
     private var neverSites: [Origin] = []
@@ -106,11 +123,15 @@ final class PasswordsView: NSView {
     private var selection: UUID?
     private var selectedNever: Origin?
     private var rows: [SiteRow] = []
+    /// Every row made so far, by what it says: a search takes rows out and puts them back rather than making them again.
+    private var made: [SiteRow.Content: SiteRow] = [:]
     private var changeObserver: Any?
     private var sleepObservers: [PasswordAuthentication.LockObserver] = []
-    private var isLocked = true
+    private(set) var isLocked = true
 
-    override init(frame: NSRect) {
+    init(frame: NSRect, vault: PasswordStore = .shared) {
+        self.vault = vault
+        detail = DetailView(vault: vault)
         super.init(frame: frame)
         wantsLayer = true
         items = Category.allCases.map { category in
@@ -146,16 +167,31 @@ final class PasswordsView: NSView {
             self.reload()
         }
         empty.action = importPasswords
-        detail.onDeleted = { [weak self] in self?.reload() }
+        // Out of the list at once, without waiting for the vault to be read again.
+        detail.onDeleted = { [weak self] id in
+            guard let self else { return }
+            credentials.removeAll { $0.id == id }
+            weak.remove(id)
+            reused.remove(id)
+            refreshCounts()
+            rebuildList(keepsPlace: true)
+            reload()
+        }
         detail.onAllowSaving = { [weak self] origin in
+            guard let self else { return }
             Task { @MainActor in
-                await PasswordStore.shared.setNeverSave(false, on: origin)
-                self?.selectedNever = nil
-                self?.reload()
+                await vault.setNeverSave(false, on: origin)
+                neverSites.removeAll { $0 == origin }
+                refreshCounts()
+                rebuildList(keepsPlace: true)
+                reload()
             }
         }
+        // A search may have left it out of the list meanwhile.
+        detail.onCanceled = { [weak self] in self?.rebuildList() }
         changeObserver = NotificationCenter.default.addObserver(forName: PasswordStore.didChange, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { if PasswordAuthentication.isUnlocked { self?.reload() } }
+            // By whether the list is on screen: the unlock itself runs out long before the window closes.
+            MainActor.assumeIsolated { if let self, !self.isLocked { self.reload() } }
         }
         sleepObservers = PasswordAuthentication.observeLocking { [weak self] in self?.lock() }
         // Still unlocked from a moment ago: straight to the passwords, no locked screen in between.
@@ -164,7 +200,7 @@ final class PasswordsView: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
     override var wantsUpdateLayer: Bool { true }
     override func updateLayer() {
         layer?.backgroundColor = cgColor(Tokens.Color.surface)
@@ -174,10 +210,16 @@ final class PasswordsView: NSView {
         column.layer?.backgroundColor = cgColor(Brand.Theme.for(self).wash)
     }
     private lazy var themeToken: SignalToken = Brand.themeChanged.observe { [weak self] in self?.needsDisplay = true }
+    private lazy var iconToken: SignalToken = FaviconStore.shared.updated.observe { [weak self] site in
+        guard let self else { return }
+        for row in made.values where row.iconKey == site { row.showIcon() }
+        detail.showIcon(for: site)
+    }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         _ = themeToken
+        _ = iconToken
         needsDisplay = true
     }
 
@@ -187,7 +229,19 @@ final class PasswordsView: NSView {
         NotificationCenter.default.removeObserver(self)
     }
 
-    @objc private func listScrolled() { header.showsEdge = listScroll.contentView.bounds.minY > 0 }
+    @objc private func listScrolled() {
+        header.showsEdge = listScroll.contentView.bounds.minY > 0
+        fetchIconsInView()
+    }
+
+    /// Asks only for the icons missing from the rows in view, not for a whole vault's at once.
+    private func fetchIconsInView() {
+        guard !listScroll.isHidden else { return }
+        let area = NSRect(origin: listScroll.contentView.bounds.origin, size: listScroll.frame.size)
+        for row in rows where !row.hasIcon && row.frame.intersects(area) {
+            if let url = row.origin.url { FaviconStore.shared.prefetch(for: url) }
+        }
+    }
 
     // MARK: Locking
 
@@ -207,6 +261,7 @@ final class PasswordsView: NSView {
 
     private func lock() {
         PasswordAuthentication.lock()
+        if asksAboutEdits { ConfirmSheet.cancelAll(in: self) }
         detail.show(nil)
         setLocked(true)
     }
@@ -235,30 +290,38 @@ final class PasswordsView: NSView {
 
     // MARK: Data
 
+    /// The vault being read; a newer read takes its place, so the list never goes back to before a change.
+    private var reading: Task<Void, Never>?
+
     private func reload() {
-        Task { @MainActor in
-            let store = PasswordStore.shared
-            let all: [Credential]
-            do { all = try await store.all(); readFailed = false } catch { all = []; readFailed = true }
-            credentials = all.sorted {
-                ($0.origin.displayName, $0.username.lowercased()) < ($1.origin.displayName, $1.username.lowercased())
-            }
-            neverSites = await store.neverSaveSites().sorted { $0.displayName < $1.displayName }
+        reading?.cancel()
+        reading = Task { @MainActor in
+            var all: [Credential] = [], failed = false
+            do { all = try await vault.all() } catch { failed = true }
+            all.sort { ($0.origin.displayName, $0.username.lowercased()) < ($1.origin.displayName, $1.username.lowercased()) }
+            let never = await vault.neverSaveSites().sorted { ($0.displayName, $0.description) < ($1.displayName, $1.description) }
             // Health is worked out from the passwords themselves, read once, then let go.
             var entries: [(id: UUID, origin: Origin, password: SecretString)] = []
-            for credential in credentials {
-                if let password = try? await store.password(for: credential.id) { entries.append((credential.id, credential.origin, password)) }
+            for credential in all {
+                guard !Task.isCancelled else { return }
+                if let password = try? await vault.password(for: credential.id) { entries.append((credential.id, credential.origin, password)) }
             }
             let snapshot = entries
             let checked = await Task.detached(priority: .userInitiated) {
                 (Set(snapshot.filter { PasswordHealth.isWeak($0.password) }.map(\.id)), Set(PasswordHealth.reused(snapshot).flatMap { $0 }))
             }.value
             entries.removeAll()
+            guard !Task.isCancelled else { return }
+            credentials = all
+            readFailed = failed
+            neverSites = never
             weak = checked.0
             reused = checked.1
             isLoadingVault = false
+            let current = Set(all.map(SiteRow.Content.init) + never.map(SiteRow.Content.init(never:)))
+            made = made.filter { current.contains($0.key) }
             refreshCounts()
-            rebuildList()
+            rebuildList(keepsPlace: true)
         }
     }
 
@@ -281,12 +344,37 @@ final class PasswordsView: NSView {
 
     private func choose(_ category: Category) {
         guard category != self.category else { return }
-        self.category = category
-        selection = nil
-        selectedNever = nil
-        refreshCounts()
-        rebuildList()
-        listScroll.contentView.scroll(to: .zero)
+        leaveEditing { [weak self] in
+            guard let self else { return }
+            self.category = category
+            selection = nil
+            selectedNever = nil
+            refreshCounts()
+            rebuildList()
+            listScroll.contentView.scroll(to: .zero)
+        }
+    }
+
+    var hasUnsavedEdits: Bool { detail.hasUnsavedEdits }
+    private var asksAboutEdits = false
+
+    /// Goes on with `leave`, once you've said what happens to changes that aren't saved yet.
+    func leaveEditing(_ leave: @escaping () -> Void) {
+        guard hasUnsavedEdits else { return leave() }
+        guard !asksAboutEdits else { return }
+        asksAboutEdits = true
+        ConfirmSheet.choose(in: self, title: String(localized: "Save your changes?", comment: "Title of the question in the Passwords window when you leave a login you were editing without saving."),
+                            message: String(localized: "Your changes will be lost if you don’t save them.", comment: "Message of the question in the Passwords window when you leave a login you were editing without saving."),
+                            confirmTitle: String(localized: "Save", comment: "Button that saves the changes to a login in the Passwords window."),
+                            alternateTitle: String(localized: "Don’t Save", comment: "Button in the Passwords window's question about unsaved changes to a login: goes on without them.")) { [weak self] choice in
+            guard let self else { return }
+            asksAboutEdits = false
+            switch choice {
+            case .confirm: detail.saveEdits(then: leave)
+            case .alternate: detail.endEditing(); leave()
+            case .cancel: break
+            }
+        }
     }
 
     private var query: String { search.stringValue.trimmingCharacters(in: .whitespaces).lowercased() }
@@ -306,36 +394,55 @@ final class PasswordsView: NSView {
         query.isEmpty ? neverSites : neverSites.filter { $0.host.contains(query) }
     }
 
-    private func rebuildList() {
-        rows.forEach { $0.removeFromSuperview() }
+    /// `keepsPlace`: once the chosen one is gone from the vault, the one now in its place is chosen. A new search or
+    /// kind starts at the first.
+    private func rebuildList(keepsPlace: Bool = false) {
+        let place = keepsPlace ? rows.firstIndex(where: \.isSelected) : nil
+        let contents: [SiteRow.Content]
         if category == .never {
-            rows = visibleNever.map { origin in
-                let row = SiteRow(title: origin.displayName, subtitle: origin.scheme == "https" ? String(localized: "Never offer to save", comment: "Under a site in the Passwords window's Never Saved list.") : origin.description, origin: origin)
-                row.onClick = { [weak self] _ in self?.selectNever(origin) }
-                return row
-            }
-            if selectedNever == nil || !visibleNever.contains(selectedNever!) { selectedNever = visibleNever.first }
+            let shown = visibleNever
+            contents = shown.map(SiteRow.Content.init(never:))
+            selectedNever = chosen(selectedNever, in: shown, place: place)
         } else {
             let shown = visibleCredentials
-            rows = shown.map { credential in
-                let row = SiteRow(title: credential.title.isEmpty ? credential.origin.displayName : credential.title,
-                                  subtitle: credential.shownUsername, origin: credential.origin)
-                row.credentialID = credential.id
-                row.onClick = { [weak self] _ in self?.select(credential.id) }
-                return row
-            }
-            if selection == nil || !shown.contains(where: { $0.id == selection }) { selection = shown.first?.id }
+            contents = shown.map(SiteRow.Content.init)
+            // Changes that aren't saved yet stay in front of you, whatever the list shows.
+            if !hasUnsavedEdits { selection = chosen(selection, in: shown.map(\.id), place: place) }
         }
-        rows.forEach { list.addSubview($0) }
+        // A site kept twice (once synced, once only here) has one row.
+        var listed = Set<SiteRow.Content>()
+        rows = contents.filter { listed.insert($0).inserted }.map(row(for:))
+        // In the list's order, which VoiceOver and Tab follow.
+        list.subviews = rows
         needsLayout = true
         updateSelection(animated: false)
         updateEmpty()
     }
 
+    private func row(for content: SiteRow.Content) -> SiteRow {
+        if let row = made[content] { return row }
+        let row = SiteRow(content)
+        row.onClick = { [weak self] _ in
+            if let id = content.credentialID { self?.select(id) } else { self?.selectNever(content.origin) }
+        }
+        made[content] = row
+        return row
+    }
+
+    /// `id` while it's still shown, else the one now at `place`, else the first.
+    private func chosen<ID: Equatable>(_ id: ID?, in shown: [ID], place: Int?) -> ID? {
+        if let id, shown.contains(id) { return id }
+        guard let last = shown.indices.last else { return nil }
+        if id != nil { detail.movedOn = Date() }
+        return shown[min(place ?? 0, last)]
+    }
+
     private func select(_ id: UUID) {
         guard id != selection else { return }
-        selection = id
-        updateSelection(animated: true)
+        leaveEditing { [weak self] in
+            self?.selection = id
+            self?.updateSelection(animated: true)
+        }
     }
 
     private func selectNever(_ origin: Origin) {
@@ -351,6 +458,8 @@ final class PasswordsView: NSView {
         } else {
             rows.forEach { $0.setSelected($0.credentialID == selection, animated: animated) }
             let credential = credentials.first { $0.id == selection }
+            // Gone from the vault meanwhile, what you typed stays until you leave it.
+            guard credential != nil || !hasUnsavedEdits else { return }
             detail.show(credential, isWeak: credential.map { weak.contains($0.id) } ?? false, isReused: credential.map { reused.contains($0.id) } ?? false)
         }
         if animated { detail.settle() }
@@ -359,10 +468,12 @@ final class PasswordsView: NSView {
     private func updateEmpty() {
         guard !isLocked else { return }
         let nothing = rows.isEmpty
+        let said = empty.isHidden || isLoadingVault ? nil : empty.text
         empty.isHidden = !nothing
         listScroll.isHidden = nothing
-        listEdge.isHidden = nothing
-        detail.isHidden = nothing
+        // Changes that aren't saved yet stay in view, beside the words.
+        detail.isHidden = nothing && !hasUnsavedEdits
+        listEdge.isHidden = detail.isHidden
         guard nothing else { return }
         empty.showsAction = false
         empty.isNoMatch = !isLoadingVault && !readFailed && !query.isEmpty
@@ -384,7 +495,8 @@ final class PasswordsView: NSView {
             case .never: empty.text = String(localized: "Sites where you choose Never when Zigzag offers to save show up here, so you can change your mind.", comment: "Shown in the Passwords window's Never Saved list when it's empty. Never is the button in the save-password prompt.")
             }
         }
-        empty.appear()
+        // Another read of the vault that changes nothing doesn't bring the same words in again.
+        if empty.text != said { empty.appear() }
     }
 
     // MARK: Export
@@ -404,7 +516,7 @@ final class PasswordsView: NSView {
                 panel.allowedContentTypes = [.commaSeparatedText]
                 guard let window = self.window, await panel.beginSheetModal(for: window) == .OK, let url = panel.url else { return }
                 do {
-                    let written = try await PasswordExport.write(self.credentials, to: url)
+                    let written = try await PasswordExport.write(self.credentials, from: self.vault, to: url)
                     Toast.show(String(localized: "Exported \(written) passwords", comment: "Toast after passwords were exported to a file."), symbol: "square.and.arrow.up", duration: 2, over: self, area: self.detail.frame)
                 } catch {
                     Toast.show(String(localized: "Couldn’t write the file. Choose another folder and try again.", comment: "Toast in the Passwords window when the export file couldn't be written."), symbol: "exclamationmark.triangle", duration: 3, over: self, area: self.detail.frame)
@@ -484,7 +596,8 @@ final class PasswordsView: NSView {
         }
         let listHeight = Tokens.Space.x4 + CGFloat(rows.count) * (rowHeight + Tokens.Metric.rowGap)
         list.frame = NSRect(x: 0, y: 0, width: listWidth, height: max(listScroll.contentSize.height, listHeight))
-        empty.frame = NSRect(x: area.minX, y: bodyY, width: area.width, height: bodyHeight)
+        fetchIconsInView()
+        empty.frame = detail.isHidden ? NSRect(x: area.minX, y: bodyY, width: area.width, height: bodyHeight) : listScroll.frame
         locked.frame = bounds
     }
 }
@@ -492,13 +605,17 @@ final class PasswordsView: NSView {
 extension PasswordsView: NSTextFieldDelegate {
     func controlTextDidChange(_ obj: Notification) { rebuildList() }
 
+    func focusSearch() {
+        guard !isLocked else { return }
+        window?.makeFirstResponder(search.field)
+    }
+
     func search(for text: String) {
         search.stringValue = text
         rebuildList()
     }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
-        guard rows.count > 0 else { return false }
         let ids = rows.compactMap(\.credentialID)
         switch selector {
         case #selector(NSResponder.moveDown(_:)), #selector(NSResponder.moveUp(_:)):
@@ -554,7 +671,7 @@ private final class PageEmptyView: NSView {
     private let markHolder = NSView()
 
     required init?(coder: NSCoder) { fatalError() }
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
@@ -607,33 +724,65 @@ private final class PageEmptyView: NSView {
 
 /// A site in the list: its icon, its name over the username, the soft card when chosen.
 private final class SiteRow: InteractiveView {
+    /// What a row stands for and says.
+    nonisolated struct Content: Hashable {
+        let origin: Origin
+        let credentialID: UUID?
+        let title: String
+        let subtitle: String
+
+        init(_ credential: Credential) {
+            origin = credential.origin
+            credentialID = credential.id
+            title = credential.title.isEmpty ? credential.origin.displayName : credential.title
+            subtitle = credential.shownUsername
+        }
+
+        init(never origin: Origin) {
+            self.origin = origin
+            credentialID = nil
+            title = origin.displayName
+            subtitle = origin.scheme == "https" ? String(localized: "Never offer to save", comment: "Under a site in the Passwords window's Never Saved list.") : origin.description
+        }
+    }
+
     let origin: Origin
-    var credentialID: UUID?
+    let credentialID: UUID?
+    /// What `FaviconStore.updated` names its site by.
+    let iconKey: String?
+    private(set) var hasIcon = false
     private let icon = FaviconView()
     private let title: Label
     private let subtitle: Label
     private var animatesNext = false
 
-    init(title: String, subtitle: String, origin: Origin) {
-        self.origin = origin
+    init(_ content: Content) {
+        origin = content.origin
+        credentialID = content.credentialID
+        iconKey = FaviconStore.shared.iconKey(for: content.origin.url)
         // A list of places on a page: the row's title over its explanation, as Settings and History set them.
-        self.title = Label(title, font: Tokens.Font.row(), color: Tokens.Color.textPrimary)
-        self.subtitle = Label(subtitle, font: Tokens.Font.detail(), color: Tokens.Color.textSecondary)
+        title = Label(content.title, font: Tokens.Font.row(), color: Tokens.Color.textPrimary)
+        subtitle = Label(content.subtitle, font: Tokens.Font.detail(), color: Tokens.Color.textSecondary)
         super.init(frame: .zero)
         layer?.cornerRadius = Tokens.Radius.row
         layer?.cornerCurve = .continuous
-        icon.image = SiteIcon.image(for: origin)
-        self.title.lineBreakMode = .byTruncatingTail
-        self.subtitle.lineBreakMode = .byTruncatingMiddle
-        [icon, self.title, self.subtitle].forEach { addSubview($0) }
-        if let url = origin.url, FaviconStore.shared.cachedIcon(for: url) == nil { FaviconStore.shared.prefetch(for: url) }
+        showIcon()
+        title.lineBreakMode = .byTruncatingTail
+        subtitle.lineBreakMode = .byTruncatingMiddle
+        [icon, title, subtitle].forEach { addSubview($0) }
         setAccessibilityRole(.row)
-        setAccessibilityLabel(String(localized: "\(title), \(subtitle)", comment: "What VoiceOver says for a row in the Passwords window: the site, then the username."))
+        setAccessibilityLabel(String(localized: "\(content.title), \(content.subtitle)", comment: "What VoiceOver says for a row in the Passwords window: the site, then the username."))
         stateDidChange(animated: false)
     }
 
     required init?(coder: NSCoder) { fatalError() }
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
+
+    func showIcon() {
+        let own = SiteIcon.own(of: origin)
+        hasIcon = own != nil
+        icon.image = own ?? SiteIcon.letter(for: origin)
+    }
 
     /// Chosen by a click, the card moves to it; on a rebuilt list it's simply there.
     func setSelected(_ selected: Bool, animated: Bool) {
@@ -657,8 +806,11 @@ private final class SiteRow: InteractiveView {
 
 /// A site's favicon, or its first letter on a soft tile when there's none yet.
 private enum SiteIcon {
-    static func image(for origin: Origin) -> NSImage {
-        if let url = origin.url, let icon = FaviconStore.shared.cachedIcon(for: url) { return icon }
+    static func image(for origin: Origin) -> NSImage { own(of: origin) ?? letter(for: origin) }
+
+    static func own(of origin: Origin) -> NSImage? { origin.url.flatMap { FaviconStore.shared.cachedIcon(for: $0) } }
+
+    static func letter(for origin: Origin) -> NSImage {
         let letter = String(origin.displayName.first.map { String($0).uppercased() } ?? "?")
         let side = Tokens.Metric.favicon
         return NSImage(size: NSSize(width: side, height: side), flipped: false) { rect in
@@ -695,21 +847,41 @@ private final class DetailView: NSView, NSTextFieldDelegate {
     private let neverBody = NSTextField(wrappingLabelWithString: "")
     private let allowButton = PillButton(title: String(localized: "Allow Saving", comment: "Button for a Never Saved site in the Passwords window: offer to save its passwords again."), style: .prominent)
 
+    private let vault: PasswordStore
     private var credential: Credential?
     private var neverOrigin: Origin?
     private var revealed: SecretString?
-    private var isEditing = false
-    var onDeleted: (() -> Void)?
+    /// What the fields held as the edit began.
+    private var loaded: (username: String, password: SecretString, notes: String)?
+    private var isEditing: Bool { loaded != nil }
+    /// Something in the fields was changed since.
+    var hasUnsavedEdits: Bool {
+        guard let loaded else { return false }
+        return usernameField.stringValue != loaded.username || notesField.stringValue != loaded.notes
+            || !loaded.password.matches(SecretString(passwordField.stringValue))
+    }
+    private var isDeleting = false
+    /// When what's shown last gave way to the next one by itself. A press right after, like a double-click's second,
+    /// was meant for the one before.
+    var movedOn = Date.distantPast
+    private var takesPress: Bool { Toast.acceptsAction(shownAt: movedOn) }
+    var onDeleted: ((UUID) -> Void)?
     var onAllowSaving: ((Origin) -> Void)?
+    var onCanceled: (() -> Void)?
 
-    override init(frame: NSRect) {
-        super.init(frame: frame)
+    init(vault: PasswordStore) {
+        self.vault = vault
+        super.init(frame: .zero)
         title.lineBreakMode = .byTruncatingTail
         neverBody.font = Tokens.Font.body()
         neverBody.textColor = Tokens.Color.textSecondary
         neverBody.isSelectable = false
         [icon, title, subtitle, warning, card, editButton, deleteButton, saveButton, cancelButton, neverBody, allowButton].forEach { addSubview($0) }
-        [websiteRow, usernameRow, passwordRow, notesRow].forEach { card.add($0) }
+        let rows = [websiteRow, usernameRow, passwordRow, notesRow]
+        rows.forEach { card.add($0) }
+        // One column of names, as wide as its longest in any language.
+        let nameWidth = rows.map(\.fittingNameWidth).max() ?? 0
+        rows.forEach { $0.nameWidth = max($0.nameWidth, nameWidth) }
         deleteButton.isDestructive = true
         passwordField.field.font = .monospacedSystemFont(ofSize: Tokens.TypeSize.body, weight: .regular)
 
@@ -718,18 +890,23 @@ private final class DetailView: NSView, NSTextFieldDelegate {
                                ("doc.on.doc", String(localized: "Copy Password", comment: "Tooltip of a button by a login's password in the Passwords window."), { [weak self] in self?.copyPassword() })]
         websiteRow.actions = [("arrow.up.forward.app", String(localized: "Open Website", comment: "Tooltip of a button by a login's website in the Passwords window."), { [weak self] in self?.openWebsite() })]
         editButton.onClick = { [weak self] _ in self?.beginEditing() }
-        cancelButton.onClick = { [weak self] _ in self?.endEditing() }
+        cancelButton.onClick = { [weak self] _ in self?.cancelEditing() }
         saveButton.onClick = { [weak self] _ in self?.saveEdits() }
         deleteButton.onClick = { [weak self] _ in self?.delete() }
         [usernameField, passwordField, notesField].forEach { $0.field.delegate = self }
-        allowButton.onClick = { [weak self] _ in if let origin = self?.neverOrigin { self?.onAllowSaving?(origin) } }
+        allowButton.onClick = { [weak self] _ in
+            guard let self, takesPress, let origin = neverOrigin else { return }
+            onAllowSaving?(origin)
+        }
     }
 
     required init?(coder: NSCoder) { fatalError() }
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
 
     func show(_ credential: Credential?, isWeak: Bool = false, isReused: Bool = false) {
-        if credential?.id != self.credential?.id { revealed = nil; if isEditing { endEditing() } }
+        // Changed since it was shown, its password goes back to dots.
+        if credential != self.credential { revealed = nil }
+        if isEditing, credential?.id != self.credential?.id { endEditing() }
         self.credential = credential
         neverOrigin = nil
         guard let credential else { subviews.forEach { $0.isHidden = true }; return }
@@ -746,7 +923,6 @@ private final class DetailView: NSView, NSTextFieldDelegate {
         updatePasswordRow()
         websiteRow.value = credential.origin.displayName + (credential.origin.port.map { ":\($0)" } ?? "")
         notesRow.value = credential.notes
-        notesRow.isHidden = credential.notes.isEmpty
         if credential.isPendingGenerated {
             // Said first: until the site takes it, the account's saved password is the one that signs in.
             warning.set(String(localized: "Zigzag made this strong password for a form on this site. It takes the place of the account’s saved password once the site accepts it; until then, the old one stays saved too.", comment: "Note on a generated password in the Passwords window that the site hasn't been seen to accept yet."), color: Tokens.Color.accent, symbol: "key.fill")
@@ -772,6 +948,12 @@ private final class DetailView: NSView, NSTextFieldDelegate {
         subtitle.stringValue = origin.description
         neverBody.stringValue = String(localized: "Zigzag won’t offer to save passwords on this site. Allow it, and the next time you sign in there you’ll be asked again.", comment: "Shown for a Never Saved site in the Passwords window.")
         needsLayout = true
+    }
+
+    /// `site`'s icon has just arrived.
+    func showIcon(for site: String) {
+        guard let origin = credential?.origin ?? neverOrigin, FaviconStore.shared.iconKey(for: origin.url) == site else { return }
+        icon.image = SiteIcon.image(for: origin)
     }
 
     private func updatePasswordRow() {
@@ -803,7 +985,7 @@ private final class DetailView: NSView, NSTextFieldDelegate {
 
     private func password() async -> SecretString? {
         guard let credential, await PasswordAuthentication.authenticate(String(localized: "show your password for \(credential.origin.displayName)", comment: "Why Touch ID is asked for, finishing the sentence macOS starts with “Zigzag is trying to”. The placeholder is a site, like github.com."), keepUnlockedFor: PasswordAuthentication.unlockDuration) else { return nil }
-        return try? await PasswordStore.shared.password(for: credential.id)
+        return try? await vault.password(for: credential.id)
     }
 
     private func toggleReveal() {
@@ -838,27 +1020,27 @@ private final class DetailView: NSView, NSTextFieldDelegate {
     }
 
     private func delete() {
-        guard let credential else { return }
+        guard let credential, !isDeleting, takesPress else { return }
+        isDeleting = true
         Task { @MainActor in
-            let store = PasswordStore.shared
+            defer { isDeleting = false }
             // Kept in memory only, so Undo can put it back.
             // Unreadable: deleting now would offer an Undo that can't bring it back.
-            guard let kept = try? await store.password(for: credential.id) else {
+            guard let kept = try? await vault.password(for: credential.id) else {
                 toast(String(localized: "Couldn’t delete it. Try again.", comment: "Toast in the Passwords window when a login couldn't be deleted."))
                 return
             }
-            do { try await store.delete(credential.id) } catch {
+            do { try await vault.delete(credential.id) } catch {
                 toast(String(localized: "Couldn’t delete it. Try again.", comment: "Toast in the Passwords window when a login couldn't be deleted."))
                 return
             }
-            onDeleted?()
+            onDeleted?(credential.id)
             guard let host = superview else { return }
             let area = frame
-            Toast.show(String(localized: "Deleted \(credential.origin.displayName)", comment: "Toast after a login is deleted in the Passwords window. The placeholder is a site, like github.com."), symbol: "trash", action: (String(localized: "Undo", comment: "Button in the toast after a login is deleted."), { [weak host] in
+            Toast.show(String(localized: "Deleted \(credential.origin.displayName)", comment: "Toast after a login is deleted in the Passwords window. The placeholder is a site, like github.com."), symbol: "trash", action: (String(localized: "Undo", comment: "Button in the toast after a login is deleted."), { [weak host, vault] in
                 Task { @MainActor in
                     do {
-                        _ = try await store.save(origin: credential.origin, username: credential.username, password: kept, title: credential.title.isEmpty ? nil : credential.title,
-                                                 notes: credential.notes, otpAuth: credential.otpAuth, created: credential.created)
+                        try await vault.add(credential, password: kept)
                     } catch {
                         if let host { Toast.show(String(localized: "Couldn’t put it back", comment: "Toast when undoing a deleted login failed."), symbol: "exclamationmark.triangle", duration: 4, over: host, area: area) }
                     }
@@ -875,20 +1057,26 @@ private final class DetailView: NSView, NSTextFieldDelegate {
             usernameField.stringValue = credential.username
             passwordField.stringValue = secret.withUnsafeString { $0 }
             notesField.stringValue = credential.notes
-            isEditing = true
+            loaded = (usernameField.stringValue, secret, notesField.stringValue)
             applyEditing()
             window?.makeFirstResponder(usernameField.field)
         }
     }
 
-    private func endEditing() {
-        isEditing = false
+    func endEditing() {
+        loaded = nil
         passwordField.stringValue = ""
         applyEditing()
     }
 
-    private func saveEdits() {
-        guard var edited = credential else { return }
+    private func cancelEditing() {
+        endEditing()
+        onCanceled?()
+    }
+
+    /// `then` goes on once they're saved; if they can't be, the fields stay open.
+    func saveEdits(then: (() -> Void)? = nil) {
+        guard var edited = credential, let loaded else { return }
         let newPassword = SecretString(passwordField.stringValue)
         guard !newPassword.isEmpty else { toast(String(localized: "A password can’t be empty.", comment: "Toast when saving a login with its password cleared.")); return }
         edited.username = usernameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -897,15 +1085,20 @@ private final class DetailView: NSView, NSTextFieldDelegate {
         edited.isPendingGenerated = false
         edited.generatedFor = ""
         edited.modified = Date()
+        // Left alone, it isn't written back: a page may have updated it since the fields opened.
+        let changesPassword = !loaded.password.matches(newPassword)
         Task { @MainActor in
             do {
-                try await PasswordStore.shared.update(edited, password: newPassword)
+                try await vault.update(edited, password: changesPassword ? newPassword : nil)
                 // Still showing the login that was saved: its fields close. Another one chosen meanwhile is left as it is.
                 if credential?.id == edited.id {
                     revealed = nil
                     endEditing()
                 }
                 toast(String(localized: "Saved", comment: "Toast after changes to a login are saved."))
+                then?()
+            } catch PasswordStore.Failure.keychain(errSecDuplicateItem) {
+                toast(String(localized: "This site already has a saved password for that username.", comment: "Toast in the Passwords window when a login is given a username that another login of the same site has."))
             } catch {
                 toast(String(localized: "Couldn’t save the changes. Try again.", comment: "Toast when changes to a login couldn't be saved."))
             }
@@ -917,7 +1110,7 @@ private final class DetailView: NSView, NSTextFieldDelegate {
         guard isEditing else { return false }
         switch selector {
         case #selector(NSResponder.insertNewline(_:)): saveEdits(); return true
-        case #selector(NSResponder.cancelOperation(_:)): endEditing(); return true
+        case #selector(NSResponder.cancelOperation(_:)): cancelEditing(); return true
         default: return false
         }
     }
@@ -1008,6 +1201,8 @@ private final class FieldRow: NSView {
     private var buttons: [IconButton] = []
     /// As tall as a row in Settings' groups.
     static let height: CGFloat = 44
+    var nameWidth: CGFloat = 88 { didSet { needsLayout = true } }
+    var fittingNameWidth: CGFloat { nameLabel.inkWidth + Label.inset * 2 }
 
     var value: String {
         get { valueLabel.stringValue }
@@ -1017,14 +1212,16 @@ private final class FieldRow: NSView {
     var isMonospaced = false {
         didSet { valueLabel.font = isMonospaced ? .monospacedSystemFont(ofSize: Tokens.TypeSize.body, weight: .regular) : Tokens.Font.body() }
     }
-    var showsActions = true { didSet { buttons.forEach { $0.isHidden = !showsActions || editor != nil } } }
+    var showsActions = true { didSet { showButtons() } }
     /// While editing, a field takes the value's place; the name stays.
     var editor: NSView? {
         didSet {
+            // Taken out and put back, it would lose the cursor.
+            guard editor !== oldValue else { return }
             oldValue?.removeFromSuperview()
             if let editor { addSubview(editor) }
             valueLabel.isHidden = editor != nil
-            buttons.forEach { $0.isHidden = !showsActions || editor != nil }
+            showButtons()
             needsLayout = true
         }
     }
@@ -1037,9 +1234,12 @@ private final class FieldRow: NSView {
                 addSubview(button)
                 return button
             }
+            showButtons()
             needsLayout = true
         }
     }
+
+    private func showButtons() { buttons.forEach { $0.isHidden = !showsActions || editor != nil } }
 
     init(name: String) {
         nameLabel = Label(name, font: Tokens.Font.body(), color: Tokens.Color.textSecondary)
@@ -1049,12 +1249,11 @@ private final class FieldRow: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
 
     override func layout() {
         super.layout()
         let pad = Tokens.Space.x3
-        let nameWidth: CGFloat = 88
         nameLabel.frame = NSRect(x: pad, y: nameLabel.centeredY(in: bounds.height), width: nameWidth, height: nameLabel.lineHeight)
         var right = bounds.width - Tokens.Space.x2
         for button in buttons.reversed() where !button.isHidden {
@@ -1089,7 +1288,7 @@ private final class WarningBanner: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
 
     func set(_ message: String, color: NSColor, symbol: String = "exclamationmark.triangle.fill") {
         text.stringValue = message
@@ -1176,14 +1375,14 @@ enum PasswordExport {
     /// The CSV every browser and password manager imports: name, url, username, password, note.
     /// Returns how many passwords went into the file: one that can't be read from the Keychain is left out.
     @discardableResult
-    static func write(_ credentials: [Credential], to url: URL) async throws -> Int {
+    static func write(_ credentials: [Credential], from vault: PasswordStore, to url: URL) async throws -> Int {
         // Chrome's columns, which every password manager reads, and the one-time-code secret as Apple's Passwords
         // writes it, so codes come along too.
         var data = Data("name,url,username,password,note,otpauth\n".utf8)
         var written = 0
         defer { data.resetBytes(in: 0..<data.count) }
         for credential in credentials {
-            guard let password = try? await PasswordStore.shared.password(for: credential.id) else { continue }
+            guard let password = try? await vault.password(for: credential.id) else { continue }
             let line = password.withUnsafeString { secret in
                 [field(credential.title.isEmpty ? credential.origin.displayName : credential.title), field(credential.origin.description),
                  field(credential.username), field(secret, neutralized: false), field(credential.notes), field(credential.otpAuth)]

@@ -13,9 +13,17 @@ nonisolated struct SiteDataKinds: OptionSet, Sendable, Hashable {
     static let cacheTypes: Set<String> = [WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache, WKWebsiteDataTypeFetchCache,
                                           WKWebsiteDataTypeOfflineWebApplicationCache]
 
+    /// What's noted about a site rather than kept by it: that it asks for https, and the Mac's Screen Time. A site with
+    /// nothing else isn't listed.
+    static let unlistedTypes: Set<String> = {
+        guard #available(macOS 26.0, *) else { return [WebsiteData.strictTransport] }
+        return [WebsiteData.strictTransport, WKWebsiteDataTypeScreenTime]
+    }()
+
     init(rawValue: Int) { self.rawValue = rawValue }
 
     init(types: Set<String>) {
+        let types = types.subtracting(Self.unlistedTypes)
         var kinds: SiteDataKinds = []
         if types.contains(WKWebsiteDataTypeCookies) { kinds.insert(.cookies) }
         if !types.isDisjoint(with: Self.cacheTypes) { kinds.insert(.cache) }
@@ -58,7 +66,7 @@ nonisolated enum SiteDataListing {
         SiteIdentity(host: name)?.site ?? name.lowercased()
     }
 
-    /// The records by site, sorted by name.
+    /// The records by site, sorted by name; none for a site that keeps nothing.
     static func group(_ records: [SiteDataRecord]) -> [SiteDataEntry] {
         var bySite: [String: (kinds: SiteDataKinds, size: Int64?, names: [String])] = [:]
         for record in records where !record.name.isEmpty {
@@ -69,7 +77,7 @@ nonisolated enum SiteDataListing {
             entry.names.append(record.name)
             bySite[site] = entry
         }
-        return sort(bySite.map { SiteDataEntry(site: $0.key, kinds: $0.value.kinds, size: $0.value.size, names: $0.value.names) }, by: .name)
+        return sort(bySite.filter { !$0.value.kinds.isEmpty }.map { SiteDataEntry(site: $0.key, kinds: $0.value.kinds, size: $0.value.size, names: $0.value.names) }, by: .name)
     }
 
     /// By name, as Finder sorts (a2 before a10); or largest first, sites with no size known last, by name.
@@ -128,13 +136,15 @@ protocol SiteDataSource: AnyObject {
 /// it keeps; WebKit does the reading in its own process, never on this thread.
 final class WebKitSiteData: SiteDataSource {
     let store: WKWebsiteDataStore
+    /// What's read and removed: every type, and WebKit's own HSTS record.
+    static var types: Set<String> { WKWebsiteDataStore.allWebsiteDataTypes().union([WebsiteData.strictTransport]) }
     /// The last records read, by name, for removing them.
     private var byName: [String: WKWebsiteDataRecord] = [:]
 
     init(store: WKWebsiteDataStore) { self.store = store }
 
     func records() async -> [SiteDataRecord] {
-        let records = await store.dataRecords(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes())
+        let records = await store.dataRecords(ofTypes: Self.types)
         byName = Dictionary(records.map { ($0.displayName, $0) }, uniquingKeysWith: { a, _ in a })
         return records.map { SiteDataRecord(name: $0.displayName, kinds: SiteDataKinds(types: $0.dataTypes)) }
     }
@@ -154,7 +164,7 @@ final class WebKitSiteData: SiteDataSource {
     func remove(_ names: [String]) async {
         let records = names.compactMap { byName[$0] }
         guard !records.isEmpty else { return }
-        await store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), for: records)
+        await store.removeData(ofTypes: Self.types, for: records)
         names.forEach { byName[$0] = nil }
         for name in Set(names) { SessionCookies.cleared(site: name, in: store) }
         // Dark pages' sites seen dark go with the site's data, as when cookies are cleared.
@@ -169,7 +179,7 @@ final class WebKitSiteData: SiteDataSource {
     func clear(_ kind: WebsiteData.Kind, site: String) async { await WebsiteData.clear(kind, site: site, in: store) }
 
     func removeAll() async {
-        await store.removeData(ofTypes: WKWebsiteDataStore.allWebsiteDataTypes(), modifiedSince: .distantPast)
+        await store.removeData(ofTypes: Self.types, modifiedSince: .distantPast)
         byName = [:]
         SessionCookies.cleared(site: nil, in: store)
         DarkSeen.forget(in: store)
@@ -216,38 +226,53 @@ final class SiteDataModel {
     var isFiltering: Bool { !words.isEmpty }
 
     /// Reads the list again; what's there stays until the new one is in, sizes included until new ones come.
-    /// Several asks while reading are one read.
-    func refresh() {
+    /// Several asks while reading are one read, but one after a clear is followed by another: what's being read may be
+    /// gone.
+    func refresh(afterClearing: Bool = false) {
+        if afterClearing { clears += 1 }
         guard reading == nil else { return }
         if state == .idle { state = .loading }
         // Removed sites stay off the list until a read that starts after their removal is done.
         if removing == 0 { removed = [] }
+        let started = clears
         reading = Task { [weak self] in
             guard let self else { return }
-            let records = await self.source.records()
-            let order = self.order
-            let known = Dictionary(self.entries.compactMap { entry in entry.size.map { (entry.site, $0) } }, uniquingKeysWith: { a, _ in a })
-            let entries = await Task.detached(priority: .userInitiated) {
-                SiteDataListing.sort(SiteDataListing.group(records).map { entry in
-                    SiteDataEntry(site: entry.site, kinds: entry.kinds, size: entry.size ?? known[entry.site], names: entry.names)
-                }, by: order)
-            }.value
-            self.take(entries)
-            let sizes = await self.source.sizes()
-            if !sizes.isEmpty {
-                let current = self.entries, order = self.order
-                self.hasSizes = true
-                self.take(await Task.detached(priority: .utility) { SiteDataListing.sort(SiteDataListing.applying(sizes: sizes, to: current), by: order) }.value)
-            }
+            await self.read(whileClears: started)
             self.reading = nil
+            if self.clears != started, self.clearing == 0 { self.refresh() }
         }
     }
 
-    /// Waits for a read in progress (tests).
-    func settle() async { await reading?.value }
+    /// Anything cleared meanwhile, what was read isn't shown: it would bring that back.
+    private func read(whileClears started: Int) async {
+        var isStale: Bool { clears != started || clearing > 0 }
+        let records = await source.records()
+        let order = self.order
+        let known = Dictionary(entries.compactMap { entry in entry.size.map { (entry.site, $0) } }, uniquingKeysWith: { a, _ in a })
+        let entries = await Task.detached(priority: .userInitiated) {
+            SiteDataListing.sort(SiteDataListing.group(records).map { entry in
+                SiteDataEntry(site: entry.site, kinds: entry.kinds, size: entry.size ?? known[entry.site], names: entry.names)
+            }, by: order)
+        }.value
+        guard !isStale else { return }
+        take(entries)
+        let sizes = await source.sizes()
+        guard !sizes.isEmpty, !isStale else { return }
+        let current = self.entries, sizeOrder = self.order
+        let sized = await Task.detached(priority: .utility) { SiteDataListing.sort(SiteDataListing.applying(sizes: sizes, to: current), by: sizeOrder) }.value
+        guard !isStale else { return }
+        hasSizes = true
+        take(sized)
+    }
+
+    /// Waits for a read in progress, and the one after it (tests).
+    func settle() async { while let reading { await reading.value } }
 
     private var removed: Set<String> = []
     private var removing = 0
+    /// Clears of one kind under way, and how many times something was cleared.
+    private var clearing = 0
+    private var clears = 0
 
     private func take(_ new: [SiteDataEntry]) {
         let new = removed.isEmpty ? new : new.filter { !removed.contains($0.site) }
@@ -286,9 +311,11 @@ final class SiteDataModel {
         }
         refilter()
         removing += 1
+        clearing += 1
         await source.clear(kind, site: entry.site)
+        clearing -= 1
         removing -= 1
-        refresh()
+        refresh(afterClearing: true)
     }
 
     /// Removes every site's data, or only those shown while searching.

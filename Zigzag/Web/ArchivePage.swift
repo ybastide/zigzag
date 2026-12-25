@@ -26,6 +26,12 @@ enum ArchivePage {
         }
     }
 
+    /// ⌘F on the Archive: its own search field, as on History, not the find bar.
+    static func focusSearch(in webView: WKWebView) {
+        webView.window?.makeFirstResponder(webView)
+        webView.evaluateJavaScript("window.zigzagFocusSearch && window.zigzagFocusSearch()")
+    }
+
     /// Archived from one of this profile's spaces.
     private static func belongs(to webView: WKWebView?) -> (ArchivedTab) -> Bool {
         let profile = HistoryPage.profile(of: webView).id
@@ -129,6 +135,7 @@ enum ArchivePage {
             "SETTINGS": HTMLEscape.text(String(localized: "Turn On in Settings…", comment: "Button on the Archive page while archiving is off: opens Settings › Tabs, where Archive tabs you haven’t used is turned on.")),
             "WORDS": words,
             "STYLE": PageStyle.css(theme: HistoryPage.theme(for: webView)),
+            "ICON": PageStyle.iconScript,
             "TITLE": PageStyle.title(HTMLEscape.text(title)),
             "SEARCH": PageStyle.search(id: "query", placeholder: HTMLEscape.attribute(String(localized: "Search archive", comment: "Placeholder of the search field on the Archive page."))),
             "MARK": WordmarkView.svg(class: "mark", label: nil),
@@ -186,7 +193,6 @@ main { max-width: calc(var(--max) + 2 * var(--gutter)); margin: 0 auto; }
 .empty { text-align: center; padding: var(--no-match-top) 0; color: var(--muted); }
 .empty.searching svg { display: none; }
 .empty svg { width: var(--empty-mark); height: auto; color: var(--text); opacity: var(--empty-mark-opacity); display: block; margin: 0 auto var(--empty-gap); }
-.empty #emptyText { max-width: var(--empty-width); margin: 0 auto; text-wrap: balance; }
 .empty .button { margin-top: var(--empty-action-gap); }
 </style>
 </head>
@@ -212,11 +218,7 @@ const clearButton = document.getElementById('clearButton');
 const settingsButton = document.getElementById('settingsButton');
 const timeOf = (ms) => new Date(ms).toLocaleTimeString(words.locale, { hour: 'numeric', minute: '2-digit' });
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
-const icon = (url) => {
-  const img = new Image(); img.alt = ''; img.src = 'zigzag://icon/?u=' + encodeURIComponent(url);
-  img.onerror = () => img.replaceWith(el('span', 'dot'));
-  return img;
-};
+%ICON%
 
 // Restores the tab to its space and removes it from the archive.
 function row(item) {
@@ -227,12 +229,14 @@ function row(item) {
   return b;
 }
 
-let generation = 0;
+// `shown` is the search the rows drawn answer: '' is the whole archive.
+let generation = 0, shown = '';
 async function load() {
   const mine = ++generation;
   const typed = query.value.trim();
   const answer = await ask({ action: 'list', query: typed });
   if (mine !== generation || !answer) return;
+  shown = typed;
   list.textContent = '';
   for (const day of answer.days) {
     const section = el('section', 'day');
@@ -251,12 +255,19 @@ async function load() {
   empty.classList.toggle('searching', !!searching);
 }
 window.zigzagRefresh = load;
+window.zigzagFocusSearch = () => { query.focus(); query.select(); };
 
 let timer;
 query.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(load, 120); });
-query.addEventListener('keydown', (e) => {
+query.addEventListener('keydown', async (e) => {
   if (e.isComposing || e.keyCode === 229) return;
-  if (e.key === 'Enter') { e.preventDefault(); const first = list.querySelector('.row'); if (first) first.click(); }
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    // Until the search typed is the one drawn, the first row is another list's.
+    if (query.value.trim() !== shown) { clearTimeout(timer); await load(); }
+    const first = query.value.trim() === shown && list.querySelector('.row');
+    if (first) first.click();
+  }
   if (e.key === 'Escape' && query.value) { query.value = ''; load(); e.preventDefault(); }
 });
 // Arrow keys move through rows, from the search field and back.

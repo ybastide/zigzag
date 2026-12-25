@@ -63,6 +63,20 @@ nonisolated enum WebKitPrivateAPI {
         preferences.setValue(2, forKey: "autoplayPolicy")
     }
 
+    /// Whether one page can load without some of its web view's content rule lists.
+    static var canLeaveOutRuleLists: Bool { answers(WKWebpagePreferences.self, "_setContentRuleListsEnabled:exceptions:") }
+
+    /// Loads a page without the content rule lists of these names, keeping any others
+    /// (`_setContentRuleListsEnabled:exceptions:`). It goes with the page, not its web view. Where WebKit doesn't
+    /// answer it, the page has every list its web view has.
+    static func leaveOutRuleLists(_ names: Set<String>, of preferences: WKWebpagePreferences) {
+        let name = "_setContentRuleListsEnabled:exceptions:"
+        guard answers(preferences, name) else { return }
+        typealias SetEnabled = @convention(c) (AnyObject, Selector, Bool, NSSet) -> Void
+        let selector = NSSelectorFromString(name)
+        unsafeBitCast(preferences.method(for: selector), to: SetEnabled.self)(preferences, selector, true, names as NSSet)
+    }
+
     private static func setterName(for key: String) -> String {
         "_set" + key.prefix(1).uppercased() + key.dropFirst() + ":"
     }
@@ -85,6 +99,13 @@ nonisolated enum WebKitPrivateAPI {
     static func isUserInitiated(_ action: WKNavigationAction) -> Bool? {
         guard answers(action, "_isUserInitiated") else { return nil }
         return action.value(forKey: "_isUserInitiated") as? Bool
+    }
+
+    /// Whether a server's redirect sent a navigation on, which keeps the type and the click it began with
+    /// (`_isRedirect`). Nil where WebKit no longer answers it: it's treated as the click itself then.
+    static func isRedirect(_ action: WKNavigationAction) -> Bool? {
+        guard answers(action, "_isRedirect") else { return nil }
+        return action.value(forKey: "_isRedirect") as? Bool
     }
 
     // MARK: Web process and site data

@@ -60,21 +60,41 @@ enum MoveToApplications {
         return SecStaticCodeCheckValidity(copyCode, flags, requirement) == errSecSuccess
     }
 
-    private static func move(from source: URL, in controller: BrowserWindowController) {
+    /// Copies `source` to `destination`. The copy is made and verified apart on the same disk, then the Zigzag already in
+    /// place is set aside there for it, and goes to the Trash last. A move that fails puts that one back.
+    nonisolated static func place(_ source: URL, at destination: URL, verify: (URL) -> Bool,
+                                  trash: (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }) throws {
         let manager = FileManager.default
+        func newFolder() throws -> URL {
+            try manager.url(for: .itemReplacementDirectory, in: .userDomainMask,
+                            appropriateFor: destination.deletingLastPathComponent(), create: true)
+        }
+        let folder = try newFolder()
+        defer { try? manager.removeItem(at: folder) }
+        let copy = folder.appendingPathComponent(destination.lastPathComponent, isDirectory: true)
+        try manager.copyItem(at: source, to: copy)
+        guard verify(copy) else { throw PreviousApp.Failure.notSigned }
+        guard manager.fileExists(atPath: destination.path) else { return try manager.moveItem(at: copy, to: destination) }
+        // rmdir takes only an empty folder, so the old app is never deleted with it.
+        let aside = try newFolder()
+        defer { rmdir(aside.path) }
+        let old = aside.appendingPathComponent(destination.lastPathComponent, isDirectory: true)
+        try manager.moveItem(at: destination, to: old)
         do {
-            // An older Zigzag already there goes to the Trash, where it can still be taken back.
-            if manager.fileExists(atPath: destination.path) { try manager.trashItem(at: destination, resultingItemURL: nil) }
-            try manager.copyItem(at: source, to: destination)
+            try manager.moveItem(at: copy, to: destination)
+            try trash(old)
+        } catch {
+            try? manager.moveItem(at: destination, to: copy)
+            try? manager.moveItem(at: old, to: destination)
+            throw error
+        }
+    }
+
+    private static func move(from source: URL, in controller: BrowserWindowController) {
+        do {
+            try place(source, at: destination) { isSigned(like: Bundle.main.bundleURL, $0) }
         } catch {
             Toast.show(SaveFailure.message(String(localized: "Couldn’t move Zigzag to Applications", comment: "Toast when moving the app into Applications fails."), error), symbol: "exclamationmark.triangle",
-                       duration: 6, in: controller)
-            return
-        }
-        // A copy not signed like this one is deleted; the original stays.
-        guard isSigned(like: Bundle.main.bundleURL, destination) else {
-            try? manager.trashItem(at: destination, resultingItemURL: nil)
-            Toast.show(String(localized: "Couldn’t move Zigzag to Applications", comment: "Toast when moving the app into Applications fails."), symbol: "exclamationmark.triangle",
                        duration: 6, in: controller)
             return
         }
@@ -86,16 +106,8 @@ enum MoveToApplications {
         clear.waitUntilExit()
         // A download, not a disk image: the old copy goes, so there's only one Zigzag.
         if !((try? source.resourceValues(forKeys: [.volumeIsReadOnlyKey]))?.volumeIsReadOnly ?? true) {
-            try? manager.trashItem(at: source, resultingItemURL: nil)
+            try? FileManager.default.trashItem(at: source, resultingItemURL: nil)
         }
-        // The new copy can only start once this one has quit (one Zigzag per data folder), so it waits for that.
-        let relaunch = Process()
-        relaunch.executableURL = URL(fileURLWithPath: "/bin/sh")
-        relaunch.arguments = ["-c", "while /bin/kill -0 \"$1\" 2>/dev/null; do /bin/sleep 0.2; done; /usr/bin/open \"$0\"",
-                              destination.path, String(ProcessInfo.processInfo.processIdentifier)]
-        try? relaunch.run()
-        // Not a quit to ask about: Zigzag is starting again from its new place.
-        AppDelegate.quitConfirmed = true
-        NSApp.terminate(nil)
+        UpdateBackup.relaunch(at: destination)
     }
 }

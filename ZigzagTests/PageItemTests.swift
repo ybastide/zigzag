@@ -286,6 +286,136 @@ import Testing
         }
     }
 
+    /// A favorite's or a pinned tile let go on a closed folder's row goes into it, as a pinned row does; on a live
+    /// folder, which fills itself, it goes back to its place.
+    @Test(arguments: [Place.favorites, .pinned], [false, true]) func aTileLetGoOnAShutFolderGoesIn(tile place: Place, live: Bool) throws {
+        try inWindow { controller, space in
+            let window = try #require(controller.window), library = Library.shared
+            let carried = try make(1, at: place, named: "c", in: controller, space)[0]
+            if place == .pinned { library.showAsTile(true, [carried.id]) }
+            let inside = try #require(library.addBookmark(url: address("in", 0), title: "In", to: space))
+            library.showAsTile(false, [inside.id])
+            let folder = live
+                ? try #require(library.addLiveFolder(named: "Shut", source: .feed(address("feed", 0)), limit: 5, namedByFeed: false, in: space)).id
+                : try #require(library.addFolder(named: "Shut", with: [inside.id], in: space)).id
+            library.setFolderOpen(folder, false)
+            window.orderFront(nil)
+            controller.sidebar.reloadSpaces(current: space)
+            controller.sidebar.list.reload(animated: false)
+            controller.sidebar.layoutSubtreeIfNeeded()
+            controller.sidebar.list.layoutSubtreeIfNeeded()
+            let grid = place == .favorites ? controller.sidebar.favorites : controller.sidebar.pinnedTiles
+            grid.layoutSubtreeIfNeeded()
+            let tile = try #require(grid.tile(for: carried.id) as? FavoriteTile)
+            let row = try #require(controller.sidebar.list.folderRow(folder))
+            func center(_ view: NSView) -> NSPoint { view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil) }
+            let start = center(tile)
+            let down = try #require(NSEvent.mouseEvent(with: .leftMouseDown, location: start, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                       windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+            let finger = TouchCarry()
+            TouchCarry.starting = finger
+            defer { TouchCarry.starting = nil }
+            let before = library.snapshot, undo = controller.sidebarUndo
+            #expect(tile.onDragStart?(down) == true)
+            finger.move(to: start)
+            finger.move(to: center(row))
+            undo.groupsByEvent = false
+            undo.beginUndoGrouping()
+            finger.release(at: center(row))
+            undo.endUndoGrouping()
+            if live {
+                #expect(library.snapshot == before)
+            } else {
+                #expect(library.folderID(containing: carried.id) == folder && !library.isFavorite(carried.id))
+                undo.undo()
+                #expect(library.snapshot == before)
+            }
+        }
+    }
+
+    /// A pinned tile let go on the page opens beside it, as its row does, and the place it would take shows meanwhile.
+    @Test func aPinnedTileLetGoOnThePageOpensBesideIt() throws {
+        try inWindow { controller, space in
+            let window = try #require(controller.window), library = Library.shared, manager = controller.tabManager
+            let carried = try make(1, at: .pinned, named: "c", in: controller, space)[0]
+            library.showAsTile(true, [carried.id])
+            let shown = manager.newTab(url: URL(string: "about:blank"), spaceID: space, title: "Shown")
+            window.orderFront(nil)
+            controller.sidebar.reloadSpaces(current: space)
+            controller.sidebar.layoutSubtreeIfNeeded()
+            controller.root.layoutSubtreeIfNeeded()
+            let grid = controller.sidebar.pinnedTiles
+            grid.layoutSubtreeIfNeeded()
+            let tile = try #require(grid.tile(for: carried.id) as? FavoriteTile)
+            let start = tile.convert(NSPoint(x: tile.bounds.midX, y: tile.bounds.midY), to: nil)
+            let card = controller.root.card
+            let edge = card.convert(NSPoint(x: card.bounds.maxX - 40, y: card.bounds.midY), to: nil)
+            let down = try #require(NSEvent.mouseEvent(with: .leftMouseDown, location: start, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                       windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+            let finger = TouchCarry()
+            TouchCarry.starting = finger
+            defer { TouchCarry.starting = nil }
+            #expect(tile.onDragStart?(down) == true)
+            finger.move(to: start)
+            finger.move(to: edge)
+            #expect(controller.root.splitDropHint.isShowing)
+            finger.release(at: edge)
+            #expect(!controller.root.splitDropHint.isShowing)
+            let kept = try #require(manager.bookmarkTab(for: carried.id))
+            #expect(manager.split(for: shown)?.contains(kept.id) == true)
+        }
+    }
+
+    /// A pinned tile carried to another space, opened meanwhile, lands among that space's tiles where the bar shows,
+    /// and one ⌘Z brings it back.
+    @Test func aPinnedTileCarriedIntoAnotherSpacesTilesLandsThere() throws {
+        try inWindow { controller, space in
+            let window = try #require(controller.window), library = Library.shared
+            let carried = try make(1, at: .pinned, named: "c", in: controller, space)[0]
+            library.showAsTile(true, [carried.id])
+            let other = library.addSpace(name: "Tiles there").id
+            let there = ["one", "two"].compactMap { library.addBookmark(url: URL(string: "https://example.com/\($0)")!, title: $0, to: other)?.id }
+            library.showAsTile(true, there)
+            window.orderFront(nil)
+            let sidebar = controller.sidebar, grid = sidebar.pinnedTiles
+            func settle(_ shown: UUID) {
+                sidebar.reloadSpaces(current: shown)
+                sidebar.layoutSubtreeIfNeeded()
+                grid.layoutSubtreeIfNeeded()
+            }
+            settle(space)
+            let tile = try #require(grid.tile(for: carried.id) as? FavoriteTile)
+            func center(_ view: NSView) -> NSPoint { view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil) }
+            let start = center(tile)
+            let down = try #require(NSEvent.mouseEvent(with: .leftMouseDown, location: start, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                       windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+            let finger = TouchCarry()
+            TouchCarry.starting = finger
+            defer { TouchCarry.starting = nil }
+            #expect(tile.onDragStart?(down) == true)
+            finger.move(to: start)
+            // Held on the other space's dot, it opens.
+            controller.tabManager.showSpaceKeepingPage(other)
+            settle(other)
+            let first = try #require(grid.tile(for: there[0])), second = try #require(grid.tile(for: there[1]))
+            #expect(grid.tile(for: carried.id) == nil)
+            let between = NSPoint(x: (center(first).x + center(second).x) / 2, y: center(first).y)
+            finger.move(to: between)
+            #expect(grid.isDropTarget && grid.dropIndex == 1, "\(grid.dropIndex ?? -1)")
+            let undo = controller.sidebarUndo
+            undo.groupsByEvent = false
+            undo.beginUndoGrouping()
+            finger.release(at: between)
+            undo.endUndoGrouping()
+            #expect(!grid.isDropTarget)
+            #expect(library.bookmarks(in: other).map(\.id) == [there[0], carried.id, there[1]])
+            #expect(!library.bookmarks(in: space).contains { $0.id == carried.id })
+            #expect(library.pinnedTiles(in: other).map(\.0.id) == [there[0], carried.id, there[1]], "a tile there too")
+            undo.undo()
+            #expect(library.bookmarks(in: space).contains { $0.id == carried.id } && library.bookmarks(in: other).map(\.id) == there)
+        }
+    }
+
     /// A favorite group grown to four by drops is written and read back, travels by sync and comes back from a backup
     /// with every page and line, in the records there already were.
     @Test func aFavoriteGroupGrownToFourIsKeptSyncedAndBackedUp() throws {
@@ -403,6 +533,294 @@ import Testing
             row.controlTextDidEndEditing(Notification(name: NSControl.textDidEndEditingNotification, object: field))
             #expect(!row.isRenaming)
             #expect(pages.map { Library.shared.bookmark($0.id)?.title } == (0..<3).map { $0 == part ? "Renamed" : "n\($0)" })
+        }
+    }
+
+    /// The window's list with every row laid out, to type names in.
+    private func laidOutList(_ controller: BrowserWindowController, _ space: UUID) -> SidebarListView {
+        controller.window?.orderFront(nil)
+        controller.sidebar.reloadSpaces(current: space)
+        controller.sidebar.list.reload(animated: false)
+        controller.sidebar.layoutSubtreeIfNeeded()
+        controller.sidebar.list.layoutSubtreeIfNeeded()
+        return controller.sidebar.list
+    }
+
+    private func descendants<T: NSView>(of view: NSView, _ kind: T.Type) -> [T] {
+        view.subviews.flatMap { ($0 as? T).map { [$0] } ?? descendants(of: $0, kind) }
+    }
+
+    /// The field a row's name is being typed in, and its editor.
+    private func typing(in row: NSView?) throws -> (field: PlainTextField, editor: NSTextView) {
+        let field = try #require(row?.subviews.compactMap { $0 as? PlainTextField }.first)
+        return (field, try #require(field.currentEditor() as? NSTextView))
+    }
+
+    /// Types `name` over the one there, or leaves it, and ends with `key`; nil: the keyboard goes elsewhere.
+    private func finish(_ row: NSView?, typing name: String? = nil, key: Selector? = #selector(NSResponder.insertNewline(_:))) throws {
+        let (field, editor) = try typing(in: row)
+        if let name { editor.insertText(name, replacementRange: NSRange(location: 0, length: (editor.string as NSString).length)) }
+        if let key { editor.doCommand(by: key) } else { field.window?.makeFirstResponder(nil) }
+        #expect(field.superview == nil)
+    }
+
+    /// A rename left as it was, with Return or for another view, renames nothing and gives ⌘Z nothing to do: a tab
+    /// goes on following its page's title. Emptied, a renamed tab has its page's title again.
+    @Test(arguments: [true, false]) func aNameLeftAsItWasRenamesNothing(byReturn: Bool) throws {
+        try inWindow { controller, space in
+            let undo = controller.sidebarUndo
+            let tab = Tab(url: address("tab", 0), title: "Inbox (3)", spaceID: space)
+            controller.tabManager.adopt([tab], in: space)
+            let pin = try make(1, at: .pinned, named: "pin", in: controller, space)[0].id
+            Library.shared.showAsTile(false, [pin])
+            let folder = try #require(Library.shared.addFolder(named: "Folder", with: [], in: space)).id
+            let favorite = try make(1, at: .favorites, named: "favorite", in: controller, space)[0].id
+            let list = laidOutList(controller, space)
+            undo.removeAllActions()
+            let key: Selector? = byReturn ? #selector(NSResponder.insertNewline(_:)) : nil
+            list.beginRenaming(tab: tab.id)
+            try finish(list.row(for: tab), key: key)
+            #expect(tab.customTitle == nil)
+            #expect(list.beginRenaming(bookmark: pin))
+            try finish(list.row(forBookmark: pin), key: key)
+            list.renameFolder(folder)
+            try finish(list.row(forFolder: folder), key: key)
+            BookmarkEditor.edit(favorite, in: controller)
+            let panel = try #require(controller.root.overlay.subviews.lazy.compactMap { $0 as? RenamePanel }.first)
+            #expect(try #require(descendants(of: panel, PillButton.self).first).accessibilityPerformPress())
+            #expect(!undo.canUndo)
+
+            tab.customTitle = "Mine"
+            list.beginRenaming(tab: tab.id)
+            try finish(list.row(for: tab), typing: "", key: key)
+            #expect(tab.customTitle == nil && tab.displayTitle == "Inbox (3)")
+        }
+    }
+
+    /// Change Icon… on any page of a pinned split's row opens the grid; the command bar opening puts it, or a name being
+    /// typed, away, so Return and Esc are the bar's.
+    @Test func theCommandBarPutsTheIconGridAndRenameAway() throws {
+        try inWindow { controller, space in
+            let window = try #require(controller.window)
+            let pages = try make(2, at: .pinned, named: "i", in: controller, space)
+            let favorite = try #require(make(1, at: .favorites, named: "f", in: controller, space).first)
+            Library.shared.showAsTile(false, pages.map(\.id))
+            window.orderBack(nil)
+            controller.sidebar.reloadSpaces(current: space)
+            controller.sidebar.list.reload(animated: false)
+            controller.sidebar.layoutSubtreeIfNeeded()
+            controller.sidebar.list.layoutSubtreeIfNeeded()
+            for page in pages {
+                controller.chooseIcon(for: page)
+                #expect(IconPickerPanel.current?.window === window)
+                controller.commandBar.show(mode: .newTab)
+                #expect(IconPickerPanel.current == nil && controller.commandBar.isVisible)
+                controller.commandBar.dismiss()
+            }
+            let mark = try #require(Library.shared.bookmark(favorite.id))
+            BookmarkEditor.edit(mark.id, in: controller)
+            let panel = try #require(RenamePanel.current)
+            try #require(descendants(of: panel, NSTextField.self).first).stringValue = "Not yet"
+            controller.commandBar.show(mode: .newTab)
+            #expect(RenamePanel.current == nil && controller.commandBar.isVisible)
+            #expect(Library.shared.bookmark(favorite.id)?.title == mark.title)
+            controller.commandBar.dismiss()
+        }
+    }
+
+    /// Rename on a pinned page that went elsewhere edits the pin's name, in its place in the row, never the title of the
+    /// page it's on.
+    @Test func renameOnAPinThatWentElsewhereEditsThePinsName() throws {
+        try inWindow { controller, space in
+            let manager = controller.tabManager
+            let pin = try make(1, at: .pinned, named: "away", in: controller, space)[0].id
+            Library.shared.showAsTile(false, [pin])
+            manager.adoptBookmarkTab(Tab(url: address("elsewhere", 0), title: "Elsewhere", spaceID: space), bookmarkID: pin)
+            #expect(manager.isAway(pin))
+            let list = laidOutList(controller, space)
+            let row = try #require(list.row(forBookmark: pin) as? TabRowView)
+            @MainActor func shownNames() -> Set<String> {
+                row.layoutSubtreeIfNeeded()
+                return Set(row.subviews.compactMap { $0 as? Label }.filter { !$0.isHidden && $0.frame.width > 0 }.map(\.stringValue))
+            }
+            #expect(shownNames() == ["Elsewhere", "away0"])
+            #expect(list.beginRenaming(bookmark: pin))
+            let field = try typing(in: row).field
+            #expect(field.stringValue == "away0")
+            #expect(shownNames().isEmpty)
+            #expect(field.frame.minX < row.title.frame.minX && field.frame.minX >= row.icon.frame.maxX)
+            try finish(row)
+            #expect(Library.shared.bookmark(pin)?.title == "away0")
+            #expect(shownNames() == ["Elsewhere", "away0"])
+            #expect(list.beginRenaming(bookmark: pin))
+            try finish(row, typing: "Mine")
+            #expect(Library.shared.bookmark(pin)?.title == "Mine")
+        }
+    }
+
+    /// A name being typed for one page of a pinned split goes to that page even when the split ends or closes up meanwhile,
+    /// and to none if the page is gone.
+    @Test(arguments: [0, 1, 2]) func aNameGoesToThePageItWasBegunOnWhateverBecomesOfTheSplit(change: Int) throws {
+        try inWindow { controller, space in
+            let pages = try make(3, at: .pinned, named: "s", in: controller, space).map(\.id)
+            Library.shared.showAsTile(false, pages)
+            let list = laidOutList(controller, space)
+            #expect(list.beginRenaming(bookmark: pages[1]))
+            let row = try #require(list.row(forBookmark: pages[0]) as? TabRowView)
+            #expect(row.renamingPart == 1)
+            switch change {
+            case 0: Library.shared.removePinnedSplit(containing: pages[1])
+            case 1: Library.shared.removeFromPinnedSplit(pages[1])
+            default: Library.shared.removeBookmark(pages[1])
+            }
+            list.reload(animated: false)
+            controller.sidebarUndo.removeAllActions()
+            try finish(row, typing: "Mine")
+            #expect(pages.map { Library.shared.bookmark($0)?.title } == ["s0", change == 2 ? nil : "Mine", "s2"])
+            #expect(controller.sidebarUndo.canUndo == (change != 2))
+        }
+    }
+
+    /// A double-click on a live folder's page starts no rename, its feed names it; on any other pinned page it does.
+    @Test func aDoubleClickNeverRenamesALiveFoldersPage() throws {
+        try inWindow { controller, space in
+            let window = try #require(controller.window)
+            let folder = try #require(Library.shared.addLiveFolder(named: "News", source: .feed(URL(string: "https://example.com/item/feed")!), limit: 25,
+                                                                   namedByFeed: false, in: space))
+            LiveFolders.shared.apply(.entries([LiveFeed.Entry(key: "n1", url: address("feed", 0), title: "N1")], title: nil, feed: nil,
+                                              validators: .init()), to: folder.id)
+            Library.shared.setFolderOpen(folder.id, true)
+            let live = try #require(Library.shared.folder(folder.id)?.bookmarkIDs.first)
+            let pin = try make(1, at: .pinned, named: "p", in: controller, space)[0].id
+            Library.shared.showAsTile(false, [pin])
+            let list = laidOutList(controller, space)
+            for (id, renames) in [(live, false), (pin, true)] {
+                let row = try #require(list.row(forBookmark: id) as? TabRowView)
+                let middle = row.convert(NSPoint(x: row.bounds.midX, y: row.bounds.midY), to: nil)
+                row.mouseDown(with: try #require(NSEvent.mouseEvent(with: .leftMouseDown, location: middle, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                                    windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 2, pressure: 1)))
+                #expect(row.isRenaming == renames)
+            }
+        }
+    }
+
+    /// ⌘Z takes back a tab's new name and ⇧⌘Z gives it again, in its own row and beside a pinned page, also once the tab
+    /// was closed and brought back.
+    @Test(arguments: [false, true]) func renamingATabUndoes(besideAPin: Bool) throws {
+        try inWindow { controller, space in
+            let manager = controller.tabManager, undo = controller.sidebarUndo
+            undo.groupsByEvent = false
+            @MainActor func step(_ body: () throws -> Void) rethrows {
+                undo.beginUndoGrouping()
+                defer { undo.endUndoGrouping() }
+                try body()
+            }
+            let tab = Tab(url: URL(string: "about:blank#tab")!, title: "Page", spaceID: space)
+            manager.adopt([tab], in: space)
+            if besideAPin {
+                let pin = try #require(Library.shared.addBookmark(url: URL(string: "http://127.0.0.1:9/rename/pin")!, title: "Pin", to: space))
+                Library.shared.showAsTile(false, [pin.id])
+                manager.openBookmark(pin)
+                manager.makeSplit(try #require(manager.bookmarkTab(for: pin.id)), with: tab)
+            }
+            let list = laidOutList(controller, space)
+            try step {
+                list.beginRenaming(tab: tab.id)
+                try finish(list.row(for: tab), typing: "Mine")
+            }
+            #expect(tab.customTitle == "Mine")
+            #expect(undo.undoActionName == "Rename Tab")
+            undo.undo()
+            #expect(tab.customTitle == nil)
+            undo.redo()
+            #expect(tab.customTitle == "Mine")
+            guard !besideAPin else { return }
+
+            step { controller.closeWithUndo(tab) }
+            undo.undo()
+            let back = try #require(manager.tabNow(tab.id))
+            #expect(back !== tab && back.customTitle == "Mine")
+            undo.undo()
+            #expect(back.customTitle == nil && back.displayTitle == "Page")
+        }
+    }
+
+    /// A tab closed while its name is typed: the name ends as its row goes, and the first ⌘Z still brings the tab back.
+    @Test func aTabClosedWhileItsNameIsTypedIsBackWithOneUndo() throws {
+        try inWindow { controller, space in
+            let manager = controller.tabManager, undo = controller.sidebarUndo
+            let tab = Tab(url: URL(string: "about:blank#closed")!, title: "Page", spaceID: space)
+            manager.adopt([tab], in: space)
+            let list = laidOutList(controller, space)
+            list.beginRenaming(tab: tab.id)
+            let row = try #require(list.row(for: tab) as? TabRowView)
+            let editor = try typing(in: row).editor
+            editor.insertText("Mine", replacementRange: NSRange(location: 0, length: (editor.string as NSString).length))
+            undo.removeAllActions()
+            undo.groupsByEvent = false
+            undo.beginUndoGrouping()
+            controller.closeWithUndo(tab)
+            undo.endUndoGrouping()
+            // A step made as the name ends opens a group of its own.
+            undo.groupsByEvent = true
+            #expect(tab.isClosed && row.isRenaming)
+            controller.window?.makeFirstResponder(nil)
+            #expect(!row.isRenaming)
+            #expect(undo.undoActionName == "Close Tab")
+            undo.undo()
+            #expect(manager.tabNow(tab.id) != nil)
+        }
+    }
+
+    /// The page has the keyboard again once a tab's or folder's name is typed, by Return, Esc or a click elsewhere, a
+    /// favorite's is saved, or the icon choices close after typing in them; what takes the keyboard from a name being typed
+    /// keeps it.
+    @Test func thePageHasTheKeyboardAgainAfterARename() throws {
+        try inWindow { controller, space in
+            let window = try #require(controller.window)
+            let tab = Tab(url: URL(string: "about:blank#page")!, title: "Page", spaceID: space)
+            controller.tabManager.adopt([tab], in: space)
+            controller.tabManager.select(tab)
+            let folder = try #require(Library.shared.addFolder(named: "Folder", with: [], in: space)).id
+            let favorite = try make(1, at: .favorites, named: "f", in: controller, space)[0].id
+            let list = laidOutList(controller, space)
+            let page = tab.ensureWebView()
+            if page.window !== window { window.contentView?.addSubview(page) }
+            #expect(controller.selectedWebView === page)
+            for key in [#selector(NSResponder.insertNewline(_:)), #selector(NSResponder.cancelOperation(_:))] {
+                list.beginRenaming(tab: tab.id)
+                try finish(list.row(for: tab), typing: "Mine", key: key)
+                #expect(window.firstResponder === page, "a tab, \(key)")
+                list.renameFolder(folder)
+                try finish(list.row(forFolder: folder), typing: "Mine", key: key)
+                #expect(window.firstResponder === page, "a folder, \(key)")
+            }
+            // On the row of the tab you're on, beside the name: what the window does before the row gets the click.
+            let row = try #require(list.row(for: tab) as? TabRowView), pressed = try #require((window as? BrowserWindow)?.eventInterceptor)
+            list.beginRenaming(tab: tab.id)
+            let beside = row.convert(NSPoint(x: 1, y: row.bounds.midY), to: nil)
+            #expect(!pressed(try #require(NSEvent.mouseEvent(with: .leftMouseDown, location: beside, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                             windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))))
+            #expect(!row.isRenaming && window.firstResponder === page)
+            BookmarkEditor.edit(favorite, in: controller)
+            #expect(window.firstResponder !== page)
+            let panel = try #require(controller.root.overlay.subviews.lazy.compactMap { $0 as? RenamePanel }.first)
+            #expect(try #require(descendants(of: panel, PillButton.self).first).accessibilityPerformPress())
+            #expect(window.firstResponder === page)
+
+            controller.chooseIcon(for: tab)
+            let picker = try #require(IconPickerPanel.current)
+            let search = try #require(descendants(of: picker, FilledField.self).first?.field)
+            #expect(window.makeFirstResponder(search) && search.currentEditor() != nil)
+            picker.close()
+            #expect(window.firstResponder === page)
+
+            let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 100, height: 22))
+            window.contentView?.addSubview(field)
+            defer { field.removeFromSuperview() }
+            list.beginRenaming(tab: tab.id)
+            window.makeFirstResponder(field)
+            #expect((list.row(for: tab) as? TabRowView)?.isRenaming == false && field.currentEditor() != nil)
         }
     }
 

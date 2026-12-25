@@ -1,4 +1,5 @@
 import Foundation
+import os
 import WebKit
 import Testing
 @testable import Zigzag
@@ -426,6 +427,73 @@ struct DownloadRuleTests {
         #expect((try? String(contentsOf: file, encoding: .utf8))?.contains("sid\tabc") == true)
     }
 
+    /// One left as Zigzag quit goes at a later launch; a script that outlived it keeps its file for the day.
+    @Test func cookieFilesLeftBehindGoAfterADay() throws {
+        let file = try HandoffCookies.writeFile([HandoffCookie(name: "sid", value: "abc", domain: "example.com")])
+        defer { HandoffCookies.removeFile(file) }
+        let parent = file.deletingLastPathComponent().deletingLastPathComponent()
+        HandoffCookies.removeLeftovers(in: parent)
+        #expect(FileManager.default.fileExists(atPath: file.path))
+        HandoffCookies.removeLeftovers(in: parent, now: Date().addingTimeInterval(25 * 3600))
+        #expect(!FileManager.default.fileExists(atPath: file.path))
+    }
+
+    // MARK: Scripts
+
+    private func shell(_ script: String) -> Process {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-c", script]
+        process.standardOutput = FileHandle.nullDevice
+        return process
+    }
+
+    nonisolated private final class Heard: @unchecked Sendable {
+        private let state = OSAllocatedUnfairLock(initialState: (ended: [(Int32, String)](), closed: 0))
+        var ended: [(Int32, String)] { state.withLock { $0.ended } }
+        var closed: Int { state.withLock { $0.closed } }
+        func end(_ status: Int32, _ said: String) { state.withLock { $0.ended.append((status, said)) } }
+        func close() { state.withLock { $0.closed += 1 } }
+    }
+
+    private func until(_ seconds: Double, _ condition: () -> Bool) async {
+        let end = Date().addingTimeInterval(seconds)
+        while !condition(), Date() < end { try? await Task.sleep(for: .milliseconds(20)) }
+    }
+
+    /// A script says how it went as it ends, though a player it started plays on; what it was lent (its cookies) stays
+    /// until that has let go too.
+    @Test func aScriptEndsThoughWhatItStartedRunsOn() async throws {
+        let heard = Heard()
+        try RuleScript.run(shell("sleep 5 & echo starting >&2; echo 'no such video' >&2; exit 3"), ended: heard.end, closed: heard.close)
+        await until(4) { !heard.ended.isEmpty }
+        #expect(heard.ended.map(\.0) == [3])
+        #expect(heard.ended.map(\.1) == ["no such video"])
+        #expect(heard.closed == 0)
+        await until(12) { heard.closed == 1 }
+        #expect(heard.closed == 1 && heard.ended.count == 1)
+    }
+
+    /// One that sends its errors elsewhere isn't listened to any more, and keeps what it was lent while it runs.
+    @Test func aScriptThatClosesItsErrorsIsntListenedTo() async throws {
+        let heard = Heard()
+        let process = shell("exec 2>/dev/null; sleep 2")
+        let reading = try RuleScript.run(process, ended: heard.end, closed: heard.close)
+        await until(1.5) { reading.readabilityHandler == nil }
+        #expect(reading.readabilityHandler == nil)
+        #expect(process.isRunning && heard.closed == 0)
+        await until(6) { heard.closed == 1 }
+        #expect(heard.ended.map(\.0) == [0] && heard.closed == 1)
+    }
+
+    @Test func aScriptThatCantStartThrows() {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/nowhere/script")
+        let heard = Heard()
+        #expect(throws: (any Error).self) { try RuleScript.run(process, ended: heard.end, closed: heard.close) }
+        #expect(heard.ended.isEmpty && heard.closed == 0)
+    }
+
     // MARK: Service bodies
 
     @Test func parametersAreFilledInSafely() {
@@ -614,6 +682,34 @@ struct DownloadRuleTests {
         #expect(underWay.waiterCount == 0)
         #expect(await underWay.once(unnamed, asLink: false) { count.runs += 1; return true })
         #expect(count.runs == 4)
+    }
+
+    /// A download clicked three times that no one takes is saved for the last click alone; clicked links all go on.
+    @MainActor @Test func aDownloadNobodyTakesIsSavedForItsLastClick() async {
+        func answers(asLink: Bool, savesOnce: Bool, took: Bool) async -> [Bool] {
+            let underWay = HandoffsUnderWay()
+            let count = HandoffCount()
+            let unnamed = self.unnamed
+            var clicks: [Task<Bool, Never>] = []
+            for click in 0..<3 {
+                clicks.append(Task { @MainActor in
+                    await underWay.once(unnamed, asLink: asLink, savesOnce: savesOnce) {
+                        count.runs += 1
+                        await withCheckedContinuation { count.release = $0 }
+                        return took
+                    }
+                })
+                while click == 0 ? (count.release == nil) : (underWay.waiterCount < click) { await Task.yield() }
+            }
+            count.release?.resume()
+            var answers: [Bool] = []
+            for click in clicks { answers.append(await click.value) }
+            #expect(count.runs == 1)
+            return answers
+        }
+        #expect(await answers(asLink: false, savesOnce: true, took: false) == [true, true, false])
+        #expect(await answers(asLink: false, savesOnce: true, took: true) == [true, true, true])
+        #expect(await answers(asLink: true, savesOnce: false, took: false) == [false, false, false])
     }
 
     @Test func aria2GetsItsTokenFirst() {
@@ -1262,6 +1358,24 @@ struct DownloadRuleTests {
         }
         #expect(try note(under: handoff).hasPrefix("File saves the download in Lacet first"))
         #expect(try note(under: parameters).hasPrefix("A JSON array."))
+        // How the Token field's text gets into them.
+        #expect(try note(under: parameters).contains("{secret}"))
+    }
+
+    /// Opens in's tooltip is about its Ask choice, by the name the menu has.
+    @MainActor @Test func theOpensInTooltipNamesAsk() throws {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 900), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let host = try #require(window.contentView)
+        DownloadRuleSheet.show(in: host, kind: .openURL)
+        let sheet = try #require(host.subviews.compactMap { $0 as? FormSheet }.last)
+        defer { sheet.close() }
+        let titles = OpenInZigzag.Choice.allCases.map(\.title)
+        let place = try #require(sheet.selfAndDescendants(of: DropdownButton.self).first { $0.options.map(\.title) == titles })
+        sheet.layoutSubtreeIfNeeded()
+        place.layout()
+        #expect(place.toolTip?.contains(OpenInZigzag.Choice.ask.title) == true)
     }
 
     /// The Keep in dropdown is only for Open; Save rules keep their folder field.
@@ -1674,6 +1788,34 @@ struct DownloadRuleTests {
         #expect(await DownloadHandoff.decide(rule, request: quiet, tab: tab, forDownload: true, profile: Profile.defaultID).gate == .cancel)
     }
 
+    /// Hand Off kept on a rule that still asks where to open: in a pop-up or a background tab, where that question
+    /// wouldn't be seen, the link or download carries on. With a place, or an address for another app, it's handed off.
+    @Test func aKeptHandOffThatAsksWhereNeedsItsQuestionSeen() async {
+        var action = DownloadRuleAction(kind: .openURL)
+        action.urlTemplate = "https://player.example/?u={encoded_link}"
+        var rule = DownloadRule(name: "Player", applies: .linksAndDownloads, match: .contains, pattern: "example.com", action: action)
+        rule.handoffAnswer = "handOff"
+        let behind = Tab(url: URL(string: "https://example.com/page")!, title: "Example", spaceID: UUID())
+        let asking = DownloadHandoff.Request(url: URL(string: "https://example.com/video")!, pageOrigin: "https://example.com")
+        var popup = asking
+        popup.mayAsk = false
+        func gates(_ rule: DownloadRule, forDownload: Bool) async -> [DownloadHandoff.HandoffGate] {
+            [await DownloadHandoff.decide(rule, request: asking, tab: behind, forDownload: forDownload, profile: Profile.defaultID).gate,
+             await DownloadHandoff.decide(rule, request: popup, forDownload: forDownload, profile: Profile.defaultID).gate]
+        }
+        #expect(await gates(rule, forDownload: false) == [.browser, .browser])
+        #expect(await gates(rule, forDownload: true) == [.browser, .browser])
+        // A File handoff asks once its file is saved, on its own tab.
+        rule.handoffType = .file
+        #expect(await gates(rule, forDownload: true) == [.handOff, .browser])
+        rule.handoffType = .url
+        rule.action.openIn = .newTab
+        #expect(await gates(rule, forDownload: false) == [.handOff, .handOff])
+        rule.action.openIn = .ask
+        rule.action.urlTemplate = "mpv://{link}"
+        #expect(await gates(rule, forDownload: false) == [.handOff, .handOff])
+    }
+
     // MARK: The App field's menu
 
     /// The App field lists Applications one level deep: bundles only, deduplicated, sorted.
@@ -1724,6 +1866,60 @@ struct DownloadRuleTests {
         #expect(DownloadRuleSheet.actionHoldUp(rpc)?.field == .method)
         rpc.rpcMethod = "aria2.addUri"
         #expect(DownloadRuleSheet.actionHoldUp(rpc) == nil)
+    }
+
+    /// A service's address needs http or https and a host, and its parameters are a JSON array; the presets are fine.
+    @Test func aServiceRuleThatCouldNeverWorkIsHeldBack() {
+        var rpc = DownloadRuleAction(kind: .jsonRPC)
+        rpc.rpcMethod = "aria2.addUri"
+        for endpoint in ["localhost:6800/jsonrpc", "127.0.0.1:6800/jsonrpc", "ftp://127.0.0.1/jsonrpc", "http:///jsonrpc", "http:"] {
+            rpc.rpcEndpoint = endpoint
+            #expect(DownloadRuleSheet.actionHoldUp(rpc)?.field == .endpoint, "\(endpoint)")
+            #expect(!rpc.isComplete, "\(endpoint)")
+        }
+        for endpoint in ["http://localhost:6800/jsonrpc", "HTTPS://seedbox.example/RPC2", "http://[::1]:6800/jsonrpc", "http://me:secret@127.0.0.1:5000"] {
+            rpc.rpcEndpoint = endpoint
+            #expect(DownloadRuleSheet.actionHoldUp(rpc) == nil, "\(endpoint)")
+        }
+        for parameters in ["", "{link}", #"["{link}""#, #"["{link}"] ok"#, #"{"url": "{link}"}"#, #""{link}""#] {
+            rpc.rpcParameters = parameters
+            #expect(DownloadRuleSheet.actionHoldUp(rpc)?.field == .parameters, "\(parameters)")
+            #expect(!rpc.isComplete, "\(parameters)")
+        }
+        for parameters in ["[]", #"["token:{secret}", ["{link}"], {"out": "{filename}"}]"#, "\n[ \"{file_raw}\" ]\n"] {
+            rpc.rpcParameters = parameters
+            #expect(DownloadRuleSheet.actionHoldUp(rpc) == nil, "\(parameters)")
+        }
+        for preset in DownloadPreset.allCases {
+            #expect(DownloadRuleSheet.actionHoldUp(preset.rule.action) == nil, "\(preset)")
+        }
+    }
+
+    /// Typing in Parameters greys Add and marks the field while it isn't a JSON array, and clears both once it is.
+    @MainActor @Test func theParametersAreCheckedAsTheyAreTyped() throws {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 900), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let host = try #require(window.contentView)
+        DownloadRuleSheet.show(in: host, kind: .jsonRPC, preset: .aria2)
+        let sheet = try #require(host.subviews.compactMap { $0 as? FormSheet }.last)
+        defer { sheet.close() }
+        let addTitle = String(localized: "Add", comment: "Button of the sheet that makes a download rule.")
+        let add = try #require(sheet.selfAndDescendants(of: PillButton.self).first { $0.title == addTitle })
+        let parameters = try #require(sheet.selfAndDescendants(of: MultilineField.self).first)
+        let editor = try #require(parameters.selfAndDescendants(of: NSTextView.self).first)
+        func type(_ text: String) {
+            editor.insertText(text, replacementRange: NSRange(location: 0, length: (editor.string as NSString).length))
+        }
+        #expect(add.isEnabled && !parameters.isInvalid)
+
+        type(#"[["{link}"],"#)
+        #expect(!add.isEnabled && parameters.isInvalid)
+        #expect(parameters.toolTip != nil && add.toolTip == parameters.toolTip)
+
+        type(#"[["{link}"]]"#)
+        #expect(add.isEnabled && !parameters.isInvalid)
+        #expect(parameters.toolTip == nil && add.toolTip == nil)
     }
 
     /// A service's place leads and its method follows in brackets (#367), without a dot between them.

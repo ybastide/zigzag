@@ -160,8 +160,10 @@ final class TabPreviewController {
     weak var debugRow: NSView?
     #endif
 
-    /// A menu is open (row context menu or menu bar): no preview half under it.
+    /// One of the Mac's menus is open (the menu bar's): no preview half under it.
     private var menuOpen = false
+    /// A row's own menu opens: the same.
+    private var menuToken: SignalToken?
     // Set once in init and only let go in deinit.
     nonisolated(unsafe) private var menuTokens: [NSObjectProtocol] = []
 
@@ -176,6 +178,7 @@ final class TabPreviewController {
                 MainActor.assumeIsolated { self?.menuOpen = false }
             },
         ]
+        menuToken = MenuPanel.opened.observe { [weak self] in self?.hide() }
     }
 
     isolated deinit {
@@ -186,7 +189,7 @@ final class TabPreviewController {
 
     func hover(_ tab: Tab?, row: NSView?, bookmark: Bookmark?) {
         // No preview over an open panel or menu, or for a tab under the mini player while hovering or dragging it.
-        guard !menuOpen, controller?.hasFloatingPanel != true, controller?.miniPlayer.isUnderPointer != true, let row, tab != nil || bookmark != nil else {
+        guard !menuOpen, MenuPanel.current == nil, controller?.hasFloatingPanel != true, controller?.miniPlayer.isUnderPointer != true, let row, tab != nil || bookmark != nil else {
             // One about to appear doesn't: leaving the row, or starting to drag it, means you've moved on.
             showWork?.cancel()
             showWork = nil
@@ -239,7 +242,9 @@ final class TabPreviewController {
         let partners = Array(pages.dropFirst())
         let refs = pages.map { WeakPage(tab: $0) }
         self.tab = first
-        panel.show(tab: first, bookmark: bookmark, partners: partners, shape: pages.count > 1 ? pair?.shape : nil)
+        // The name it's pinned under is for that page alone: not one it moved on to, nor a tab that leads its split.
+        let named = first === tab && bookmark.map { manager.isAway($0.id) } != true
+        panel.show(tab: first, bookmark: named ? bookmark : nil, partners: partners, shape: pages.count > 1 ? pair?.shape : nil)
         if watchTimer == nil {
             watchTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
                 MainActor.assumeIsolated { self?.checkStillHovering() }

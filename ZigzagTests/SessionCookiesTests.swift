@@ -125,6 +125,15 @@ struct SessionCookiesTests {
         #expect(!SessionCookies.unsaved.contains(quiet))
     }
 
+    /// A change after a quiet spell is saved in 5 seconds; while they keep coming, the saves are 20 seconds apart.
+    @Test func savesAreFurtherApartWhileCookiesKeepChanging() {
+        #expect(SessionCookies.delay(sinceRead: nil) == 5)
+        #expect(SessionCookies.delay(sinceRead: 60) == 5)
+        #expect(SessionCookies.delay(sinceRead: 0) == 20)
+        #expect(SessionCookies.delay(sinceRead: 8) == 12)
+        #expect(SessionCookies.delay(sinceRead: 18) == 5)
+    }
+
     /// WebKit stops telling of cookie changes once the network process it was watching ends: from then on the periodic
     /// save writes the profile every time, as it does when WebKit doesn't say which process it is.
     @Test func aProfileWhoseChangesMayGoUnheardIsSavedEachTime() {
@@ -132,6 +141,10 @@ struct SessionCookiesTests {
         #expect(SessionCookies.periodicSave(unsaved: true, watchedIn: 41, now: 41))
         #expect(SessionCookies.periodicSave(unsaved: false, watchedIn: 41, now: 57))
         #expect(SessionCookies.periodicSave(unsaved: false, watchedIn: 0, now: 0))
+        // Between those, only one whose process is known to have ended: it may end again with a new sign-in in it.
+        #expect(SessionCookies.periodicSave(unsaved: false, watchedIn: 41, now: 57, round: false))
+        #expect(!SessionCookies.periodicSave(unsaved: true, watchedIn: 41, now: 41, round: false))
+        #expect(!SessionCookies.periodicSave(unsaved: false, watchedIn: 0, now: 57, round: false))
     }
 
     @Test func aHostOnlyCookieStaysOnItsHost() async throws {
@@ -277,6 +290,22 @@ struct SessionCookiesTests {
         #expect(SessionCookies.toSave([changed], previous: before, now: old.addingTimeInterval(60)).first?.changed == old)
     }
 
+    /// Save after save past the limit, the ones left out keep their dates, so they never push the sign-in out.
+    @Test func pastTheLimitASignInStaysThroughLaterSaves() {
+        let old = Date(timeIntervalSince1970: 1_000_000)
+        var cookies = (0..<SessionCookies.maxCount + 300).map { cookie("s", domain: ".site\($0).example") }.map(SessionCookies.Saved.init)
+        var previous = SessionCookies.capped(cookies, previous: [], now: old).dated
+        cookies.append(SessionCookies.Saved(cookie("ESTSAUTH", domain: "login.microsoftonline.com", secure: true, httpOnly: true)))
+        for day in 1...20 {
+            // One more site each time.
+            cookies.append(SessionCookies.Saved(cookie("s", domain: ".new\(day).example")))
+            let saved = SessionCookies.capped(cookies, previous: previous, now: old.addingTimeInterval(TimeInterval(day) * 60))
+            #expect(saved.kept.count == SessionCookies.maxCount && saved.left == cookies.count - SessionCookies.maxCount)
+            #expect(saved.kept.contains { $0.name == "ESTSAUTH" }, "gone at save \(day)")
+            previous = saved.dated
+        }
+    }
+
     /// Files written before cookies were dated, and before files were sealed, still come back.
     @Test func anUndatedFileStillComesBack() async throws {
         defer { cleanUp() }
@@ -341,15 +370,59 @@ struct SessionCookiesTests {
         #expect(SessionCookies.read(url, keys: NoKeys()).map(\.name) == ["sid2"])
     }
 
-    /// The Keychain is asked once for a profile's key, and a failure is remembered for the run, so a save doesn't ask
-    /// again every time (#807).
+    /// The Keychain is asked once for a profile's key, and a refusal is remembered a few seconds, so a save doesn't ask
+    /// again every time (#807) and a Mac unlocked since gives it.
     @Test func theKeychainIsAskedOnceForEachProfile() {
-        let asked = Asked()
-        let keys = SessionFileCipher.KeychainKeys { _ in asked.tick(); return nil }
+        let asked = Asked(), clock = Asked(), key = Data(repeating: 7, count: 32)
+        let keys = SessionFileCipher.KeychainKeys(ask: { _ in asked.tick(); return asked.asked > 2 ? key : nil }, now: { TimeInterval(clock.asked) })
         #expect(keys.key(for: "profile.a") == nil)
         #expect(keys.key(for: "profile.a") == nil)
         #expect(keys.key(for: "profile.b") == nil)
         #expect(asked.asked == 2)
+        for _ in 0..<10 { clock.tick() }
+        #expect(keys.key(for: "profile.a") == key)
+        #expect(keys.key(for: "profile.a") == key)
+        #expect(asked.asked == 3)
+    }
+
+    /// Zigzag started while the Mac was locked: once the Keychain answers, the last session's cookies go back where the
+    /// store has none, a tab still asleep takes its sessionStorage, and a site cleared meanwhile stays cleared.
+    @Test func aLaunchWhileLockedPutsSignInsBackOnceUnlocked() async throws {
+        let library = Library.shared
+        let info = library.addProfile(name: "Locked launch test")
+        let profile = Profiles.shared.profile(info.id)
+        let space = library.addSpace(name: "Locked launch", profile: info.id).id
+        let controller = WindowManager.shared.newWindow(spaceID: space, showCommandBar: false, placement: .behind)
+        defer {
+            controller.window?.close()
+            WindowManager.shared.forgetClosedForTesting()
+            library.removeProfile(info.id)
+            library.finishedRemovingProfile(info.id)
+            try? FileManager.default.removeItem(at: profile.folder)
+        }
+        let asleep = Tab(url: URL(string: "https://login.example.com/app"), spaceID: space), cleared = Tab(url: URL(string: "https://app.cleared.org/app"), spaceID: space)
+        controller.tabManager.adopt([asleep, cleared], in: space)
+        let file = SessionCookies.file(in: profile.folder), storage = SavedSessionStorage.file(in: profile.folder)
+        SessionCookies.write(SessionCookies.encode(SessionCookies.toSave([cookie("old", domain: "example.com"), cookie("both", domain: "example.com"),
+                                                                          cookie("gone", domain: "cleared.org")])), to: file)
+        SavedSessionStorage.write([stored(asleep.id), stored(cleared.id, origin: "https://app.cleared.org")], to: storage)
+        #expect(SessionFileCipher.isShut(file, keys: NoKeys()) && !SessionFileCipher.isShut(file))
+        SessionCookies.debugShut(profile)
+
+        // Signed in again since, and another site cleared.
+        let jar = profile.store.httpCookieStore
+        let newer = try #require(HTTPCookie(properties: [.name: "both", .value: "newer", .domain: "example.com", .path: "/"]))
+        await jar.setSessionCookies([newer])
+        Tab.forgetSessions(in: profile.store, site: "cleared.org")
+        SessionCookies.cleared(site: "cleared.org", in: profile.store)
+
+        SessionCookies.openShut()
+        #expect(!SessionCookies.isShut(info.id))
+        await SessionCookies.ready(profile.store)
+        let there = Dictionary(await jar.allCookies().map { ($0.name, $0.value) }, uniquingKeysWith: { first, _ in first })
+        #expect(there == ["old": "v-old", "both": "newer"])
+        #expect(asleep.pageState?.session?.items == stored(asleep.id).items)
+        #expect(cleared.pageState?.session == nil)
     }
 
     @Test func aValueNeverShowsInADescription() {
@@ -381,6 +454,48 @@ struct SessionCookiesTests {
         // What no tab took is dropped once the session's tabs are made.
         SavedSessionStorage.dropWaiting()
         #expect(!SavedSessionStorage.isWaiting(for: tab))
+    }
+
+    /// A site's data cleared while the session still waits for a window (Zigzag opened for Zigzag Mini alone): what
+    /// waits for the site's tabs goes, from the file too; another site's and another profile's stay.
+    @Test func clearingASiteTakesTheSessionStorageThatWaits() throws {
+        let library = Library.shared
+        let info = library.addProfile(name: "Waiting session test")
+        let profile = Profiles.shared.profile(info.id)
+        defer {
+            SavedSessionStorage.dropWaiting()
+            library.removeProfile(info.id)
+            library.finishedRemovingProfile(info.id)
+            try? FileManager.default.removeItem(at: profile.folder)
+        }
+        let file = SavedSessionStorage.file(in: profile.folder)
+        let signedIn = UUID(), sister = UUID(), other = UUID(), elsewhere = UUID()
+        var whole = stored(other, origin: "https://other.org")
+        whole.data = Data(repeating: 7, count: 64)
+        SavedSessionStorage.write([stored(signedIn), stored(sister, origin: "https://app.example.com"), whole], to: file)
+        SavedSessionStorage.prepare(file, resumes: true, profile: info.id)
+        SavedSessionStorage.write([stored(elsewhere)], to: storageURL)
+        defer { cleanUp() }
+        SavedSessionStorage.prepare(storageURL, resumes: true, profile: UUID())
+
+        // A private window's data is its own.
+        Tab.forgetSessions(in: .nonPersistent(), site: "example.com")
+        #expect(SavedSessionStorage.isWaiting(for: signedIn))
+        Tab.forgetSessions(in: profile.store, site: "example.com")
+        #expect(!SavedSessionStorage.isWaiting(for: signedIn) && !SavedSessionStorage.isWaiting(for: sister))
+        #expect(SavedSessionStorage.isWaiting(for: other) && SavedSessionStorage.isWaiting(for: elsewhere))
+        SessionFileQueue.shared.finish()
+        let left = SavedSessionStorage.read(file)
+        #expect(left.map(\.tab) == [other])
+        // WebKit's copy of the whole tab may hold the cleared site's.
+        #expect(left.first?.items == whole.items && left.first?.data == nil)
+        // Every site's but the kept ones', then every site's.
+        Tab.forgetSessions(in: profile.store, keeping: ["other.org"])
+        #expect(SavedSessionStorage.isWaiting(for: other))
+        Tab.forgetSessions(in: profile.store)
+        #expect(!SavedSessionStorage.isWaiting(for: other))
+        SessionFileQueue.shared.finish()
+        #expect(!FileManager.default.fileExists(atPath: file.path))
     }
 
     @Test func openANewWindowDropsSessionStorageUnread() {

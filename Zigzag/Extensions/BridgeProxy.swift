@@ -358,7 +358,7 @@ final class BridgeProxy: BridgeNamespace {
         if !settings.isEmpty { apply() }
     }
 
-    /// Turned off or removed: its proxy goes with it. (Reloaded, it sets its proxy again as it starts.)
+    /// Turned off or removed: its proxy goes with it. One starting again keeps it (ExtensionHost.loadAgain).
     func release(_ extensionID: String) {
         forget(extensionID)
     }
@@ -457,6 +457,11 @@ enum ProxyRules {
         if loopback { domains = Loopback.excludedDomains + domains }
         var seen = Set<String>()
         return domains.filter { seen.insert($0).inserted }
+    }
+
+    /// The rules in a bypass list that can't be said to WebKit, as they were written.
+    static func unusable(_ bypassList: [String]) -> [String] {
+        bypassList.filter { !["<local>", "<-loopback>"].contains($0.lowercased()) && domain($0.lowercased()) == nil }
     }
 
     /// Whether WebKit sends `host` around the proxy: one of the excluded domains, or under one.

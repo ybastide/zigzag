@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import Testing
+import os
 @testable import Zigzag
 
 /// File › Export Your Data…: the bookmarks file other browsers import, and the backup File › Import restores.
@@ -430,6 +431,69 @@ import Testing
         #expect(read.skippedEntries == 6)
     }
 
+    /// Settings, History, new tabs, a file and an extension's page come back pinned and as favorites, in the split and
+    /// folder they were in, and a sound backup says nothing was skipped.
+    @Test func everyPinAndFavoriteComesBack() throws {
+        func own(_ address: String, _ title: String) -> Bookmark { Bookmark(url: URL(string: address)!, title: title) }
+        let settings = own("zigzag://settings", "Settings"), file = own("file:///tmp/notes.pdf", "Notes")
+        let first = own("about:blank", "New Tab"), second = own("about:blank", "New Tab"), beside = page("beside", "Beside")
+        var space = SpaceInfo(name: "Work", color: .sky)
+        space.bookmarks = [settings, first, second, beside, file, own("webkit-extension://abc/page.html", "Extension")]
+        space.folders = [BookmarkFolder(name: "Files", bookmarkIDs: [file.id])]
+        space.pinnedSplits = [PinnedSplit(left: second.id, right: beside.id)]
+        var backup = ZigzagBackup()
+        backup.spaces = [space]
+        backup.favorites = [own("zigzag://history", "History"), own("about:blank", "New Tab"), own("about:blank", "New Tab")]
+        let read = try ZigzagBackup.decodeReporting(try backup.encoded()).get()
+        #expect(read.skippedEntries == 0)
+        let merge = read.backup.merged(into: contents([]))
+        let restored = try #require(merge.contents.spaces.first)
+        #expect(restored.bookmarks.map(\.url) == space.bookmarks.map(\.url))
+        #expect(restored.folders?.first?.bookmarkIDs == [file.id])
+        #expect(restored.pinnedSplits?.first?.ids == [second.id, beside.id])
+        #expect(merge.contents.favorites.map(\.url) == backup.favorites.map(\.url))
+        // Again: nothing twice.
+        let again = read.backup.merged(into: merge.contents)
+        #expect(again.pinned == 0 && again.favorites == 0)
+    }
+
+    /// Of several new tabs, the ones gone since the backup come back, in the folder or split they were in, and the ones
+    /// still here aren't doubled. On another Mac, where none has the backup's ID, they're told apart by how many.
+    @Test func theNewTabsThatAreGoneComeBack() {
+        func newTab(_ icon: String? = nil) -> Bookmark { Bookmark(url: Bookmark.emptyTab, title: "New Tab", icon: icon) }
+        let inside = newTab(), loose = newTab(), paired = newTab(), beside = page("beside", "Beside")
+        var space = SpaceInfo(name: "Work", color: .sky)
+        space.bookmarks = [inside, loose, paired, beside]
+        space.folders = [BookmarkFolder(name: "Drafts", bookmarkIDs: [inside.id])]
+        space.pinnedSplits = [PinnedSplit(left: paired.id, right: beside.id)]
+        var backup = ZigzagBackup()
+        backup.spaces = [space]
+        backup.favorites = [newTab("star"), newTab("leaf")]
+
+        // Drafts, the split and the first favorite were deleted; the loose new tab and the second favorite are here.
+        var here = space
+        here.bookmarks = [loose]
+        here.folders = nil
+        here.pinnedSplits = nil
+        var library = contents([here])
+        library.favorites = [backup.favorites[1]]
+        let merge = backup.merged(into: library)
+        let restored = merge.contents.spaces[0]
+        #expect(restored.bookmarks.map(\.id) == [loose.id, inside.id, paired.id, beside.id])
+        #expect(restored.folders?.map(\.bookmarkIDs) == [[inside.id]])
+        #expect(restored.pinnedSplits?.map(\.ids) == [[paired.id, beside.id]])
+        #expect(Set(merge.contents.favorites.map(\.id)) == Set(backup.favorites.map(\.id)))
+        #expect(merge.contents.favorites.count == 2)
+
+        // Three other new tabs here: the backup's are taken as those.
+        here.bookmarks = [newTab(), newTab(), newTab(), beside]
+        library.spaces = [here]
+        #expect(backup.merged(into: library).pinned == 0)
+        here.bookmarks.removeFirst()
+        library.spaces = [here]
+        #expect(backup.merged(into: library).pinned == 1)
+    }
+
     /// A header with no sections is not a backup; a missing or null section is counted while the rest still reads.
     @Test func aBackupWithoutSectionsIsNotReadButAMissingOneIsCounted() throws {
         let headerOnly = Data("{\"format\": \"Zigzag Backup\", \"version\": 1}".utf8)
@@ -571,6 +635,11 @@ import Testing
         let settings = ZigzagBackup.settings(from: defaults, profiles: [Profile.defaultID, other])
         #expect(Set(settings.values.keys) == ["AskBeforeQuitting", "SiteBoosts", "CookiesKeptSites.\(other.uuidString)"])
 
+        // Each of these has a row in Settings, and was once left out.
+        for key in ["TabSleepAfter", "SmoothWheelScrolling", "PinchShowsAllTabs", "ShowsPaneStrips", "MiniAutohideChrome", "MiniPlayerDocked"] {
+            #expect(ZigzagBackup.settingOwner(key).carried, "\(key)")
+        }
+
         // A backup that names more than that only ever writes the carried ones, and only for profiles here.
         let target = try #require(UserDefaults(suiteName: name + "-in"))
         defer { target.removeScratchSuite(name + "-in") }
@@ -642,6 +711,64 @@ import Testing
         #expect(Set(result.bookmarks.map(\.url)).count == result.bookmarks.count)
     }
 
+    /// A live folder still here keeps the pages its feed gave it last, not the ones it had in the backup; one that isn't
+    /// here comes back with its own.
+    @Test func aLiveFolderStillHereKeepsItsFeedsPages() throws {
+        func live(_ entries: [Bookmark], id: UUID = UUID(), _ address: String = "https://example.com/feed") -> BookmarkFolder {
+            var folder = BookmarkFolder(id: id, name: "News", bookmarkIDs: entries.map(\.id))
+            folder.live = LiveFolder(source: .feed(URL(string: address)!), items: entries.map { LiveItem(key: $0.title, url: $0.url, title: $0.title, bookmarkID: $0.id) })
+            return folder
+        }
+        let old = [page("old1", "Old 1"), page("shared", "Shared")], new = [page("new", "New"), page("shared", "Shared")]
+        let kept = page("shared", "Shared, pinned by hand")
+        var space = SpaceInfo(name: "Work", color: .sky)
+        space.bookmarks = old + [kept]
+        let folder = live(old)
+        space.folders = [folder]
+        var backup = ZigzagBackup()
+        backup.spaces = [space]
+
+        var here = space
+        here.bookmarks = new
+        // The same folder, and one made again for the same feed.
+        for id in [folder.id, UUID()] {
+            here.folders = [live(new, id: id)]
+            let merge = backup.merged(into: contents([here]))
+            let result = merge.contents.spaces[0]
+            #expect(result.folders == here.folders)
+            // Only the page pinned by hand comes, though the feed has it too.
+            #expect(result.bookmarks.map(\.title) == ["New", "Shared", kept.title])
+            #expect(backup.merged(into: merge.contents).pinned == 0)
+        }
+
+        // Another feed's folder of the same name, or a new Mac: it comes back as it was.
+        here.folders = [live(new, "https://example.net/feed")]
+        for existing in [[here], []] {
+            let result = try #require(backup.merged(into: contents(existing)).contents.spaces.first)
+            #expect(result.folders?.last == folder)
+            #expect(result.bookmarks.map(\.id).suffix(3) == space.bookmarks.map(\.id).suffix(3))
+        }
+    }
+
+    /// A folder of yours named like a live one here is a folder of its own: its pages never go into the live one.
+    @Test func aFolderNamedLikeALiveOneComesBackApart() throws {
+        let inside = page("inside", "Inside"), entry = page("entry", "Entry")
+        var space = SpaceInfo(name: "Work", color: .sky)
+        space.bookmarks = [inside]
+        space.folders = [BookmarkFolder(name: "News", bookmarkIDs: [inside.id])]
+        var backup = ZigzagBackup()
+        backup.spaces = [space]
+        var here = space
+        here.bookmarks = [entry]
+        var live = BookmarkFolder(name: "News", bookmarkIDs: [entry.id])
+        live.live = LiveFolder(source: .feed(URL(string: "https://example.com/feed")!),
+                               items: [LiveItem(key: "entry", url: entry.url, title: entry.title, bookmarkID: entry.id)])
+        here.folders = [live]
+        let result = backup.merged(into: contents([here])).contents.spaces[0]
+        #expect(result.folders?.map(\.bookmarkIDs) == [[entry.id], [inside.id]])
+        #expect(result.folders?.first == live)
+    }
+
     /// On a new Mac the first space, unpinned and of the same name, takes the backup's place and look.
     @Test func aNewMacsFirstSpaceTakesTheBackupsLook() {
         var personal = SpaceInfo(name: "Personal", color: .sage)
@@ -706,6 +833,247 @@ import Testing
         let ids = merge.contents.spaces.flatMap { $0.bookmarks.map(\.id) }
         #expect(Set(ids).count == ids.count)
         #expect(merge.contents.spaces[1].bookmarks.count == 5)
+    }
+
+    /// A backup's settings show in windows already open, and one that's the same as here does nothing.
+    @Test func restoredSettingsTakeEffectAtOnce() async throws {
+        let folder = try temporaryExportFolder()
+        let (controller, done) = BookmarkStoreTests.window()
+        let keys = ["sidebarOnRight", "borderlessPage", "CookiesKeptSites", "SUAutomaticallyUpdate"]
+        let saved = keys.map { ($0, UserDefaults.standard.object(forKey: $0)) }
+        defer {
+            for (key, value) in saved { if let value { UserDefaults.standard.set(value, forKey: key) } else { UserDefaults.standard.removeObject(forKey: key) } }
+            NotificationCenter.default.post(name: BrowserRootView.sidebarSideChanged, object: nil)
+            done()
+            try? FileManager.default.removeItem(at: folder)
+        }
+        UserDefaults.standard.set(true, forKey: "borderlessPage")
+        let borderless = ExportCounter()
+        let observer = NotificationCenter.default.addObserver(forName: BrowserRootView.borderlessChanged, object: nil, queue: nil) { _ in borderless.value += 1 }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        // What a backup carries and sync doesn't is told too.
+        var told: Set<String> = []
+        let tokens = [KeptCookies.changed.observe { told.insert("kept cookies") }, Updater.changed.observe { told.insert("updates") }]
+        defer { tokens.forEach { $0.cancel() } }
+        let onRight = controller.root.sidebarOnRight
+        var backup = ZigzagBackup()
+        backup.settings = ZigzagBackup.Settings(values: ["sidebarOnRight": .bool(!onRight), "borderlessPage": .bool(true),
+                                                         "CookiesKeptSites": .array([.string("kept-\(UUID().uuidString.lowercased()).example")]),
+                                                         "SUAutomaticallyUpdate": .bool(!Updater.installsAutomatically)])
+        let file = folder.appendingPathComponent("Settings.zigzagbackup")
+        try backup.encoded().write(to: file)
+        _ = await ZigzagBackup.restore(file, settings: true)
+        #expect(controller.root.sidebarOnRight == !onRight)
+        #expect(borderless.value == 0)
+        #expect(told == ["kept cookies", "updates"])
+    }
+
+    // MARK: Bookmarks
+
+    /// Docs with two addresses that differ only after the #, the first without a name, and an empty folder; News on the
+    /// bar, and Later in Other Bookmarks.
+    private func bookmarks() -> BookmarkTree {
+        var tree = BookmarkTree()
+        let docs = BookmarkItem.folder("Docs")
+        tree.add(docs, to: tree.bar)
+        var inbox = BookmarkStoreTests.page("app#inbox", "")
+        inbox.added = Date(timeIntervalSince1970: 1_600_000_000)
+        tree.add(inbox, to: docs.id)
+        tree.add(BookmarkStoreTests.page("app#sent", "Sent"), to: docs.id)
+        tree.add(.folder("Empty"), to: docs.id)
+        tree.add(BookmarkStoreTests.page("news", "News"), to: tree.bar)
+        tree.add(BookmarkStoreTests.page("later", "Later"), to: tree.other)
+        return tree
+    }
+
+    /// Everything in a profile's bookmarks but the two folders' own IDs: names, addresses, dates and places, in order.
+    private func listed(_ tree: BookmarkTree) -> [String] {
+        func lines(_ folder: UUID, _ depth: Int) -> [String] {
+            tree.children(of: folder).flatMap { item in
+                ["\(depth) \(item.title) \(item.url?.absoluteString ?? "folder") \(Int(item.added.timeIntervalSince1970))"] + lines(item.id, depth + 1)
+            }
+        }
+        return lines(tree.bar, 0) + ["Other"] + lines(tree.other, 0)
+    }
+
+    /// A profile of its own, and a backup file with the bookmarks above in it, and what `add` puts there.
+    private func bookmarksBackup(_ add: (inout ZigzagBackup, UUID) -> Void = { _, _ in }) async throws -> (file: URL, profile: UUID, tree: BookmarkTree, done: () -> Void) {
+        await BookmarkStoreTests.loaded()
+        let folder = try temporaryExportFolder(), library = Library.shared, store = BookmarkStore.shared
+        let before = store.snapshot
+        let work = library.addProfile(name: "Bookmarks from a backup")
+        var backup = ZigzagBackup()
+        backup.profiles = [ProfileInfo(id: Profile.defaultID), work]
+        let tree = bookmarks()
+        backup.bookmarks = [BookmarkStore.Stored.Profile(profile: work.id, tree: tree)]
+        add(&backup, work.id)
+        let file = folder.appendingPathComponent("Bookmarks.zigzagbackup")
+        try backup.encoded().write(to: file)
+        return (file, work.id, tree, {
+            try? FileManager.default.removeItem(at: folder)
+            store.restore(before)
+            library.removeProfile(work.id)
+            library.finishedRemovingProfile(work.id)
+        })
+    }
+
+    @Test func aBackupCarriesEachProfilesBookmarks() async throws {
+        await BookmarkStoreTests.loaded()
+        let library = Library.shared, store = BookmarkStore.shared
+        let before = store.snapshot
+        let work = library.addProfile(name: "Bookmarks in a backup"), none = library.addProfile(name: "No bookmarks")
+        defer {
+            store.restore(before)
+            for profile in [work, none] { library.removeProfile(profile.id); library.finishedRemovingProfile(profile.id) }
+        }
+        let tree = bookmarks()
+        store.set(tree, for: work.id)
+        let made = try await DataExport.files(DataExport.Choice(bookmarks: false, backup: true), managers: [])
+        let data = try #require(made.backup)
+        let carried = try ZigzagBackup.decode(data).get().bookmarks
+        #expect(carried?.first { $0.profile == work.id }?.tree == tree)
+        #expect(carried?.contains { $0.profile == none.id } == false)
+    }
+
+    /// One bookmark that can't be read is skipped and counted, and the rest of the folders still come.
+    @Test func aDamagedBookmarkIsLeftOutOfABackup() throws {
+        var backup = ZigzagBackup()
+        backup.bookmarks = [BookmarkStore.Stored.Profile(profile: Profile.defaultID, tree: bookmarks())]
+        #expect(try ZigzagBackup.decodeReporting(try backup.encoded()).get().skippedEntries == 0)
+        var object = try #require(try JSONSerialization.jsonObject(with: backup.encoded()) as? [String: Any])
+        var profiles = try #require(object["bookmarks"] as? [[String: Any]])
+        var tree = try #require(profiles[0]["tree"] as? [String: Any])
+        var items = try #require(tree["items"] as? [[String: Any]])
+        let news = try #require(items.firstIndex { $0["title"] as? String == "News" }), sent = try #require(items.firstIndex { $0["title"] as? String == "Sent" })
+        items[news]["url"] = 42
+        items[sent]["url"] = "javascript:alert(1)"
+        tree["items"] = items
+        profiles[0]["tree"] = tree
+        object["bookmarks"] = profiles
+        let read = try ZigzagBackup.decodeReporting(try JSONSerialization.data(withJSONObject: object)).get()
+        let kept = try #require(read.backup.bookmarks?.first?.tree)
+        #expect(kept.allPages.map(\.title) == ["", "Later"])
+        #expect(kept.folders.map(\.item.title) == ["", "Docs", "Empty", ""])
+        #expect(read.skippedEntries == 2)
+    }
+
+    /// A backup's bookmarks are what a bookmark here can be: a web page, or a file an extension bookmarked.
+    @Test func aBackupsBookmarksAreWebPagesAndFiles() throws {
+        var tree = bookmarks()
+        for address in ["zigzag://settings", "data:text/html,hi", "about:blank", "file:///tmp/notes.pdf"] {
+            tree.add(BookmarkItem(title: address, url: try #require(URL(string: address))), to: tree.other)
+        }
+        var backup = ZigzagBackup()
+        backup.bookmarks = [BookmarkStore.Stored.Profile(profile: Profile.defaultID, tree: tree)]
+        let read = try ZigzagBackup.decodeReporting(try backup.encoded()).get()
+        #expect(read.backup.bookmarks?.first?.tree.allPages.compactMap { $0.url?.scheme } == ["https", "https", "https", "https", "file"])
+        #expect(read.skippedEntries == 3)
+    }
+
+    @Test func restoringBringsBookmarksBackOnce() async throws {
+        let (file, profile, tree, done) = try await bookmarksBackup()
+        defer { done() }
+        let store = BookmarkStore.shared
+        #expect(await ZigzagBackup.restore(file, settings: false).bookmarks == 4)
+        #expect(listed(store.tree(profile)) == listed(tree))
+        let first = store.tree(profile)
+        #expect(await ZigzagBackup.restore(file, settings: false).bookmarks == 0)
+        #expect(store.tree(profile) == first)
+        // Since: News deleted, Docs renamed, Later moved to the bar. Only News is missing.
+        func id(_ title: String) throws -> UUID { try #require(first.items.values.first { $0.title == title }?.id) }
+        var changed = first
+        changed.remove([try id("News")])
+        changed.rename(try id("Docs"), to: "Papers")
+        changed.move([try id("Later")], to: changed.bar, at: 0)
+        store.set(changed, for: profile)
+        #expect(await ZigzagBackup.restore(file, settings: false).bookmarks == 1)
+        #expect(BookmarkImportTests.titles(store.tree(profile), in: first.bar) == ["Later", "Papers", "News"])
+        #expect(store.tree(profile).count == first.count)
+    }
+
+    @Test func restoredBookmarksAreTakenBackByUndoIt() async throws {
+        let (file, profile, _, done) = try await bookmarksBackup()
+        defer { done() }
+        let store = BookmarkStore.shared
+        var mine = store.tree(profile)
+        mine.add(BookmarkStoreTests.page("mine", "Mine"), to: mine.bar)
+        store.set(mine, for: profile)
+        let undo = ImportUndo()
+        #expect(await ZigzagBackup.restore(file, settings: false, undo: undo).bookmarks == 4)
+        let report = await undo.undo()
+        #expect(report.takenBack.contains { $0.contains("4") })
+        #expect(store.tree(profile) == mine)
+    }
+
+    /// Bookmarks that change all through the merge, as a sync's do, never keep the backup's out.
+    @Test func bookmarksThatKeepChangingLetTheBackupsIn() async throws {
+        let (file, profile, _, done) = try await bookmarksBackup()
+        defer { done() }
+        let store = BookmarkStore.shared, mine = BookmarkStoreTests.page("mine", "Mine")
+        store.update(profile) { $0.add(mine, to: $0.other) }
+        // One change waits on the main thread at every moment of the restore, so each merge finds the tree changed.
+        let changing = Task { () -> Int in
+            var changes = 0
+            while !Task.isCancelled {
+                changes += 1
+                store.update(profile) { $0.rename(mine.id, to: "Mine \(changes)") }
+                await Task.yield()
+            }
+            return changes
+        }
+        let summary = await ZigzagBackup.restore(file, settings: false)
+        changing.cancel()
+        let changes = await changing.value
+        #expect(summary.bookmarks == 4)
+        #expect(store.tree(profile)[mine.id]?.title == "Mine \(changes)")
+        #expect(store.tree(profile).allPages.count == 5)
+    }
+
+    /// Stopped as its bookmarks land: the History after them doesn't come and your settings stay, and Undo It takes the
+    /// bookmarks back.
+    @Test func aStoppedRestoreLeavesYourSettingsAlone() async throws {
+        let key = "sidebarDoubleClickNewTab", saved = UserDefaults.standard.object(forKey: key)
+        UserDefaults.standard.set(false, forKey: key)
+        defer { if let saved { UserDefaults.standard.set(saved, forKey: key) } else { UserDefaults.standard.removeObject(forKey: key) } }
+        let (file, profile, _, done) = try await bookmarksBackup { backup, profile in
+            backup.history = [ZigzagBackup.ProfileHistory(profile: profile, visits: [
+                ZigzagBackup.Visit(url: URL(string: "https://example.com/visited")!, title: "Visited", count: 1, lastVisit: Date()),
+            ])]
+            backup.settings = ZigzagBackup.Settings(values: [key: .bool(true)])
+        }
+        defer { done() }
+        let store = BookmarkStore.shared, before = store.tree(profile)
+        let undo = ImportUndo()
+        var restoring: Task<ImportCoordinator.Summary, Never>?
+        let token = store.changed.observe { if $0 == profile { restoring?.cancel() } }
+        restoring = Task { await ZigzagBackup.restore(file, settings: true, undo: undo) }
+        let summary = await restoring?.value
+        token.cancel()
+        #expect(summary?.bookmarks == 4)
+        #expect(summary?.history == 0)
+        #expect(Profiles.shared.profile(profile).history.recent(limit: 1).isEmpty)
+        #expect(UserDefaults.standard.bool(forKey: key) == false)
+        let report = await undo.undo()
+        #expect(report.stayed.isEmpty)
+        #expect(store.tree(profile) == before)
+    }
+
+    /// On a new Mac no ID matches: a folder goes into the one of its name in the same place, and an ID in use for
+    /// something else is replaced.
+    @Test func aBackupsFolderGoesIntoTheOneOfItsName() throws {
+        let tree = bookmarks()
+        var here = BookmarkTree()
+        let docs = BookmarkItem.folder("Docs")
+        here.add(docs, to: here.bar)
+        here.add(BookmarkStoreTests.page("app#sent", "Sent here"), to: docs.id)
+        let news = try #require(tree.allPages.first { $0.title == "News" })
+        here.add(BookmarkItem(id: news.id, title: "Mine", children: []), to: here.other)
+        let added = BookmarkExchange.mergeAdded(tree, into: &here)
+        #expect(added.pages.count == 3 && added.folders.count == 1)
+        #expect(BookmarkImportTests.titles(here, in: here.bar) == ["Docs", "News"])
+        #expect(BookmarkImportTests.titles(here, in: docs.id) == ["Sent here", "", "Empty"])
+        #expect(BookmarkImportTests.titles(here, in: here.other) == ["Mine", "Later"])
+        #expect(here[news.id]?.isFolder == true)
     }
 
     // MARK: Opened from Finder
@@ -846,6 +1214,51 @@ import Testing
         #expect(names == ["Backup.zigzagbackup", "Bookmarks.html"])
     }
 
+    /// What's waiting on the main thread runs before the files are written, and the window says so when they are.
+    @Test func theWindowAnswersWhileAnExportIsWritten() async throws {
+        let folder = try temporaryExportFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let controller = Self.window()
+        defer { controller.window?.close() }
+        let file = folder.appendingPathComponent("Backup.zigzagbackup")
+        let answered = OSAllocatedUnfairLock(initialState: false)
+        DispatchQueue.main.async { answered.withLock { $0 = true } }
+        await DataExport.write([(file, Data("backup".utf8))], in: controller)
+        #expect(answered.withLock { $0 })
+        #expect(try String(contentsOf: file, encoding: .utf8) == "backup")
+        #expect(Self.toast(in: controller) == "Your data is exported")
+    }
+
+    /// The window an export was started from closed before its files were in: the front one says how it went.
+    @Test func theFrontWindowSaysHowAnExportWentOnceItsOwnIsClosed() async throws {
+        let folder = try temporaryExportFolder()
+        let front = Self.window(), closed = Self.window()
+        WindowManager.shared.debugTarget = front
+        defer {
+            WindowManager.shared.debugTarget = nil
+            front.window?.close()
+            try? FileManager.default.removeItem(at: folder)
+        }
+        closed.window?.close()
+        await DataExport.write([(folder.appendingPathComponent("Gone/Backup.zigzagbackup"), Data("backup".utf8))], in: closed)
+        #expect(Self.toast(in: front) == "Couldn’t save the export. Try another folder.")
+        await DataExport.write([(folder.appendingPathComponent("Backup.zigzagbackup"), Data("backup".utf8))], in: closed)
+        #expect(Self.toast(in: front) == "Your data is exported")
+    }
+
+    /// Quitting waits for an export that's still being written.
+    @Test func anExportBeingWrittenIsWaitedForWhenQuitting() async throws {
+        let folder = try temporaryExportFolder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let files = (0..<3).map { (url: folder.appendingPathComponent("\($0).zigzagbackup"), data: Data(count: 8 << 20)) }
+        async let written = ExportWriter.writeInBackground(files)
+        while (try FileManager.default.contentsOfDirectory(atPath: folder.path)).isEmpty { await Task.yield() }
+        ExportWriter.finishWriting()
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted() == files.map(\.url.lastPathComponent))
+        let failure = await written
+        #expect(failure == nil)
+    }
+
     // MARK: Large backups (#830)
 
     @Test func aBackupTooLargeOrNotAFileIsNotRead() throws {
@@ -875,6 +1288,39 @@ import Testing
         #expect(!read.onMain)
         #expect(try read.result.get().backup.spaces == backup.spaces)
         #expect(try await ZigzagBackup.load(file).get().backup.spaces == backup.spaces)
+    }
+
+    /// Years of History in a backup are written while the window keeps answering, and Undo It still takes them back.
+    @Test func aLongHistoryIsRestoredWithoutStoppingTheWindow() async throws {
+        let folder = try temporaryExportFolder()
+        let library = Library.shared
+        let work = library.addProfile(name: "History from a backup")
+        defer {
+            try? FileManager.default.removeItem(at: folder)
+            library.removeProfile(work.id)
+            library.finishedRemovingProfile(work.id)
+        }
+        let history = Profiles.shared.profile(work.id).history
+        #expect(history.recent(limit: 1).isEmpty)
+        var backup = ZigzagBackup()
+        backup.profiles = [ProfileInfo(id: Profile.defaultID), work]
+        let now = Date()
+        backup.history = [ZigzagBackup.ProfileHistory(profile: work.id, visits: (0..<30_000).map {
+            ZigzagBackup.Visit(url: URL(string: "https://site\($0 % 300).example/page/\($0)")!, title: "Page \($0)", count: 1, lastVisit: now.addingTimeInterval(-Double($0)))
+        })]
+        let file = folder.appendingPathComponent("Long.zigzagbackup")
+        try backup.encoded().write(to: file)
+        let undo = ImportUndo()
+        let watch = MainThreadWatch()
+        watch.start()
+        let summary = await ZigzagBackup.restore(file, settings: false, undo: undo)
+        let longest = await watch.stop()
+        #expect(summary.history == 30_000)
+        #expect(longest < 0.25, "the main thread waited \(longest)s")
+        #expect(history.recent(limit: 1).first?.title == "Page 0")
+        let report = await undo.undo()
+        #expect(report.takenBack.contains { $0.contains("history") })
+        #expect(history.recent(limit: 1).isEmpty)
     }
 
     /// The merge made linear gives what the one before did, on backups with every case it handles.
@@ -1031,6 +1477,18 @@ import Testing
         for (id, name) in names { text = text.replacingOccurrences(of: id, with: name) }
         let object = try JSONSerialization.jsonObject(with: Data(text.utf8))
         return String(decoding: try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]), as: UTF8.self)
+    }
+
+    /// A browser window of Zigzag's own, out of sight.
+    private static func window() -> BrowserWindowController {
+        let controller = WindowManager.shared.newWindow(spaceID: Library.shared.spaces[0].id, showCommandBar: false, placement: .behind)
+        controller.window?.setFrameOrigin(NSPoint(x: -6000, y: 200))
+        return controller
+    }
+
+    /// What the window's toast says, if one is up.
+    private static func toast(in controller: BrowserWindowController) -> String? {
+        controller.root.overlay.subviews.compactMap { $0 as? ToastView }.last { !$0.dismissing }?.label.stringValue
     }
 
     private func temporaryExportFolder() throws -> URL {

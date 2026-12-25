@@ -9,7 +9,7 @@ struct NowPlayingTests {
     let a = UUID(), b = UUID(), c = UUID(), d = UUID(), e = UUID()
 
     private func tab(_ id: UUID, _ page: String = "https://video.example/watch?v=1", sounding: Bool = true, selected: Bool = false) -> NowPlayingChoice.Candidate {
-        .init(id: id, page: page, sounding: sounding, isSelected: selected)
+        .init(id: id, page: page, sounding: sounding, isInView: selected)
     }
 
     @Test func showsTheSoundingTabsYouAreNotOn() {
@@ -404,6 +404,15 @@ struct NowPlayingTests {
             #expect(tab.isPlaybackPaused)
             tab.reload()
             try await wait("the page is let go") { !tab.isPlaybackPaused }
+        }
+    }
+
+    /// Asleep, it has no page left for the card's Play to play: the card goes.
+    @Test func aTabPausedFromItsCardThatFallsAsleepHasNoCard() async throws {
+        try await pausedFromItsCard { controller, tab, _, _ in
+            tab.debugSleepNow()
+            #expect(tab.isAsleep && !tab.isPlaybackPaused)
+            try await wait("its card goes") { card(of: tab, in: controller) == nil }
         }
     }
 

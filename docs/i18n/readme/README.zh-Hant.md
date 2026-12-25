@@ -89,7 +89,7 @@
 | **下載項目** | 把某種類型的檔案存到專屬的資料夾，或在 PDF 這類安全檔案儲存後直接開啟。規則可以把連結或下載項目轉交給 App、指令碼或 aria2 這類下載管理器，轉交前會先問你。請見 [docs/download-rules.md](../../../docs/download-rules.md)。 |
 | **自動化** | AppleScript、捷徑和 `osascript` 可以列出和開啟分頁、讀取網頁，寫法和 Safari、Chrome 接受的一樣。請見 [docs/automation.md](../../../docs/automation.md)。 |
 | **AI App** | 預設關閉，開啟後，你 Mac 上的 AI App 可以透過 MCP 使用你的分頁，但絕不會碰到私密瀏覽視窗和密碼。請見 [docs/automation.md](../../../docs/automation.md#ai-apps-mcp)。 |
-| **你的資料** | 「檔案 › 匯出你的資料…」會把書籤存成任何瀏覽器都能匯入的標準 HTML 檔案，還有一份完整的 Zigzag 備份，可以在另一台 Mac 上還原。 |
+| **你的資料** | 「檔案 › 匯出你的資料…」會把固定的分頁和收藏存成任何瀏覽器都能匯入的標準 HTML 檔案，還有一份包含書籤的完整 Zigzag 備份，可以在另一台 Mac 上還原。 |
 | **語言** | 英文、簡體中文、繁體中文、日文、韓文、德文、法文、義大利文、西班牙文、巴西葡萄牙文、俄文、荷蘭文、波蘭文和土耳其文。 |
 | **還有** | 閱讀器、PDF 檢視器、接力到你的 iPhone、iPad 或另一台 Mac、截圖（區域、網頁的一部分或整個網頁，⇧⌘2）、裝置端翻譯、標出每個相符項目的網頁內尋找、帶「最近關閉」和最近七天的「瀏覽記錄」選單、預設網頁縮放、喜歡的話可以在網頁上方顯示網址列、子母畫面、私密瀏覽視窗、網頁檢查器。 |
 
@@ -101,6 +101,7 @@
 - 空間圖示不會從 Arc 帶過來，需要在 Zigzag 裡重新選。空間顏色會換成最接近的 Zigzag 顏色。
 - 沒有 Easels 和 Notes，Boosts 只支援 CSS（隱藏元素和編輯樣式，沒有逐一網站的指令碼）。瀏覽器裡沒有內建 AI：只有你開啟後，AI App 才能透過 MCP 使用 Zigzag。
 - 有幾個 Chrome 延伸功能 API 還沒有：分頁群組 API、除錯器設定、Chrome 本身的 Google 帳號登入（`identity.getAuthToken`），以及舊的阻擋請求的 webRequest。代理伺服器延伸功能可以設定固定的 HTTP、HTTPS 或 SOCKS5 代理伺服器，但不能用 PAC 指令碼，所以 FoxyProxy 的 Proxy by Patterns 模式無法使用。
+- 網站只有在分頁裡開著時才能傳送通知給你，還不支援 Web Push（網站關閉後也能收到通知）。
 - EasyList 和其他內建阻擋清單隨 Zigzag 一起更新，不會自己更新；只有 uBlock Origin 的清單會。
 - 只支援 macOS 15.4 或以上版本。
 
@@ -135,7 +136,7 @@ Zigzag 大約是 170,000 行 Swift 6 和 AppKit，圍繞 `WKWebView` 寫成。�
 - **網站圖示。** 圖示來自每個網站本身，已固定分頁、收藏，以及還沒開啟過的匯入書籤也是如此。
 - **過濾清單。** 啟動時，以及之後清單過期時（每幾個小時到每天一次），Zigzag 會從 uBlock Origin 自己的位址（GitHub Pages、Cloudflare Pages 或 jsDelivr）下載 uBlock Origin 的過濾清單，從 Ghostery 的 CDN 下載它的 scriptlet。也會從 zigzagbrowser.com 下載 Zigzag 自己的一份很短的網站修正清單。這些請求不帶 Cookie，也不包含任何關於你或你瀏覽的內容。
 - **延伸功能。** 安裝延伸功能時從 Chrome 線上應用程式商店下載。啟動時，每天最多一次，Zigzag 會問商店你的延伸功能有沒有更新，這會把延伸功能的 ID 和版本傳給 Google。
-- **設定流程。** 歡迎畫面會顯示幾個來自 Google 圖示服務的網站圖示，並載入維基百科首頁作為預覽。
+- **設定流程。** 歡迎畫面會顯示幾個來自 Google 圖示服務的網站圖示。
 
 翻譯在你的 Mac 上進行，用的是 Apple 的裝置端翻譯。詐騙網站警告是 WebKit 自己的，和 Safari 的一樣。密碼留在你 Mac 的鑰匙圈裡，只透過你自己的 iCloud 鑰匙圈同步。「輔助說明 › 報告問題」會寫一份你可以先讀過的報告，除非你自己傳送，否則什麼都不會送出。Mac 上的「密碼」列表會在 `~/Library/Logs/Zigzag/passwords.log` 裡記一份很小的操作記錄，從不記錄登入資訊或網站，而且只留在你的 Mac 上。你的 Zigzag 卡片是在你的 Mac 上，用你帳號的名稱和 Zigzag 第一次執行的日期產生的，它的圖片裡只有卡片上顯示的內容。
 

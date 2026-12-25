@@ -37,6 +37,8 @@ import Testing
     private(set) var zoneRemoved = false
     /// Record types the schema doesn't have, as a new kind not yet deployed to production.
     var missingTypes: Set<String> = []
+    /// No room for another change; what's there can still be read.
+    var isFull = false
 
     /// The zone made again, by the first sync after a reset.
     func makeZoneAgain() {
@@ -138,6 +140,8 @@ import Testing
         realTime = true
     }
     private var realTime = false
+    /// The sync this engine works for, told what CKSyncEngine would tell it.
+    weak var owner: ICloudSync?
     /// Asking the database why the zone is gone fails this many times, as offline.
     var whyFails = 0
 
@@ -171,6 +175,12 @@ import Testing
         }
     }
 
+    /// A sync once the wait for the rest of a folder's move is over.
+    func syncLater() {
+        clock += SyncSession.folderMoveWait
+        sync()
+    }
+
     /// A sync that throws while iCloud refuses it.
     func trySync() throws {
         if failing > 0 {
@@ -189,8 +199,19 @@ import Testing
         guard scope == .zone || pushed else { return }
         pushed = false
         if zoneMissing || cloud.zoneRemoved { throw CKError(.zoneNotFound) }
+        if session.state.merged { owner?.engineFetches() }
         read()
-        if session.state.merged { session.fetchFinished() }
+        if session.state.merged {
+            session.fetchFinished()
+            owner?.engineFetched(answered: true)
+        }
+    }
+
+    /// A fetch CKSyncEngine starts on its own that iCloud never answers: it only says that it ended.
+    func fetchUnanswered() {
+        owner?.engineFetches()
+        session.fetchFinished(zoneRead: false, answered: false)
+        owner?.engineFetched(answered: false)
     }
 
     func sendChanges() async throws {
@@ -226,21 +247,31 @@ import Testing
         let sentAt = realTime ? Date() : clock
         saves = []
         deletes = []
-        var saved: [SyncRemote] = []
+        if cloud.isFull, !names.isEmpty {
+            // Two batches, each refused.
+            owner?.noteSend(saved: [], refused: Dictionary(uniqueKeysWithValues: names.map { ($0, CKError.Code.quotaExceeded.rawValue) }))
+            owner?.iCloudFull()
+            owner?.iCloudFull()
+            return
+        }
+        var saved: [SyncRemote] = [], newer: [SyncRemote] = []
         for name in names {
             guard let upload = session.upload(name) else { continue }
             sent += 1
             switch cloud.save(upload, at: realTime ? Date() : clock - skew) {
             case .saved(let record): saved.append(record)
+            // The claim goes up alone, before the rest.
+            case .failed(.conflict(let record)) where name != SyncName.claim: newer.append(record)
             case .failed(let failure): session.saveFailed(name, failure)
             }
         }
         session.saved(saved, sentAt: sentAt)
         var removed: [String] = []
-        for name in gone {
+        for name in gone where session.sendsRemoval(of: name) {
             if cloud.delete(name) { removed.append(name) } else { session.deleteFailed(name, .gone) }
         }
         session.deleted(removed)
+        session.savesConflicted(newer)
     }
 }
 
@@ -281,16 +312,27 @@ extension FakeMac: SyncEngine {
     }
 
     var isEntitled: Bool { true }
-    func accountStatus() async throws -> CKAccountStatus { status }
+    /// What happens while iCloud is asked about the account.
+    var whileAsked: (() throws -> Void)?
+    func accountStatus() async throws -> CKAccountStatus {
+        try whileAsked?()
+        return status
+    }
     func userRecordName() async throws -> String { account }
 
     func engine(for session: SyncSession, owner: ICloudSync) -> SyncEngine {
         let engine = FakeMac(cloud, engineFor: session, host: host)
+        engine.owner = owner
         engines.append(engine)
         return engine
     }
 
-    func removeZone() async throws { cloud.removeZone(reason: .deleted) }
+    /// What iCloud answers instead of removing the zone.
+    var removeError: Error?
+    func removeZone() async throws {
+        if let removeError { throw removeError }
+        cloud.removeZone(reason: .deleted)
+    }
     func receivePushes(_ on: Bool) {}
 }
 
@@ -323,6 +365,39 @@ extension SyncLibrary {
     mutating func editSpace(_ name: String, _ change: (inout SpaceInfo) -> Void) {
         guard let i = contents.spaces.firstIndex(where: { $0.name == name }) else { return }
         change(&contents.spaces[i])
+    }
+
+    /// What's in a folder, and in the folders inside it.
+    func titles(inFolder name: String, of space: String) -> Set<String> {
+        guard let space = self.space(named: space), let folders = space.folders, let folder = folders.first(where: { $0.name == name }) else { return [] }
+        let pages = folders.pages(in: folder.id)
+        return Set(space.bookmarks.filter { pages.contains($0.id) }.map(\.title))
+    }
+
+    mutating func pin(_ page: Bookmark, inFolder name: String, of space: String) {
+        editSpace(space) { space in
+            guard let i = space.folders?.firstIndex(where: { $0.name == name }) else { return }
+            space.folders?[i].bookmarkIDs.append(page.id)
+            space.bookmarks.append(page)
+        }
+    }
+
+    /// Moves a folder, with all that's in it, below another space's pinned tabs.
+    mutating func moveFolder(_ name: String, from old: String, to new: String) {
+        guard let space = self.space(named: old), let folders = space.folders, let id = folders.first(where: { $0.name == name })?.id else { return }
+        let moved = Set(folders.descendants(of: id) + [id]), pages = folders.pages(in: id)
+        editSpace(old) { space in
+            space.folders?.removeAll { moved.contains($0.id) }
+            space.bookmarks.removeAll { pages.contains($0.id) }
+        }
+        editSpace(new) { other in
+            other.folders = (other.folders ?? []) + folders.filter { moved.contains($0.id) }.map { folder in
+                var folder = folder
+                if folder.id == id { folder.parentID = nil }
+                return folder
+            }
+            other.bookmarks += space.bookmarks.filter { pages.contains($0.id) }
+        }
     }
 }
 
@@ -489,6 +564,32 @@ extension SyncLibrary {
         #expect(a.library.spaceNames == ["Personal"])
     }
 
+    /// Pages side by side here stay so when sync is turned on, in a space and among favorites that iCloud also has,
+    /// unless iCloud has one of them beside another page.
+    @Test func turningSyncOnKeepsPagesSideBySide() throws {
+        let cloud = FakeCloud()
+        let theirs = ["x", "y", "z"].map { Sample.page($0) }
+        var there = Sample.library([Sample.space("Personal", theirs)], favorites: [Sample.page("mail"), Sample.page("news")])
+        there.contents.spaces[0].pinnedSplits = [PinnedSplit(left: theirs[1].id, right: theirs[2].id)]
+        let a = FakeMac(cloud, there)
+        a.sync()
+        let mine = ["x", "y", "one", "two"].map { Sample.page($0) }, favorites = [Sample.page("mail"), Sample.page("news")]
+        var here = Sample.library([Sample.space("Personal", mine)], favorites: favorites)
+        here.contents.spaces[0].pinnedSplits = [PinnedSplit(left: mine[0].id, right: mine[1].id), PinnedSplit(left: mine[2].id, right: mine[3].id)]
+        here.contents.favoriteSplits = [PinnedSplit(left: favorites[0].id, right: favorites[1].id)]
+        let b = FakeMac(cloud, here, clock: a.clock)
+        b.sync(); a.sync(); b.sync()
+        for mac in [a, b] {
+            let space = try #require(mac.library.space(named: "Personal"))
+            func titles(_ splits: [PinnedSplit], _ pages: [Bookmark]) -> Set<[String]> {
+                Set(splits.map { $0.ids.compactMap { id in pages.first { $0.id == id }?.title } })
+            }
+            #expect(titles(space.pinnedSplits ?? [], space.bookmarks) == [["y", "z"], ["one", "two"]])
+            #expect(titles(mac.library.contents.favoriteSplits, mac.library.contents.favorites) == [["mail", "news"]])
+            #expect(space.bookmarks.count == 5)
+        }
+    }
+
     @Test func theFirstSyncMergesDuplicatesByNameAndAddress() {
         let cloud = FakeCloud()
         let a = FakeMac(cloud, Sample.library([Sample.space("Work", [Sample.page("docs", "Docs A"), Sample.page("only-a")]), Sample.space("Home", [Sample.page("cook")])]))
@@ -627,6 +728,41 @@ extension SyncLibrary {
             #expect(mac.library.contents.spaces[0].bookmarks.map(\.url.lastPathComponent) == ["a", "b"])
         }
         #expect(cloud.records.keys.filter { $0.hasPrefix("space.") || $0.hasPrefix("page.") }.count == 3)
+    }
+
+    @Test func aPageOnlyHereStaysInItsFolderAtAFirstSync() {
+        let page = Sample.page("f")
+        let (_, a, b) = twoMacs(oneAndTwo([BookmarkFolder(name: "F", bookmarkIDs: [page.id])], [page]))
+        // B pins a page in the folder, offline; A moves the folder to another space, and B syncs from the start.
+        b.edit { $0.pin(Sample.page("mine"), inFolder: "F", of: "One") }
+        a.edit { $0.moveFolder("F", from: "One", to: "Two") }
+        a.sync()
+        b.session.startOver()
+        b.sync(); a.sync()
+        for (n, mac) in [("a", a), ("b", b)] {
+            #expect(mac.library.titles(inFolder: "F", of: "Two") == ["f", "mine"], "\(n)")
+            #expect(mac.library.urls(in: "One") == ["o"], "\(n)")
+        }
+    }
+
+    @Test func aPageOnlyHereStaysInAFolderThatWaitsAtAFirstSync() throws {
+        let deep = Sample.page("i"), folder = BookmarkFolder(name: "F")
+        let inner = BookmarkFolder(name: "Inner", bookmarkIDs: [deep.id], parentID: folder.id)
+        let (cloud, a, b) = twoMacs(oneAndTwo([folder, inner], [deep]))
+        let one = try #require(a.library.space(named: "One")?.id)
+        b.edit { $0.pin(Sample.page("mine"), inFolder: "Inner", of: "One") }
+        a.edit { $0.moveFolder("F", from: "One", to: "Two") }
+        a.sync()
+        try leaveBehind(SyncName.folder(inner.id), in: one, cloud)
+        try leaveBehind(SyncName.page(deep.id), in: one, cloud)
+        b.session.startOver()
+        b.sync()
+        #expect(b.library.titles(inFolder: "Inner", of: "Two") == ["mine"])
+        b.syncLater(); a.sync()
+        for (n, mac) in [("a", a), ("b", b)] {
+            #expect(mac.library.titles(inFolder: "Inner", of: "Two") == ["i", "mine"], "\(n)")
+            #expect(mac.library.urls(in: "One") == ["o"], "\(n)")
+        }
     }
 
     @Test func aLibraryThatCouldntBeReadIsFilledFromICloudNotEmptiedInto() {
@@ -825,6 +961,39 @@ extension SyncLibrary {
         for mac in [a, b] {
             #expect(mac.library.urls(in: "Personal").contains("filed"), "\(mac.library.urls(in: "Personal"))")
             #expect(mac.library.space(named: "Personal")?.folders?.isEmpty ?? true)
+        }
+    }
+
+    /// Removed while sync was off: turned on, it reads all of iCloud again, and the page doesn't come back.
+    @Test func aPageRemovedWhileSyncWasOffStaysRemoved() {
+        let (cloud, a, b) = twoMacs(Sample.library([Sample.space("Personal", [Sample.page("x"), Sample.page("y")])]))
+        a.session.server = nil
+        a.edit { $0.editSpace("Personal") { $0.bookmarks.removeAll { $0.title == "x" } } }
+        a.session.updateState { $0.zoneToken = nil }
+        a.session.server = a
+        a.fetch()
+        #expect(a.library.urls(in: "Personal") == ["y"], "it never shows again here")
+        a.session.requeue()
+        a.sync(); b.sync(); a.sync()
+        for mac in [a, b] { #expect(mac.library.urls(in: "Personal") == ["y"]) }
+        #expect(cloud.records.keys.filter { $0.hasPrefix("page.") }.count == 1)
+    }
+
+    /// Removed on a Mac that's offline and edited on another: the later one counts, on both, whichever syncs first.
+    @Test(arguments: [true, false]) func aRemovalMadeOfflineMeetsAnEdit(editLater: Bool) {
+        let (_, a, b) = twoMacs(Sample.library([Sample.space("Personal", [Sample.page("x"), Sample.page("y")])]))
+        a.online = false
+        if editLater { b.clock = a.clock + 60 } else { a.clock = b.clock + 60 }
+        a.edit { $0.editSpace("Personal") { $0.bookmarks.removeAll { $0.title == "x" } } }
+        b.edit { $0.editSpace("Personal") { $0.bookmarks[0].title = "renamed" } }
+        b.sync()
+        a.online = true
+        a.clock = max(a.clock, b.clock)
+        a.fetch()
+        #expect(a.library.urls(in: "Personal") == (editLater ? ["x", "y"] : ["y"]))
+        a.sync(); b.sync(); a.sync()
+        for mac in [a, b] {
+            #expect(mac.library.contents.spaces[0].bookmarks.map(\.title) == (editLater ? ["renamed", "y"] : ["y"]))
         }
     }
 
@@ -2115,6 +2284,23 @@ extension SyncLibrary {
         #expect(b.library.titles(in: "Personal") == ["A"])
     }
 
+    @Test func theConflictsOfOneSendSettleTogether() {
+        let (_, a, b) = twoMacs(Sample.library([Sample.space("Personal", ["a", "b", "c"].map { Sample.page($0) })]))
+        func rename(_ mac: FakeMac, _ name: String) {
+            mac.edit { $0.editSpace("Personal") { space in for i in space.bookmarks.indices { space.bookmarks[i].title = name } } }
+        }
+        // Both rename every pin, B later, and B sends before it reads A's.
+        rename(a, "A")
+        b.clock = a.clock + 5
+        rename(b, "B")
+        a.sync()
+        let settled = b.session.state.fetches
+        b.send()
+        #expect(b.session.state.fetches == settled + 1)
+        b.sync(); a.sync()
+        for mac in [a, b] { #expect(mac.library.titles(in: "Personal") == ["B", "B", "B"]) }
+    }
+
     @Test func aRecordFetchedTwiceOrLateChangesNothing() throws {
         let (cloud, a, b) = twoMacs(Sample.library([Sample.space("Personal", [Sample.page("a")])]))
         let old = try #require(cloud.remote(cloud.records.keys.first { $0.hasPrefix("page.") }!))
@@ -2524,6 +2710,347 @@ extension SyncTests {
             #expect(mac.library.urls(in: "One") == ["o"], "\(n): pages left behind in the old space")
             #expect(mac.library.space(named: "Two")?.folders?.first?.bookmarkIDs.count == 2, "\(n)")
         }
+    }
+
+    /// Two spaces with a pinned tab each, and folders in the first.
+    private func oneAndTwo(_ folders: [BookmarkFolder], _ pages: [Bookmark]) -> SyncLibrary {
+        Sample.library([Sample.space("One", [Sample.page("o")] + pages, folders: folders), Sample.space("Two", [Sample.page("t")])])
+    }
+
+    @Test func aFolderMovedToAnotherSpaceAndReadAfterItsPagesKeepsThem() {
+        let page = Sample.page("f")
+        let (cloud, a, b) = twoMacs(oneAndTwo([BookmarkFolder(name: "F", bookmarkIDs: [page.id])], [page]))
+        let before = cloud.changes(since: 0).token
+        a.edit { $0.moveFolder("F", from: "One", to: "Two") }
+        a.sync()
+        let changes = cloud.changes(since: before)
+        // B reads the page, and the folder doesn't come for a minute.
+        b.clock = a.clock + 5
+        b.session.fetched(changes.records.filter { !$0.name.hasPrefix("folder.") }, deleted: changes.deleted)
+        b.session.fetchFinished()
+        b.clock += SyncSession.folderMoveWait
+        b.session.fetchFinished()
+        b.clock += 1
+        b.session.fetched(changes.records.filter { $0.name.hasPrefix("folder.") }, deleted: [])
+        b.session.fetchFinished()
+        b.sync(); a.sync(); b.sync()
+        for (n, mac) in [("a", a), ("b", b)] {
+            #expect(mac.library.urls(in: "One") == ["o"], "\(n)")
+            #expect(mac.library.titles(inFolder: "F", of: "Two") == ["f"], "\(n)")
+        }
+    }
+
+    @Test func aFoldersMoveStillArrivingIsntPutRightHalfway() throws {
+        let pages = ["f1", "f2", "f3"].map { Sample.page($0) }
+        let (cloud, a, b) = twoMacs(oneAndTwo([BookmarkFolder(name: "F", bookmarkIDs: pages.map(\.id))], pages))
+        let before = cloud.changes(since: 0).token
+        a.edit { $0.moveFolder("F", from: "One", to: "Two") }
+        a.sync()
+        let changes = cloud.changes(since: before).records
+        // The page already in Two may get a new place too: it comes with the folder.
+        let names = Set(pages.map { SyncName.page($0.id) }), moved = changes.filter { names.contains($0.name) }
+        try #require(moved.count == 3)
+        // B reads the folder, then a page of it each minute; each catch-up ends two fetches, one right after the other.
+        b.clock = a.clock + 5
+        for part in [changes.filter { !names.contains($0.name) }, [moved[0]], [moved[1]]] {
+            b.session.fetched(part, deleted: [])
+            b.session.fetchFinished()
+            b.session.fetchFinished()
+            #expect(b.saves.isEmpty, "\(b.saves)")
+            b.clock += SyncSession.folderMoveWait
+        }
+        // A fetch that couldn't read the zone says nothing about the last page.
+        b.session.fetchFinished(zoneRead: false)
+        #expect(b.saves.isEmpty, "\(b.saves)")
+        b.session.fetched([moved[2]], deleted: [])
+        b.session.fetchFinished()
+        #expect(b.saves.isEmpty, "\(b.saves)")
+        #expect(b.library.titles(inFolder: "F", of: "Two") == ["f1", "f2", "f3"])
+    }
+
+    @Test func aPagePinnedInAFolderWhileAnotherMacMovesItGoesWithIt() {
+        let page = Sample.page("f"), deep = Sample.page("i")
+        let folder = BookmarkFolder(name: "F", bookmarkIDs: [page.id])
+        let inner = BookmarkFolder(name: "Inner", bookmarkIDs: [deep.id], parentID: folder.id)
+        let (_, a, b) = twoMacs(oneAndTwo([folder, inner], [page, deep]))
+        // A moves the folder; before that arrives, B pins a page in it, one in the folder inside it, and makes another there.
+        a.edit { $0.moveFolder("F", from: "One", to: "Two") }
+        b.edit { $0.pin(Sample.page("new"), inFolder: "F", of: "One") }
+        b.edit { $0.pin(Sample.page("deeper"), inFolder: "Inner", of: "One") }
+        b.edit { $0.editSpace("One") { $0.folders?.append(BookmarkFolder(name: "Made", parentID: folder.id)) } }
+        b.edit { $0.pin(Sample.page("made"), inFolder: "Made", of: "One") }
+        b.sync(); a.sync(); b.sync(); a.syncLater(); b.sync()
+        for (n, mac) in [("a", a), ("b", b)] {
+            #expect(mac.library.urls(in: "One") == ["o"], "\(n)")
+            #expect(mac.library.titles(inFolder: "F", of: "Two") == ["f", "i", "new", "deeper", "made"], "\(n)")
+            #expect(mac.library.titles(inFolder: "Inner", of: "Two") == ["i", "deeper"], "\(n)")
+            #expect(mac.library.titles(inFolder: "Made", of: "Two") == ["made"], "\(n)")
+        }
+        // And that's the end of it: neither has more to send.
+        let sent = a.sent + b.sent
+        a.sync(); b.sync(); a.sync()
+        #expect(a.sent + b.sent == sent)
+    }
+
+    @Test func aFolderChangedWhileItsPageWaitsWithItKeepsThePage() {
+        let page = Sample.page("f"), folder = BookmarkFolder(name: "F", bookmarkIDs: [page.id])
+        let (_, a, b) = twoMacs(oneAndTwo([folder], [page]))
+        // A moves the folder; before that arrives, B makes a folder in it with a page.
+        a.edit { $0.moveFolder("F", from: "One", to: "Two") }
+        b.edit { $0.editSpace("One") { $0.folders?.append(BookmarkFolder(name: "Made", parentID: folder.id)) } }
+        b.edit { $0.pin(Sample.page("made"), inFolder: "Made", of: "One") }
+        b.sync()
+        a.fetch()
+        // While both wait on A, B folds the new folder: only the page is as A last saw it.
+        b.edit { $0.editSpace("One") { space in if let i = space.folders?.firstIndex(where: { $0.name == "Made" }) { space.folders?[i].isOpen = false } } }
+        b.send()
+        a.clock += SyncSession.folderMoveWait
+        a.fetch()
+        a.syncLater(); b.sync()
+        for (n, mac) in [("a", a), ("b", b)] {
+            #expect(mac.library.titles(inFolder: "Made", of: "Two") == ["made"], "\(n)")
+            #expect(mac.library.titles(inFolder: "F", of: "Two") == ["f", "made"], "\(n)")
+            #expect(mac.library.space(named: "Two")?.folders?.first { $0.name == "Made" }?.isOpen == false, "\(n)")
+        }
+    }
+
+    /// `pagesFirst`: iCloud took the moved page before it refused the folder.
+    @Test(arguments: [false, true]) func aFolderFoldedAfterAnotherMacMovedItKeepsItsPages(pagesFirst: Bool) throws {
+        let page = Sample.page("f"), folder = BookmarkFolder(name: "F", bookmarkIDs: [page.id])
+        let (cloud, a, b) = twoMacs(oneAndTwo([folder], [page]))
+        // A moves the folder; B folds it later, before that arrives, so B's version of the folder wins.
+        a.edit { $0.moveFolder("F", from: "One", to: "Two") }
+        b.clock = a.clock + 5
+        b.edit { $0.editSpace("One") { $0.folders?[0].isOpen = false } }
+        b.sync()
+        a.clock = b.clock + 5
+        if pagesFirst {
+            let folderName = SyncName.folder(folder.id)
+            let moved = try #require(a.session.upload(SyncName.page(page.id))), refused = try #require(a.session.upload(folderName))
+            if case .saved(let record) = cloud.save(moved) { a.session.saved([record]) } else { Issue.record("the page wasn't saved") }
+            if case .failed(let failure) = cloud.save(refused) { a.session.saveFailed(folderName, failure) } else { Issue.record("the folder was saved") }
+        }
+        a.sync(); b.sync(); a.syncLater(); b.sync()
+        for (n, mac) in [("a", a), ("b", b)] {
+            #expect(mac.library.titles(inFolder: "F", of: "One") == ["f"], "\(n)")
+            #expect(mac.library.space(named: "One")?.folders?.first?.isOpen == false, "\(n)")
+            #expect(mac.library.urls(in: "Two") == ["t"], "\(n)")
+        }
+    }
+
+    @Test func aFolderInsideAMovedOneFoldedLaterKeepsItsPages() {
+        let deep = Sample.page("i"), folder = BookmarkFolder(name: "F")
+        let inner = BookmarkFolder(name: "Inner", bookmarkIDs: [deep.id], parentID: folder.id)
+        let (_, a, b) = twoMacs(oneAndTwo([folder, inner], [deep]))
+        // A moves the outer folder; B folds the inner one later, before that arrives, so its version says the old space.
+        a.edit { $0.moveFolder("F", from: "One", to: "Two") }
+        b.clock = a.clock + 5
+        b.edit { $0.editSpace("One") { space in if let i = space.folders?.firstIndex(where: { $0.name == "Inner" }) { space.folders?[i].isOpen = false } } }
+        b.sync(); a.sync(); b.sync(); a.sync()
+        for (n, mac) in [("a", a), ("b", b)] {
+            #expect(mac.library.titles(inFolder: "Inner", of: "Two") == ["i"], "\(n)")
+            #expect(mac.library.space(named: "Two")?.folders?.first { $0.name == "Inner" }?.isOpen == false, "\(n)")
+            #expect(mac.library.urls(in: "One") == ["o"], "\(n)")
+        }
+    }
+
+    /// The names of the pages side by side in a space, split by split.
+    private func splits(_ mac: FakeMac, in name: String) -> [[String]] {
+        guard let space = mac.library.space(named: name) else { return [] }
+        return (space.pinnedSplits ?? []).map { split in split.ids.compactMap { id in space.bookmarks.first { $0.id == id }?.title } }
+    }
+
+    /// `sent`: B's split is in iCloud before B reads the move.
+    @Test(arguments: [false, true]) func aSplitPinnedInAFolderWhileAnotherMacMovesItStaysASplit(sent: Bool) {
+        let page = Sample.page("f"), left = Sample.page("left"), right = Sample.page("right")
+        let (_, a, b) = twoMacs(oneAndTwo([BookmarkFolder(name: "F", bookmarkIDs: [page.id])], [page]))
+        a.edit { $0.moveFolder("F", from: "One", to: "Two") }
+        b.edit { lib in
+            lib.pin(left, inFolder: "F", of: "One")
+            lib.pin(right, inFolder: "F", of: "One")
+            lib.editSpace("One") { $0.pinnedSplits = [PinnedSplit(left: left.id, right: right.id)] }
+        }
+        if sent { b.sync() }
+        a.sync(); b.sync(); a.syncLater(); b.sync(); a.sync()
+        for (n, mac) in [("a", a), ("b", b)] {
+            #expect(mac.library.titles(inFolder: "F", of: "Two") == ["f", "left", "right"], "\(n)")
+            #expect(splits(mac, in: "Two") == [["left", "right"]], "\(n)")
+            #expect(splits(mac, in: "One").isEmpty, "\(n)")
+        }
+    }
+
+    /// `pagesFirst`: iCloud took the moved pages before it refused the folder.
+    @Test(arguments: [false, true]) func aSplitInAFolderFoldedAfterAnotherMacMovedItStaysASplit(pagesFirst: Bool) {
+        let left = Sample.page("left"), right = Sample.page("right")
+        let folder = BookmarkFolder(name: "F", bookmarkIDs: [left.id, right.id])
+        var library = oneAndTwo([folder], [left, right])
+        library.editSpace("One") { $0.pinnedSplits = [PinnedSplit(left: left.id, right: right.id)] }
+        let (cloud, a, b) = twoMacs(library)
+        // A moves the folder with its split; B folds the folder later, before that arrives.
+        a.edit { lib in
+            lib.moveFolder("F", from: "One", to: "Two")
+            lib.editSpace("One") { $0.pinnedSplits = nil }
+            lib.editSpace("Two") { $0.pinnedSplits = [PinnedSplit(left: left.id, right: right.id)] }
+        }
+        b.clock = a.clock + 5
+        b.edit { $0.editSpace("One") { $0.folders?[0].isOpen = false } }
+        b.sync()
+        a.clock = b.clock + 5
+        if pagesFirst { a.send() }
+        a.sync(); b.sync(); a.syncLater(); b.sync(); a.sync()
+        for (n, mac) in [("a", a), ("b", b)] {
+            #expect(mac.library.titles(inFolder: "F", of: "One") == ["left", "right"], "\(n)")
+            #expect(splits(mac, in: "One") == [["left", "right"]], "\(n)")
+            #expect(splits(mac, in: "Two").isEmpty, "\(n)")
+        }
+        let kept = cloud.records.values.filter { $0.type == SyncBody.spaceType }.flatMap { record in
+            if case .space(let space) = SyncBody.decode(type: record.type, payload: record.payload) { space.splits } else { [PinnedSplit]() }
+        }
+        #expect(kept.count == 1)
+    }
+
+    /// Two Macs with a folder in Two, and its page as an earlier Zigzag left it in iCloud: in One, where the folder was.
+    private func twoMacsWithAPageLeftBehind() throws -> (FakeMac, FakeMac) {
+        let page = Sample.page("f"), name = SyncName.page(page.id)
+        let (cloud, a, b) = twoMacs(oneAndTwo([BookmarkFolder(name: "F", bookmarkIDs: [page.id])], [page]))
+        let one = try #require(a.library.space(named: "One")?.id)
+        a.edit { $0.moveFolder("F", from: "One", to: "Two") }
+        a.sync(); b.sync()
+        try leaveBehind(name, in: one, cloud)
+        return (a, b)
+    }
+
+    /// Puts a page or folder back in `space` in iCloud, as an earlier Zigzag left it when its folder moved elsewhere.
+    private func leaveBehind(_ name: String, in space: UUID, _ cloud: FakeCloud) throws {
+        let stored = try #require(cloud.remote(name))
+        let left: SyncBody
+        switch SyncBody.decode(type: stored.type, payload: stored.payload) {
+        case .page(var page):
+            page.space = space
+            left = .page(page)
+        case .folder(var folder):
+            folder.space = space
+            left = .folder(folder)
+        default:
+            Issue.record("neither a page nor a folder")
+            return
+        }
+        cloud.save(SyncUpload(name: name, type: stored.type, payload: SyncItem(left, modified: stored.modified).payload, modified: stored.modified,
+                              systemFields: stored.systemFields))
+    }
+
+    @Test func aMacWithSpacesOffLeavesAPageItsFolderLeftBehind() throws {
+        let (_, b) = try twoMacsWithAPageLeftBehind()
+        b.library.choices.spaces = false
+        let sent = b.sent
+        for _ in 0..<3 { b.syncLater() }
+        #expect(b.sent == sent)
+    }
+
+    @Test func aPageLeftHiddenByItsFoldersMoveComesBackInIt() throws {
+        let (a, b) = try twoMacsWithAPageLeftBehind()
+        // The rest of a move may still be on its way: nothing is sent for a minute, and then another fetch is asked for.
+        let sent = a.sent
+        var asked = 0
+        a.session.onNeedsLaterFetch = { asked += 1 }
+        a.sync()
+        a.clock += SyncSession.folderMoveWait - 5
+        a.sync()
+        #expect(a.sent == sent && asked == 2)
+        a.syncLater(); b.sync()
+        #expect(asked == 2)
+        for (n, mac) in [("a", a), ("b", b)] {
+            #expect(mac.library.titles(inFolder: "F", of: "Two") == ["f"], "\(n)")
+            #expect(mac.library.urls(in: "One") == ["o"], "\(n)")
+        }
+    }
+
+    @Test func aPagesOwnMoveWinsOverFollowingItsFolder() {
+        let page = Sample.page("f")
+        let (_, a, b) = twoMacs(oneAndTwo([BookmarkFolder(name: "F", bookmarkIDs: [page.id])], [page]))
+        a.edit { $0.moveFolder("F", from: "One", to: "Two") }
+        b.edit { $0.pin(Sample.page("new"), inFolder: "F", of: "One") }
+        b.sync()
+        // B takes the page out of the folder, and A puts it in the folder's new space before that arrives.
+        b.edit { $0.editSpace("One") { $0.folders?[0].bookmarkIDs.removeLast() } }
+        a.clock = b.clock + 10
+        a.sync(); a.syncLater()
+        #expect(a.library.titles(inFolder: "F", of: "Two") == ["f", "new"])
+        b.sync(); a.sync(); b.sync()
+        for (n, mac) in [("a", a), ("b", b)] {
+            #expect(mac.library.titles(inFolder: "F", of: "Two") == ["f"], "\(n)")
+            #expect(Set(mac.library.urls(in: "One")) == ["o", "new"], "\(n)")
+        }
+    }
+
+    /// `folderRemoved`: the folder is removed there with the page it shows, not moved back.
+    @Test(arguments: [false, true]) func aPageWaitingForAFolderThatIsMovedBackOrRemovedStays(folderRemoved: Bool) {
+        let page = Sample.page("f")
+        let (cloud, a, b) = twoMacs(oneAndTwo([BookmarkFolder(name: "F", bookmarkIDs: [page.id])], [page]))
+        a.edit { $0.moveFolder("F", from: "One", to: "Two") }
+        b.edit { $0.pin(Sample.page("new"), inFolder: "F", of: "One") }
+        // A sends the folder and its page, then reads B's new page, which waits; then A changes the folder again.
+        a.send()
+        b.send()
+        a.fetch()
+        #expect(a.library.titles(inFolder: "F", of: "Two") == ["f"])
+        if folderRemoved {
+            a.edit { $0.editSpace("Two") { $0.folders = []; $0.bookmarks.removeAll { $0.id == page.id } } }
+        } else {
+            a.edit { $0.moveFolder("F", from: "Two", to: "One") }
+        }
+        a.edit { $0.editSpace("Two") { $0.icon = "star" } }
+        a.sync(); b.sync(); a.sync(); b.sync()
+        #expect(cloud.records.values.filter { $0.type == SyncBody.pageType }.count == (folderRemoved ? 3 : 4))
+        for (n, mac) in [("a", a), ("b", b)] {
+            #expect(Set(mac.library.urls(in: "One")) == (folderRemoved ? ["o", "new"] : ["o", "f", "new"]), "\(n)")
+            #expect(mac.library.titles(inFolder: "F", of: "One") == (folderRemoved ? [] : ["f", "new"]), "\(n)")
+        }
+    }
+
+    @Test func aPictureIconStaysOnAPageAndAFolderThatWaited() throws {
+        let page = Sample.page("f"), folder = BookmarkFolder(name: "F", bookmarkIDs: [page.id])
+        let (cloud, a, b) = twoMacs(oneAndTwo([folder, BookmarkFolder(name: "Inner", parentID: folder.id)], [page]))
+        let picture = "image:\(UUID().uuidString).png", folderPicture = "image:\(UUID().uuidString).png"
+        b.edit { $0.editSpace("One") { space in
+            if let i = space.bookmarks.firstIndex(where: { $0.title == "f" }) { space.bookmarks[i].icon = picture }
+            if let i = space.folders?.firstIndex(where: { $0.name == "Inner" }) { space.folders?[i].icon = folderPicture }
+        } }
+        // A moves the folder; B then renames the page and folds the folder inside, before that arrives.
+        a.edit { $0.moveFolder("F", from: "One", to: "Two") }
+        b.clock = a.clock + 5
+        b.edit { $0.editSpace("One") { space in
+            if let i = space.bookmarks.firstIndex(where: { $0.title == "f" }) { space.bookmarks[i].title = "renamed" }
+            if let i = space.folders?.firstIndex(where: { $0.name == "Inner" }) { space.folders?[i].isOpen = false }
+        } }
+        b.sync()
+        a.clock = b.clock
+        a.sync(); b.sync()
+        #expect(b.library.space(named: "Two")?.folders?.map(\.name) == ["F"] && b.library.titles(inFolder: "F", of: "Two").isEmpty)
+        // Zigzag quits on B while they wait.
+        let again = FakeMac(cloud, b.library, clock: b.clock, state: try saved(b.session.state))
+        a.syncLater(); again.sync()
+        let two = again.library.space(named: "Two")
+        #expect(again.library.titles(inFolder: "F", of: "Two") == ["renamed"])
+        #expect(two?.bookmarks.first { $0.title == "renamed" }?.icon == picture)
+        #expect(two?.folders?.first { $0.name == "Inner" }?.icon == folderPicture)
+        #expect(again.session.state.waitingPictures.isEmpty)
+        #expect(a.library.space(named: "Two")?.bookmarks.allSatisfy { $0.icon == nil } == true)
+    }
+
+    @Test func aFoldersSpaceIsItsOutermostFoldersAndALoopHasOne() {
+        let ids = (0..<4).map { _ in UUID() }.sorted { $0.uuidString < $1.uuidString }
+        let one = UUID(), two = UUID()
+        func folder(_ space: UUID, in parent: UUID?) -> SyncFolder {
+            SyncFolder(name: "", icon: nil, isOpen: true, space: space, parent: parent, position: "", live: nil)
+        }
+        #expect(SyncMapping.folderSpaces([ids[0]: folder(one, in: ids[1]), ids[1]: folder(one, in: ids[2]), ids[2]: folder(two, in: nil)])
+            == [ids[0]: two, ids[1]: two, ids[2]: two])
+        // Two folders each inside the other, and one inside them.
+        #expect(SyncMapping.folderSpaces([ids[1]: folder(one, in: ids[2]), ids[2]: folder(two, in: ids[1]), ids[0]: folder(two, in: ids[2])])
+            == [ids[0]: one, ids[1]: one, ids[2]: one])
+        // Its folder isn't here: its own space.
+        #expect(SyncMapping.folderSpaces([ids[0]: folder(one, in: ids[3])]) == [ids[0]: one])
     }
 
     @Test func aSplitReadBeforeItsPagesIsKept() throws {
@@ -3123,12 +3650,14 @@ extension SyncTests {
 // MARK: - Zigzag's own sync, on a stand-in for iCloud
 
 extension SyncTests {
-    /// An `ICloudSync` on `fake`, with settings and a State.json of its own; `done` turns it off and clears them.
-    private func makeSync(_ fake: FakeICloud) -> (sync: ICloudSync, done: () -> Void) {
+    /// An `ICloudSync` on `fake`, with settings and a State.json of its own (`state`, if it synced before); `done` turns
+    /// it off and clears them. `host`: the library it syncs, `fake`'s unless given.
+    private func makeSync(_ fake: FakeICloud, host: SyncHost? = nil, state: SyncState? = nil) -> (sync: ICloudSync, done: () -> Void) {
         let suite = "SyncTests.icloud.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("SyncTests-\(UUID().uuidString).json")
-        let sync = ICloudSync(cloud: fake, host: fake.host, defaults: defaults, stateFile: file)
+        if let state { SyncStateFile(url: file).saveNow(state) }
+        let sync = ICloudSync(cloud: fake, host: host ?? fake.host, defaults: defaults, stateFile: file)
         sync.backUpFirst = { file }
         return (sync, {
             if sync.isOn { sync.turnOff() }
@@ -3152,6 +3681,37 @@ extension SyncTests {
         cloud.records.values.filter { $0.type == SyncBody.pageType }.compactMap { record in
             if case .page(let page) = SyncBody.decode(type: record.type, payload: record.payload) { page.url.lastPathComponent } else { nil }
         }.sorted()
+    }
+
+    @Test func aPageThatShowsOnlyAsZigzagQuitsIsSavedInTheLibrary() throws {
+        let library = Library.shared, before = library.snapshot
+        defer { library.restore(before); library.flush() }
+        // iCloud has a page in the folder that's still in One, where the folder was: it waits.
+        let page = Sample.page("f"), waits = Sample.page("waits", "Waits \(UUID().uuidString)")
+        let folder = BookmarkFolder(name: "F", bookmarkIDs: [page.id])
+        let one = Sample.space("One", [Sample.page("o")]), two = Sample.space("Two", [Sample.page("t"), page], folders: [folder])
+        var contents = library.contents
+        contents.spaces += [one, two]
+        library.replaceContents(contents)
+        var state = SyncState()
+        state.merged = true
+        state.base = SyncMapping.export(AppSyncHost().read(), previous: [:], aliases: SyncAliases()).items
+        state.base[SyncName.page(waits.id)] = SyncItem(.page(SyncPage(url: waits.url, title: waits.title, icon: nil, space: one.id, parent: folder.id, position: "i")),
+                                                       modified: Date())
+        let (sync, done) = makeSync(FakeICloud(FakeCloud(), library: Sample.library([])), host: AppSyncHost(), state: state)
+        defer { done() }
+        sync.turnOn()
+        // The folder is removed here, and Zigzag quits before sync has looked.
+        contents = library.contents
+        if let i = contents.spaces.firstIndex(where: { $0.id == two.id }) {
+            contents.spaces[i].folders = nil
+            contents.spaces[i].bookmarks.removeAll { $0.id == page.id }
+        }
+        library.replaceContents(contents)
+        #expect(library.bookmark(waits.id) == nil)
+        sync.saveNow()
+        #expect(library.spaceID(ofBookmark: waits.id) == one.id)
+        #expect(try String(contentsOf: Paths.library, encoding: .utf8).contains(waits.title))
     }
 
     /// A Mac already syncing, and one that turns sync on from Settings.
@@ -3356,6 +3916,121 @@ extension SyncTests {
         a.turnOn()
         #expect(await settled { isSynced(a) && !cloud.records.isEmpty })
         #expect(pages(cloud) == ["a", "b"])
+    }
+
+    /// A full iCloud can still be read, so each try reads and is then refused: the waits double all the same, and the
+    /// line keeps saying it's full until what waited has gone up.
+    @Test func aFullICloudWaitsLongerEachTimeAndSaysSoUntilThereIsRoom() async throws {
+        let cloud = FakeCloud()
+        let fake = FakeICloud(cloud, library: Sample.library([Sample.space("Personal", [Sample.page("a")])]))
+        let (sync, done) = makeSync(fake)
+        defer { done() }
+        let waits = Waits()
+        sync.retry.jitter = { 1 }
+        sync.retry.schedule = { [waits] delay, work in
+            waits.delays.append(delay)
+            waits.pending = work
+            return { [weak waits] in waits?.pending = nil }
+        }
+        sync.turnOn()
+        #expect(await settled { isSynced(sync) })
+        #expect(waits.delays.isEmpty)
+
+        cloud.isFull = true
+        let engine = try #require(fake.engines.last)
+        fake.host.library.editSpace("Personal") { $0.bookmarks.append(Sample.page("b")) }
+        engine.session.localChanged()
+        for _ in 0..<3 {
+            await sync.catchUp()
+            #expect(sync.status == .full)
+        }
+        #expect(waits.delays == [30, 60, 120])
+        #expect(sync.details.refused == 1 && sync.details.waiting == 1)
+
+        // Taken back here, it's no longer refused.
+        fake.host.library.editSpace("Personal") { $0.bookmarks.removeLast() }
+        engine.session.localChanged()
+        #expect(sync.details.refused == 0)
+        fake.host.library.editSpace("Personal") { $0.bookmarks.append(Sample.page("c")) }
+        engine.session.localChanged()
+
+        // Room made: the next try goes through, and only then is it synced.
+        cloud.isFull = false
+        await sync.catchUp()
+        #expect(isSynced(sync), "\(sync.status)")
+        #expect(pages(cloud) == ["a", "c"])
+        #expect(!sync.retry.isWaiting && sync.retry.failures == 0)
+    }
+
+    /// CKSyncEngine says a fetch ended whether iCloud answered or not: one it didn't isn't a sync, and leaves what was
+    /// said before.
+    @Test func aFetchICloudNeverAnswersIsntASync() async throws {
+        let cloud = FakeCloud()
+        let fake = FakeICloud(cloud, library: Sample.library([Sample.space("Personal", [Sample.page("a")])]))
+        let (sync, done) = makeSync(fake)
+        defer { done() }
+        sync.turnOn()
+        #expect(await settled { isSynced(sync) })
+        let engine = try #require(fake.engines.last), last = sync.details.lastSynced
+        #expect(last != nil)
+        engine.fetchUnanswered()
+        #expect(sync.status == .synced(last) && sync.details.lastSynced == last)
+        engine.failing = 1
+        await sync.catchUp()
+        #expect(sync.status == .offline)
+        engine.fetchUnanswered()
+        #expect(sync.status == .offline && sync.details.lastSynced == last)
+        #expect(sync.retry.failures == 1 && sync.retry.isWaiting)
+        await sync.catchUp()
+        #expect(isSynced(sync) && !sync.retry.isWaiting)
+        #expect(sync.details.lastSynced != last)
+    }
+
+    /// Turned off while iCloud is still being asked about the account: its answer, or its failure, says nothing any more.
+    @Test func turningSyncOffWhileItConnectsLeavesNothingBehind() async throws {
+        for answer in [CKAccountStatus.noAccount, .couldNotDetermine, nil] {
+            let fake = FakeICloud(FakeCloud(), library: Sample.library([Sample.space("Personal", [Sample.page("a")])]))
+            let (sync, done) = makeSync(fake)
+            defer { done() }
+            var asked = false
+            fake.whileAsked = {
+                sync.turnOff()
+                asked = true
+                if answer == nil { throw CKError(.networkUnavailable) }
+            }
+            if let answer { fake.status = answer }
+            sync.turnOn()
+            #expect(await settled { asked })
+            try await Task.sleep(for: .milliseconds(50))
+            #expect(!sync.isOn && sync.status == .off, "\(sync.status)")
+            #expect(!sync.retry.isWaiting)
+        }
+    }
+
+    /// iCloud busy or out of reach: the library is still there, so sync and its Remove from iCloud… button stay as
+    /// they were, on or off. One already gone counts as removed.
+    @Test func aRemovalICloudRefusesLeavesSyncAsItWas() async throws {
+        let cloud = FakeCloud()
+        let fake = FakeICloud(cloud, library: Sample.library([Sample.space("Personal", [Sample.page("a")])]))
+        let (sync, done) = makeSync(fake)
+        defer { done() }
+        sync.turnOn()
+        #expect(await settled { isSynced(sync) })
+        fake.removeError = CKError(.zoneBusy)
+        #expect(!(await sync.removeFromICloud()))
+        #expect(sync.isOn && sync.hasCopy && !cloud.records.isEmpty)
+        #expect(await settled { isSynced(sync) }, "\(sync.status)")
+
+        sync.turnOff()
+        fake.removeError = CKError(.networkUnavailable)
+        #expect(!(await sync.removeFromICloud()))
+        #expect(!sync.isOn && sync.hasCopy && sync.status == .off)
+        #expect(SyncSettingsRows.describe(sync.status, hasCopy: sync.hasCopy).action != nil)
+
+        fake.removeError = CKError(.userDeletedZone)
+        #expect(await sync.removeFromICloud())
+        #expect(!sync.hasCopy)
+        #expect(ICloudSync.notRemovedText(CKError(.notAuthenticated)) != ICloudSync.notRemovedText(CKError(.zoneBusy)))
     }
 }
 

@@ -105,9 +105,9 @@ struct DialogPasswordFixesTests {
 
     // MARK: Page dialogs
 
-    /// Waits up to two seconds for `condition`, running the main run loop.
-    private func until(_ condition: () -> Bool) async throws {
-        let deadline = Date().addingTimeInterval(2)
+    /// Waits up to `seconds` for `condition`, running the main run loop.
+    private func until(_ seconds: TimeInterval = 2, _ condition: () -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(seconds)
         while !condition(), Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
     }
 
@@ -171,6 +171,253 @@ struct DialogPasswordFixesTests {
             if case .left = result {} else { Issue.record("expected no answer, got \(result)") }
         }
         #expect(!PageDialogSheet.isUp(on: page))
+    }
+
+    private final class Said { var answer: PageDialogSheet.Result? }
+
+    /// A page's dialog up over its page, the keyboard still on the page.
+    private func withDialog(message: String = "Hello", fields: [PageDialogSheet.Field] = [], offersBlock: Bool = false,
+                            choices: [PageDialogSheet.Choice] = [], remember: String? = nil,
+                            _ body: (NSWindow, PageDialogSheet, Said) async throws -> Void) async throws {
+        let window = testWindow(), page = WKWebView(frame: NSRect(x: 0, y: 0, width: 800, height: 600)), said = Said()
+        defer { window.close() }
+        window.contentView?.addSubview(page)
+        let asking = Task { said.answer = await PageDialogSheet.ask(in: window, title: "example.com says", message: message, fields: fields, showsCancel: true,
+                                                                    offersBlock: offersBlock, page: page, choices: choices, remember: remember) }
+        try await until { PageDialogSheet.isUp(on: page) }
+        let sheet = try #require(page.subviews.first { $0 is PageDialogSheet } as? PageDialogSheet)
+        // The sheet gives its first field the keyboard a moment after it comes up.
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(window.makeFirstResponder(page))
+        try await body(window, sheet, said)
+        PageDialogSheet.cancel(for: page)
+        await asking.value
+    }
+
+    /// Return, Continue or a double-click meant for the page sends no certificate: none counts in the question's first
+    /// half second, and a held Return never does.
+    @Test func aReturnMeantForThePageSendsNoCertificate() async throws {
+        try await withDialog(choices: [.init(title: "Work ID", detail: ""), .init(title: "Home ID", detail: "")], remember: "Always") { window, sheet, said in
+            let enter = try NSEvent.key(36, typed: "\r", in: window)
+            let held = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                                                     characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: true, keyCode: 36))
+            let rows = sheet.selfAndDescendants(of: InteractiveView.self).filter { $0.accessibilityRole() == .radioButton }
+            let go = try #require(sheet.selfAndDescendants(of: DialogButtons.self).first?.trailing.last)
+            sheet.shownAt = Date()
+            #expect(sheet.handle(enter, in: window) == nil)
+            try #require(rows.last).onDoubleClick?()
+            _ = go.accessibilityPerformPress()
+            sheet.shownAt = Date(timeIntervalSinceNow: -1)
+            #expect(sheet.handle(held, in: window) == nil)
+            try await Task.sleep(for: .milliseconds(50))
+            try #require(said.answer == nil, "sent unread")
+            #expect(sheet.handle(enter, in: window) == nil)
+            try await until { said.answer != nil }
+            guard case .chose(let index, _)? = said.answer else { Issue.record("no certificate sent"); return }
+            #expect(index == 1)
+        }
+    }
+
+    /// `body` with Full Keyboard Access on: Tab reaches buttons.
+    private func withKeyboardAccess(_ body: () throws -> Void) rethrows {
+        let access = InteractiveView.debugKeyboardAccess
+        InteractiveView.debugKeyboardAccess = true
+        defer { InteractiveView.debugKeyboardAccess = access }
+        try body()
+    }
+
+    /// Return on the button with the focus ring is that button's, in a page's dialog; on the page it answers OK.
+    @Test func returnPressesThePageDialogsFocusedButton() async throws {
+        for cancels in [true, false] {
+            try await withDialog(offersBlock: true) { window, sheet, said in
+                let enter = try NSEvent.key(36, typed: "\r", in: window)
+                let row = try #require(sheet.selfAndDescendants(of: DialogButtons.self).first)
+                try withKeyboardAccess {
+                    let block = try #require(row.leading.first), cancel = try #require(row.trailing.first)
+                    guard cancels else { #expect(sheet.handle(enter, in: window) == nil); return }
+                    for button in [block, cancel] {
+                        #expect(window.makeFirstResponder(button))
+                        #expect(sheet.handle(enter, in: window) === enter, "\(button.title)")
+                    }
+                    // Handed on, it presses Cancel.
+                    window.firstResponder?.keyDown(with: enter)
+                }
+                try await until { said.answer != nil }
+                switch said.answer {
+                case .cancelled: #expect(cancels)
+                case .confirmed: #expect(!cancels)
+                default: Issue.record("\(String(describing: said.answer))")
+                }
+            }
+        }
+    }
+
+    /// Typing with a page's dialog up doesn't reach the page underneath, with the keyboard on the page or on a button,
+    /// which takes only Space. Shortcuts and F12 go on, and the dialog's own field takes what's typed in it.
+    @Test func typingStaysOutOfThePageUnderADialog() async throws {
+        let menu = NSApp.mainMenu ?? NSMenu(), hadMenu = NSApp.mainMenu != nil
+        if !hadMenu { NSApp.mainMenu = menu }
+        // No layout has this key, so nothing else answers to it.
+        let item = NSMenuItem(title: "", action: nil, keyEquivalent: "\u{E123}")
+        item.keyEquivalentModifierMask = .option
+        menu.addItem(item)
+        defer {
+            menu.removeItem(item)
+            if !hadMenu { NSApp.mainMenu = nil }
+        }
+        try await withDialog(fields: [.init(placeholder: "Name")]) { window, sheet, _ in
+            let typed: [(UInt16, NSEvent.ModifierFlags, String)] = [(0, [], "a"), (51, [], "\u{7f}"), (125, [], "\u{F701}"), (37, .option, "\u{E124}")]
+            let shortcuts: [(UInt16, NSEvent.ModifierFlags, String)] = [(13, .command, "w"), (111, [], "\u{F70F}"), (37, .option, "\u{E123}")]
+            let space = try NSEvent.key(49, typed: " ", in: window)
+            @MainActor func check(_ place: String) throws {
+                for (code, modifiers, text) in typed {
+                    let event = try NSEvent.key(code, modifiers, typed: text, in: window)
+                    #expect(sheet.handle(event, in: window) == nil, "key \(code) on \(place)")
+                }
+                for (code, modifiers, text) in shortcuts {
+                    let event = try NSEvent.key(code, modifiers, typed: text, in: window)
+                    #expect(sheet.handle(event, in: window) === event, "key \(code) on \(place)")
+                }
+            }
+            try check("the page")
+            #expect(sheet.handle(space, in: window) == nil)
+            try withKeyboardAccess {
+                #expect(window.makeFirstResponder(try #require(sheet.selfAndDescendants(of: DialogButtons.self).first?.trailing.first)))
+                try check("Cancel")
+                #expect(sheet.handle(space, in: window) === space)
+            }
+            #expect(window.makeFirstResponder(try #require(sheet.selfAndDescendants(of: FilledField.self).first).field))
+            for (code, modifiers, text) in typed {
+                let event = try NSEvent.key(code, modifiers, typed: text, in: window)
+                #expect(sheet.handle(event, in: window) === event, "key \(code) in the field")
+            }
+        }
+    }
+
+    /// Tab from the page goes into its dialog and round what's there, never back out.
+    @Test func tabGoesRoundAPageDialog() async throws {
+        try await withDialog(fields: [.init(placeholder: "Name"), .init(placeholder: "Password", secure: true)], offersBlock: true) { window, sheet, _ in
+            let row = try #require(sheet.selfAndDescendants(of: DialogButtons.self).first)
+            let stops: [NSView] = sheet.selfAndDescendants(of: FilledField.self).map(\.field) + row.onScreenOrder
+            let tab = try NSEvent.key(48, typed: "\t", in: window), back = try NSEvent.key(48, .shift, typed: "\u{19}", in: window)
+            @MainActor func reached(_ event: NSEvent) -> NSView? {
+                #expect(sheet.handle(event, in: window) == nil)
+                let view = window.firstResponder as? NSView
+                return (view as? NSTextView).flatMap { $0.isFieldEditor ? $0.delegate as? NSView : nil } ?? view
+            }
+            try withKeyboardAccess {
+                try #require(stops.count == 5)
+                for stop in stops + [stops[0]] { #expect(reached(tab) === stop) }
+                #expect(reached(back) === stops[4])
+            }
+        }
+    }
+
+    /// The same in Save password?: Never and Not Now take their own Return, the username field's saves.
+    @Test func returnPressesTheSavePromptsFocusedButton() throws {
+        let (controller, done) = BookmarkStoreTests.window()
+        defer { SavePasswordPrompt.debugClose(); done() }
+        let space = Library.shared.spaces[0].id, tab = Tab(url: nil, spaceID: space)
+        controller.tabManager.adopt([tab], in: space)
+        controller.tabManager.select(tab)
+        // Saves nothing, whatever answers it.
+        SavePasswordPrompt.debugPreview(in: controller)
+        let window = try #require(controller.window)
+        let prompt = try #require(controller.promptOverlay.subviews.compactMap { $0 as? SavePasswordPrompt }.first)
+        prompt.isHidden = false
+        let enter = try NSEvent.key(36, typed: "\r", in: window)
+        let row = try #require(prompt.selfAndDescendants(of: DialogButtons.self).first)
+        try withKeyboardAccess {
+            for button in [try #require(row.leading.first), try #require(row.trailing.first)] {
+                #expect(window.makeFirstResponder(button))
+                #expect(prompt.handle(enter) === enter, "\(button.title)")
+            }
+        }
+        #expect(window.makeFirstResponder(try #require(prompt.selfAndDescendants(of: FilledField.self).first).field))
+        #expect(prompt.handle(enter) == nil)
+    }
+
+    /// A message of up to 12 lines shows whole. A longer one scrolls to its end, and stops partway through a line so
+    /// it's seen to go on; the buttons stay on the page.
+    @Test func aLongPageMessageScrolls() async throws {
+        for count in [1, 12, 13, 40] {
+            try await withDialog(message: (1...count).map { "Line \($0)" }.joined(separator: "\n")) { _, sheet, _ in
+                sheet.layoutSubtreeIfNeeded()
+                let scroll = try #require(sheet.selfAndDescendants(of: NSScrollView.self).first), text = try #require(scroll.documentView)
+                let shown = scroll.contentView.bounds.height, line = text.frame.height / CGFloat(count)
+                let row = try #require(sheet.selfAndDescendants(of: DialogButtons.self).first)
+                #expect(sheet.bounds.contains(row.convert(row.bounds, to: sheet)), "\(count) lines")
+                guard count > 12 else { #expect(shown == text.frame.height, "\(count) lines"); return }
+                #expect(shown > line * 11 && shown < line * 12, "\(count) lines: \(shown)")
+                text.scrollToVisible(NSRect(x: 0, y: text.frame.height - 1, width: 1, height: 1))
+                #expect(scroll.contentView.bounds.maxY == text.frame.height, "\(count) lines")
+            }
+        }
+    }
+
+    // MARK: What VoiceOver says
+
+    /// A page's dialog, a confirmation and a form each say their words as they come up, a dialog not again with its tab.
+    @Test func voiceOverReadsASheetOnce() async throws {
+        var heard: [String] = []
+        let listening = Announcement.debugPosted.observe { heard.append($0) }
+        defer { listening.cancel() }
+        try await withDialog(message: "Delete 3 files?") { window, sheet, _ in
+            let page = try #require(sheet.superview)
+            page.removeFromSuperview()
+            window.contentView?.addSubview(page)
+            #expect(heard.filter { $0 == Words.sentences("example.com says", "Delete 3 files?") }.count == 1, "\(heard)")
+        }
+        let window = testWindow(), host = try #require(window.contentView)
+        defer { window.close() }
+        ConfirmSheet.show(in: host, title: "Read aloud?", message: "Once.", confirmTitle: "OK") { _ in }
+        #expect(heard.last == Words.sentences("Read aloud?", "Once."))
+        FormSheet.show(in: host, title: "Read a Form", message: "Once too.", rows: [], confirmTitle: "OK") { _ in }
+        #expect(heard.last == Words.sentences("Read a Form", "Once too."))
+    }
+
+    /// A site's question, with the lines under it, and Save password? are read as they slide in, not again as their tab
+    /// comes back; a script's notice as it starts and as it ends.
+    @Test func voiceOverReadsAQuestionOverThePageOnce() async throws {
+        let server = try LocalPageServer { _, _ in LocalPageServer.Reply.html("<!doctype html><title>page</title>") }
+        let site = try await server.start()
+        defer { server.stop() }
+        let (controller, done) = BookmarkStoreTests.window()
+        defer { SavePasswordPrompt.debugClose(); done() }
+        let space = Library.shared.spaces[0].id, tabs = (0..<2).map { _ in Tab(url: nil, spaceID: space) }
+        controller.tabManager.adopt(tabs, in: space)
+        controller.tabManager.select(tabs[0])
+        _ = tabs[0].load(site)
+        let page = tabs[0].ensureWebView()
+        try await until(5) { !page.isLoading && page.title == "page" }
+        var heard: [String] = []
+        let listening = Announcement.debugPosted.observe { heard.append($0) }
+        defer { listening.cancel() }
+        /// It's up, goes behind with its tab and comes back, and said `words` once.
+        func check(_ words: String, isUp: () -> Bool) async throws {
+            try await until(5, isUp)
+            controller.tabManager.select(tabs[1])
+            try await until(5) { !isUp() }
+            controller.tabManager.select(tabs[0])
+            try await until(5, isUp)
+            #expect(isUp())
+            #expect(heard.filter { $0 == words }.count == 1, "\(heard)")
+        }
+        let name = try #require(site.host()), files = "resume.pdf\nphoto.jpg"
+        let asked = Task { await PermissionPrompt.ask(host: name, what: "", symbol: "arrow.up.doc", in: controller, tab: tabs[0], title: "Upload these files",
+                                                      detail: files, showsEveryLine: true) }
+        try await check(Words.sentences("\(name): Upload these files?", files)) { PermissionPrompt.isShowing(in: controller) }
+        PermissionPrompt.debugAnswer(nil, in: controller)
+        _ = await asked.value
+        SavePasswordPrompt.debugPreview(in: controller)
+        let offer = try #require(controller.promptOverlay.subviews.compactMap { $0 as? SavePasswordPrompt }.first)
+        try await check(Words.sentences(String(localized: "Save password?"), "example.com")) { !offer.isHidden }
+        SavePasswordPrompt.debugClose()
+        let running = ScriptNotice(script: "resize.sh", state: .running), failed = ScriptNotice(script: "resize.sh", state: .failed("No such file."))
+        let card = NoticeCard.show(running, tab: tabs[0], in: controller)
+        try await until(5) { !card.isHidden }
+        #expect(card.say(failed))
+        #expect(heard.filter { $0.contains("resize.sh") } == [running.title, Words.sentences(failed.title, "No such file.")], "\(heard)")
     }
 
     /// A site's sign-in has its fields as tall as every other form's.

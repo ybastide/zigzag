@@ -201,8 +201,8 @@ enum WebAppInstaller {
         start(bundle, of: app) { present(.launchFailed, for: app) }
     }
 
-    /// Starts the small app again after it was quit, for `window`, which stays open. It waits for the one that quit to end,
-    /// as `launch` does, and starts behind, as the window is in front already.
+    /// Starts the small app again for `window`, which is open: after it was quit, or after Zigzag's own restart. It waits for
+    /// the one that quit to end, as `launch` does, and starts behind.
     static func relaunch(for window: WebAppWindowController, attempt: Int = 0) {
         let app = window.app
         guard WebAppWindowController.controller(for: app.id) === window else { return }
@@ -284,8 +284,8 @@ enum WebAppInstaller {
             let picture = found ?? FaviconStore.shared.cachedIcon(for: app.url)?.cgImage(forProposedRect: nil, context: nil, hints: nil)
             done(WebAppIcon.render(picture, name: app.name).flatMap(WebAppIcon.icns(from:)))
         }
-        let proxies = Profiles.shared.profile(forSpace: WebAppWindowController.space(for: app)).store.proxyConfigurations
-        Task { settle(await WebAppIconFinder.look(facts: WebAppIcon.PageFacts(), url: app.url, proxies: proxies).picture) }
+        let route = ProfileProxy.pageFetchRoute(in: Profiles.shared.profile(forSpace: WebAppWindowController.space(for: app)).store, for: app.url)
+        Task { settle(await WebAppIconFinder.look(facts: WebAppIcon.PageFacts(), url: app.url, route: route).picture) }
         DispatchQueue.main.asyncAfter(deadline: .now() + WebAppIconWell.patience) { settle(nil) }
     }
 

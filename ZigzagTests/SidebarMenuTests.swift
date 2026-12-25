@@ -51,9 +51,9 @@ struct SidebarMenuTests {
 
     // MARK: The drawn menu
 
-    private func host() -> (NSWindow, NSView) {
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 600), styleMask: [.titled], backing: .buffered, defer: true)
-        let content = NSView(frame: NSRect(x: 0, y: 0, width: 800, height: 600))
+    private func host(width: CGFloat = 800) -> (NSWindow, NSView) {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: 600), styleMask: [.titled], backing: .buffered, defer: true)
+        let content = NSView(frame: NSRect(x: 0, y: 0, width: width, height: 600))
         window.contentView = content
         let anchor = NSView(frame: NSRect(x: 200, y: 20, width: 26, height: 26))
         content.addSubview(anchor)
@@ -145,6 +145,59 @@ struct SidebarMenuTests {
         #expect(MenuPanel.current == nil)
     }
 
+    /// Before anything is lit, Home and End still go to their own ends, past the dimmed items there.
+    @Test func homeAndEndGoToTheirEndsOfAMenuJustOpened() throws {
+        let (window, anchor) = host()
+        var picked: String?
+        let dimmed: [MenuPanel.Entry] = [.item(MenuPanel.Item(title: "Off", isEnabled: false) {})]
+        let list = dimmed + entries { picked = $0 } + dimmed
+        let menu = try #require(MenuPanel.show(list, from: anchor, placement: .aboveTrailing))
+        #expect(menu.handleKey(key(115, in: window)))
+        #expect(menu.highlightedIndex == 1)
+        menu.close(animated: false)
+        let again = try #require(MenuPanel.show(list, from: anchor, placement: .aboveTrailing))
+        defer { again.close(animated: false) }
+        #expect(again.handleKey(key(119, in: window)))
+        #expect(again.highlightedIndex == 3)
+        #expect(again.handleKey(key(36, "\r", in: window)))
+        #expect(picked == "New Space")
+    }
+
+    @Test func keysGoOnPastAPointerLeftStill() throws {
+        let window = NSWindow(contentRect: NSRect(x: -6000, y: 200, width: 800, height: 300), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let anchor = NSView(frame: NSRect(x: 100, y: 250, width: 28, height: 28))
+        window.contentView?.addSubview(anchor)
+        window.orderBack(nil)
+        var pointer = NSPoint.zero
+        let held = InteractiveView.heldButtons
+        InteractiveView.debugPointerInWindow = { pointer }
+        InteractiveView.heldButtons = { 0 }
+        defer {
+            InteractiveView.debugPointerInWindow = nil
+            InteractiveView.heldButtons = held
+            window.close()
+        }
+        let menu = try #require(MenuPanel.show(numbered(40), from: anchor, placement: .at(NSPoint(x: 100, y: 290))))
+        defer { menu.close(animated: false) }
+        /// What AppKit does once rows have moved or the pointer has.
+        func lookUnderPointer() { rows(menu).forEach { $0.updateTrackingAreas() } }
+        let frame = menu.convert(menu.bounds, to: nil)
+        pointer = NSPoint(x: frame.midX, y: frame.midY)
+        lookUnderPointer()
+        let first = try #require(menu.highlightedIndex)
+        for step in 1...20 {
+            #expect(menu.handleKey(key(125, in: window)))
+            lookUnderPointer()
+            #expect(menu.highlightedIndex == first + step)
+        }
+        // The pointer moves two rows down: the item under it lights.
+        pointer.y -= menu.rowHeight * 2
+        lookUnderPointer()
+        let lit = rows(menu)[try #require(menu.highlightedIndex)]
+        #expect(lit.bounds.contains(lit.convert(pointer, from: nil)))
+    }
+
     @Test func aButtonsMenuOpensInwardFromTheRightHalf() throws {
         let (_, left) = host()
         let leftMenu = try #require(MenuPanel.show(entries { _ in }, from: left))
@@ -163,6 +216,121 @@ struct SidebarMenuTests {
         #expect(frame.maxX <= 800)
     }
 
+    // MARK: Long titles
+
+    private let longTitle = String(repeating: "A page's title that goes on ", count: 8)
+
+    private func rows(_ menu: MenuPanel) -> [NSView] { (menu.accessibilityChildren() ?? []).compactMap { $0 as? NSView } }
+
+    @Test func aLongTitleIsCutShortAndSubmenusStayBesideIt() throws {
+        let (window, anchor) = host(width: 1200)
+        let inside: [MenuPanel.Entry] = [.item(MenuPanel.Item(title: longTitle, symbol: "globe") {})]
+        // Sixty letters still fit.
+        let sixty = "The quick brown fox jumps over the lazy dog and runs away on"
+        let menu = try #require(MenuPanel.show([.item(MenuPanel.Item(title: sixty, symbol: "globe") {}),
+                                                .item(MenuPanel.Item(title: longTitle, symbol: "folder", submenu: inside) {})], from: anchor))
+        defer { menu.close(animated: false) }
+        let frame = menu.convert(menu.bounds, to: nil)
+        #expect(frame.width > Tokens.Metric.menuTitleWidth && frame.width < Tokens.Metric.menuTitleWidth + 100)
+        #expect(rows(menu).map(\.toolTip) == [nil, longTitle])
+        menu.debugOpenSubmenu(longTitle)
+        let sub = try #require(menu.openSubmenu)
+        #expect(sub.convert(sub.bounds, to: nil).minX >= frame.maxX)
+        #expect(sub.convert(sub.bounds, to: nil).maxX <= 1200)
+        _ = window
+    }
+
+    @Test func aMenuIsNeverWiderThanItsWindow() throws {
+        let (window, anchor) = host(width: 360)
+        anchor.frame.origin.x = 20
+        let long: [MenuPanel.Entry] = [.item(MenuPanel.Item(title: longTitle, submenu: [.item(MenuPanel.Item(title: longTitle) {})]) {})]
+        let menu = try #require(MenuPanel.show(entries { _ in }, from: anchor))
+        defer { menu.close(animated: false) }
+        // Opened short, then given a long title.
+        menu.update(long)
+        menu.debugOpenSubmenu(longTitle)
+        let again = try #require(menu.openSubmenu)
+        for panel in [menu, again] {
+            let frame = panel.convert(panel.bounds, to: nil)
+            #expect(frame.minX >= 0 && frame.maxX <= 360)
+        }
+        menu.close(animated: false)
+        let opened = try #require(MenuPanel.show(long, from: anchor))
+        defer { opened.close(animated: false) }
+        let frame = opened.convert(opened.bounds, to: nil)
+        #expect(frame.minX >= 0 && frame.maxX <= 360)
+        _ = window
+    }
+
+    // MARK: Windows partly off the screen
+
+    /// Runs `body` with one screen for the menus: its frame, and the part clear of the Dock, both in `window`'s terms.
+    private func withScreen(_ frame: NSRect, clear: NSRect, for window: NSWindow, _ body: () throws -> Void) rethrows {
+        let saved = MenuPanel.screens
+        defer { MenuPanel.screens = saved }
+        let screen = (frame: window.convertToScreen(frame), visible: window.convertToScreen(clear))
+        MenuPanel.screens = { [screen] }
+        try body()
+    }
+
+    private func numbered(_ count: Int, submenu: [MenuPanel.Entry]? = nil) -> [MenuPanel.Entry] {
+        (1...count).map { .item(MenuPanel.Item(title: "Item \($0)", submenu: submenu) {}) }
+    }
+
+    @Test func aMenuStaysOnTheScreenWhenItsWindowDoesnt() throws {
+        let (window, anchor) = host()
+        // The window's bottom 200 points and its right 300 are off the screen.
+        let screen = NSRect(x: -400, y: 200, width: 900, height: 800)
+        try withScreen(screen, clear: screen, for: window) {
+            let menu = try #require(MenuPanel.show(numbered(8, submenu: numbered(12)), from: anchor, placement: .at(NSPoint(x: 460, y: 330))))
+            defer { menu.close(animated: false) }
+            var frame = menu.convert(menu.bounds, to: nil)
+            #expect(screen.contains(frame))
+            // Only as far up as it must go.
+            #expect(frame.minY <= 210)
+            menu.debugOpenSubmenu("Item 8")
+            let sub = try #require(menu.openSubmenu)
+            #expect(screen.contains(sub.convert(sub.bounds, to: nil)))
+            #expect(sub.convert(sub.bounds, to: nil).maxX <= frame.minX)
+            // More items while it's open.
+            menu.update(numbered(11))
+            frame = menu.convert(menu.bounds, to: nil)
+            #expect(screen.contains(frame))
+            #expect(menu.itemTitles.count == 11 && frame.height > 300)
+        }
+        // So little of the window in sight that no menu fits there: the window's own edges, as with no screen.
+        let sliver = NSRect(x: -400, y: 0, width: 500, height: 800)
+        try withScreen(sliver, clear: sliver, for: window) {
+            let menu = try #require(MenuPanel.show(entries { _ in }, from: anchor, placement: .at(NSPoint(x: 90, y: 400))))
+            defer { menu.close(animated: false) }
+            #expect(abs(menu.convert(menu.bounds, to: nil).minX - 90) < 0.5)
+        }
+    }
+
+    @Test func besideTheDockAMenuStaysByItsButton() throws {
+        let (window, anchor) = host()
+        let button = anchor.convert(anchor.bounds, to: nil)
+        // The Dock takes the bottom 70 points, the button beside it.
+        try withScreen(NSRect(x: 0, y: 0, width: 1400, height: 900), clear: NSRect(x: 0, y: 70, width: 1400, height: 800), for: window) {
+            let menu = try #require(MenuPanel.show(entries { _ in }, from: anchor, placement: .aboveTrailing))
+            #expect(abs(menu.convert(menu.bounds, to: nil).minY - (button.maxY + Tokens.Space.x1)) < 0.5)
+            menu.close(animated: false)
+            // Higher up in the window, a menu ends above the Dock.
+            let clicked = try #require(MenuPanel.show(numbered(12), from: anchor, placement: .at(NSPoint(x: 120, y: 300))))
+            defer { clicked.close(animated: false) }
+            #expect(clicked.convert(clicked.bounds, to: nil).minY >= 70)
+        }
+    }
+
+    /// A dropdown wider than the widest title keeps its menu as wide as itself.
+    @Test func aDropdownsMenuIsAsWideAsItsButton() throws {
+        let (window, anchor) = host()
+        let menu = try #require(MenuPanel.show([.item(MenuPanel.Item(title: longTitle) {})], from: anchor, minWidth: 600))
+        defer { menu.close(animated: false) }
+        #expect(menu.frame.width >= 600)
+        _ = window
+    }
+
     @Test func isAMenuOfMenuItemsForVoiceOver() throws {
         let (_, anchor) = host()
         let menu = try #require(MenuPanel.show(entries { _ in }, from: anchor, placement: .aboveTrailing))
@@ -172,6 +340,98 @@ struct SidebarMenuTests {
         #expect(items.count == 3)
         #expect(items.allSatisfy { $0.accessibilityRole() == .menuItem })
         #expect(items.first?.accessibilityLabel() == "New Tab")
+    }
+
+    // MARK: What the menu covered
+
+    /// A menu over a row, the test's own pointer on both; `button` stands in for the mouse button.
+    private func menuOverARow(_ body: (NSWindow, MenuPanel, InteractiveView, _ button: (Bool) -> Void) throws -> Void) throws {
+        let (window, anchor) = host()
+        window.isReleasedWhenClosed = false
+        window.orderFrontRegardless()
+        var isDown = false, pointer = NSPoint.zero
+        let active = SidebarView.appIsActive, landed = TouchPress.landedAt
+        InteractiveView.debugPointerInWindow = { pointer }
+        InteractiveView.heldButtons = { isDown ? 1 : 0 }
+        SidebarView.appIsActive = { true }
+        TouchPress.landedAt = nil
+        defer {
+            MenuPanel.current?.close(animated: false)
+            HoverHold.release()
+            InteractiveView.debugPointerInWindow = nil
+            InteractiveView.heldButtons = { NSEvent.pressedMouseButtons }
+            SidebarView.appIsActive = active
+            TouchPress.landedAt = landed
+            window.close()
+        }
+        let menu = try #require(MenuPanel.show(entries { _ in }, from: anchor, placement: .at(NSPoint(x: 100, y: 400))))
+        let row = InteractiveView(frame: menu.frame)
+        anchor.superview?.addSubview(row, positioned: .below, relativeTo: menu)
+        pointer = row.convert(NSPoint(x: row.bounds.midX, y: row.bounds.midY), to: nil)
+        // Its tracking area is set up while the menu covers it, so that doesn't light it afterward.
+        pump()
+        row.mouseEntered(with: try #require(NSEvent.enterExitEvent(with: .mouseEntered, location: pointer, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                                                                   context: nil, eventNumber: 0, trackingNumber: 0, userData: nil)))
+        try #require(!row.isHovered, "covered by the menu")
+        try body(window, menu, row) { isDown = $0 }
+    }
+
+    private func pump() { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+
+    /// The pointer went into the row under the menu, so nothing tells the row once the menu is gone.
+    @Test func theRowUnderAClosedMenuIsHovered() throws {
+        try menuOverARow { window, menu, row, _ in
+            #expect(menu.handleKey(key(53, in: window)))
+            pump()
+            #expect(row.isHovered)
+        }
+    }
+
+    /// A click elsewhere closes the menu: nothing lights under the button held, and the row does as it lifts.
+    @Test func theRowUnderAMenuClosedByAClickIsHoveredOnceItLifts() throws {
+        try menuOverARow { window, menu, row, button in
+            button(true)
+            menu.close()
+            pump()
+            #expect(!row.isHovered)
+            button(false)
+            HoverHold.pointer(try #require(NSEvent.mouseEvent(with: .leftMouseUp, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                                                              context: nil, eventNumber: 0, clickCount: 1, pressure: 0)))
+            #expect(row.isHovered)
+        }
+    }
+
+    /// Under a panel still up the row stays unlit, until that goes too.
+    @Test func theRowUnderASecondPanelWaitsForIt() throws {
+        try menuOverARow { _, menu, row, _ in
+            let panel = FloatingPanelView(frame: row.frame)
+            row.superview?.addSubview(panel, positioned: .below, relativeTo: menu)
+            menu.close(animated: false)
+            pump()
+            #expect(!row.isHovered)
+            panel.dismiss(instantly: true)
+            pump()
+            #expect(row.isHovered)
+        }
+    }
+
+    /// Right-clicked in a window behind another app, a click back in that app closes the menu: nothing else tells an
+    /// app that isn't in front.
+    @Test func aMenuBehindAnotherAppClosesOnAClickInThatApp() throws {
+        let watch = MenuPanel.watchOtherApps, active = SidebarView.appIsActive
+        defer { MenuPanel.watchOtherApps = watch; SidebarView.appIsActive = active; MenuPanel.current?.close(animated: false) }
+        var click: (@MainActor () -> Void)?
+        MenuPanel.watchOtherApps = { click = $0; return nil }
+        let (_, anchor) = host()
+        SidebarView.appIsActive = { false }
+        let menu = try #require(MenuPanel.show(entries { _ in }, from: anchor))
+        click?()
+        #expect(MenuPanel.current == nil && menu.superview == nil)
+        // In front, losing the front closes it.
+        click = nil
+        SidebarView.appIsActive = { true }
+        try #require(MenuPanel.show(entries { _ in }, from: anchor) != nil)
+        #expect(click == nil)
     }
 
     // MARK: Submenus
@@ -576,6 +836,216 @@ struct SidebarRowMenuTests {
         names.compactMap { Library.shared.addBookmark(url: URL(string: "https://example.com/pin/\($0)")!, title: $0, to: space) }
     }
 
+    enum PickedAct: String, CaseIterable, Sendable { case file, remove }
+
+    /// ⌘A, then Add to New Folder or ⌫: an open folder keeps the pages in it.
+    @Test(arguments: PickedAct.allCases) func afterSelectAllAFolderKeepsItsPages(act: PickedAct) throws {
+        try inWindow(["A"]) { controller, _, space in
+            let pages = pins(["x", "y", "z"], in: space).map(\.id)
+            let folder = try #require(Library.shared.addFolder(named: "F", with: [pages[0], pages[1]], in: space)).id
+            controller.listSetFolderOpen(folder, true)
+            let list = controller.sidebar.list
+            list.mark(pins: [pages[2]])
+            list.selectAll(nil)
+            #expect(list.marked.contains(.folder(folder)))
+            switch act {
+            case .file:
+                controller.fileMarked(list.marked, in: nil)
+                let made = Library.shared.folder(folder)?.parentID
+                #expect(made != nil)
+                #expect(Library.shared.folderID(containing: pages[2]) == made)
+            case .remove:
+                controller.listRemove(list.marked)
+                #expect(Library.shared.bookmark(pages[2]) == nil)
+            }
+            #expect(Library.shared.folders(in: space).pages(in: folder) == [pages[0], pages[1]])
+        }
+    }
+
+    /// ⌘W with only a folder of unloaded pages and an unloaded pinned page picked: a beep, and nothing changes.
+    @Test func commandWWithNothingToCloseAmongThePickedRowsBeeps() throws {
+        try inWindow(["A", "B"]) { controller, tabs, space in
+            let pages = pins(["x", "y"], in: space).map(\.id)
+            let folder = try #require(Library.shared.addFolder(named: "F", with: [pages[0]], in: space)).id
+            let list = controller.sidebar.list
+            list.mark(pins: [pages[1]], folders: [folder])
+            #expect(list.marksHaveFocus)
+            let heard = DispatchSemaphore(value: 0)
+            AlertSound.use { heard.signal() }
+            defer { AlertSound.use(nil) }
+            controller.closeTab(nil)
+            #expect(heard.wait(timeout: .now() + 2) == .success)
+            #expect(Set(list.marked) == [.folder(folder), .bookmark(pages[1])])
+            #expect(controller.tabManager.currentTabs.map(\.id) == tabs.map(\.id))
+        }
+    }
+
+    /// ⌘W on a folder, picked with ⌘A or alone: its open pages on show unload and stay in it, as the menu's Unload does.
+    /// A page open out of sight in a shut folder stays open.
+    @Test func commandWOnAPickedFolderUnloadsItsOpenPages() throws {
+        try inWindow(["A"], local: true) { controller, tabs, space in
+            let manager = controller.tabManager, list = controller.sidebar.list
+            let marks = ["in", "idle", "shut", "loose"].compactMap { Library.shared.addBookmark(url: URL(string: "about:blank#\($0)")!, title: $0, to: space) }
+            let open = try #require(Library.shared.addFolder(named: "Open", with: [marks[0].id, marks[1].id], in: space)).id
+            let shut = try #require(Library.shared.addFolder(named: "Shut", with: [marks[2].id], in: space)).id
+            Library.shared.setFolderOpen(open, true)
+            for mark in [marks[0], marks[2], marks[3]] { _ = manager.pageTab(for: mark) }
+            Library.shared.setFolderOpen(shut, false, tucking: [marks[2].id])
+            #expect(!list.itemOrder().contains(.bookmark(marks[2].id)))
+
+            list.mark(pins: [marks[3].id])
+            list.selectAll(nil)
+            #expect(list.marksHaveFocus)
+            let item = NSMenuItem(title: "", action: #selector(BrowserWindowController.closeTab(_:)), keyEquivalent: "")
+            #expect(controller.validateMenuItem(item))
+            #expect(item.title == "Close 2 Tabs")
+            #expect(titles(SidebarMenus.markedMenu(for: list.marked, controller: controller)).contains("Unload 2 Pages"))
+            controller.closeTab(nil)
+            #expect(marks.filter { manager.bookmarkTab(for: $0.id) != nil }.map(\.title) == ["shut"])
+            #expect(Library.shared.folders(in: space).pages(in: open) == [marks[0].id, marks[1].id])
+            #expect(manager.currentTabs.map(\.id) == tabs.map(\.id))
+
+            _ = manager.pageTab(for: marks[0])
+            list.clearMarks()
+            list.mark(folders: [open])
+            controller.closeTab(nil)
+            #expect(manager.bookmarkTab(for: marks[0].id) == nil)
+        }
+    }
+
+    /// A folder of pages and more pinned pages into the tabs: in order, redrawn a few times rather than once a page, one ⌘Z.
+    @Test func manyPinnedPagesIntoTheTabsRedrawTheListAFewTimes() throws {
+        try inWindow(["A"]) { controller, _, space in
+            let manager = controller.tabManager, list = controller.sidebar.list, undo = controller.sidebarUndo
+            let names = (0..<12).map { "p\($0)" }
+            let pages = pins(names, in: space).map(\.id)
+            let folder = try #require(Library.shared.addFolder(named: "F", with: Array(pages[..<8]), in: space)).id
+            let reloads = list.debugReloads
+            oneStep(undo) { controller.movePickedSidebarSetToTabs([.folder(folder)] + pages[8...].map { .bookmark($0) }) }
+            #expect(list.debugReloads - reloads < 6, "\(list.debugReloads - reloads) redraws")
+            #expect(manager.currentTabs.map(\.displayTitle) == ["A"] + names)
+            #expect(Library.shared.folder(folder) == nil)
+            #expect(pages.allSatisfy { Library.shared.bookmark($0) == nil })
+            undo.undo()
+            #expect(manager.currentTabs.map(\.displayTitle) == ["A"])
+            #expect(Library.shared.folders(in: space).pages(in: folder) == Set(pages[..<8]))
+            #expect(!undo.canUndo)
+        }
+    }
+
+    /// Picked pinned pages of another space let go among this one's tabs: the open one is the same page, here.
+    @Test func pickedPagesFromAnotherSpaceBecomeTabsHere() throws {
+        try inWindow(["A"], local: true) { controller, tabs, space in
+            let manager = controller.tabManager
+            let other = Library.shared.addSpace(name: "From").id
+            let pages = ["x", "y", "z"].compactMap { Library.shared.addBookmark(url: URL(string: "http://127.0.0.1:9/\($0)")!, title: $0, to: other)?.id }
+            let folder = try #require(Library.shared.addFolder(named: "F", with: [pages[1], pages[2]], in: other)).id
+            let open = manager.pageTab(for: try #require(Library.shared.bookmark(pages[1])))
+            #expect(open.spaceID == other)
+            controller.listMovePickedToTabs([.bookmark(pages[0]), .folder(folder)], at: 0, in: space, from: other)
+            #expect(manager.tabs(in: space).map(\.displayTitle) == ["x", "y", "z", "A"])
+            #expect(manager.tabs(in: space)[1] === open)
+            #expect(open.spaceID == space)
+            #expect(manager.tabs(in: other).isEmpty)
+            #expect(Library.shared.bookmarks(in: other).isEmpty)
+        }
+    }
+
+    /// Many picked tabs let go among another space's pinned rows: in order, the list redrawn a few times rather than once a
+    /// tab, one ⌘Z.
+    @Test func manyPickedTabsAmongAnotherSpacesPinsRedrawTheListAFewTimes() throws {
+        let names = (0..<10).map { "T\($0)" }
+        try inWindow(names, local: true) { controller, tabs, space in
+            let manager = controller.tabManager, list = controller.sidebar.list, undo = controller.sidebarUndo
+            let other = Library.shared.addSpace(name: "Pins").id
+            let picked = tabs[1...].map { SidebarItem.tab($0.id) }
+            let top = SidebarDrop(section: .bookmarks, index: 0, folder: nil, place: .gap(above: nil, below: nil, depth: 0))
+            let reloads = list.debugReloads
+            oneStep(undo) { controller.listMovePicked(picked, around: picked[0], to: top, in: other) }
+            #expect(list.debugReloads - reloads < 6, "\(list.debugReloads - reloads) redraws")
+            #expect(Library.shared.bookmarks(in: other).map(\.title) == Array(names[1...]))
+            #expect(manager.tabs(in: space).map(\.displayTitle) == ["T0"])
+            undo.undo()
+            #expect(manager.tabs(in: space).map(\.displayTitle) == names)
+            #expect(Library.shared.bookmarks(in: other).isEmpty)
+        }
+    }
+
+    /// ⌘Z after deleting a space of many tabs: all back in order, the list redrawn a few times rather than once a tab.
+    @Test func aDeletedSpacesTabsComeBackInAFewRedraws() throws {
+        let before = Library.shared.snapshot
+        defer { Library.shared.restore(before) }
+        let gone = Library.shared.addSpace(name: "Gone").id
+        let controller = WindowManager.shared.newWindow(spaceID: Library.shared.spaces[0].id, showCommandBar: false, placement: .behind)
+        defer { controller.window?.close() }
+        let manager = controller.tabManager, list = controller.sidebar.list, undo = controller.sidebarUndo
+        let pages = (0..<20).compactMap { URL(string: "http://127.0.0.1:9/gone/\($0)") }
+        manager.adopt(pages.map { Tab(url: $0, title: $0.lastPathComponent, spaceID: gone) }, in: gone)
+        oneStep(undo) { controller.removeSpaceWithUndo(gone) }
+        #expect(Library.shared.space(gone) == nil)
+        let reloads = list.debugReloads
+        undo.undo()
+        #expect(manager.tabs(in: gone).compactMap(\.url) == pages)
+        #expect(list.debugReloads - reloads < pages.count, "\(list.debugReloads - reloads) redraws")
+    }
+
+    /// ⌘Z after deleting a space: its open pinned pages are open again at the page they were on, and you're on the one
+    /// you were on.
+    @Test func aDeletedSpacesPinnedPagesComeBackOpen() async throws {
+        let server = try LocalPageServer { _, path in .html("<title>\(path)</title>") }
+        let site = try await server.start()
+        defer { server.stop() }
+        let before = Library.shared.snapshot
+        defer { Library.shared.restore(before) }
+        let gone = Library.shared.addSpace(name: "Gone").id
+        let controller = WindowManager.shared.newWindow(spaceID: gone, showCommandBar: false, placement: .behind)
+        defer { controller.window?.close() }
+        let manager = controller.tabManager, undo = controller.sidebarUndo
+        let home = site.appending(path: "pin"), deeper = home.appending(path: "deeper")
+        let pin = try #require(Library.shared.addBookmark(url: home, title: "Pin", to: gone))
+        let other = try #require(Library.shared.addBookmark(url: home.appending(path: "other"), title: "Other", to: gone))
+        manager.adopt([Tab(url: home.appending(path: "tab"), title: "Tab", spaceID: gone)], in: gone)
+        manager.openBookmark(other)
+        manager.openBookmark(pin)
+        let open = try #require(manager.bookmarkTab(for: pin.id))
+        for page in [home, deeper] {
+            if page != home { open.load(page) }
+            for _ in 0..<250 where open.webView?.title != page.path { try await Task.sleep(for: .milliseconds(20)) }
+        }
+        #expect(manager.selectedTab === open && open.url == deeper)
+        oneStep(undo) { controller.removeSpaceWithUndo(gone) }
+        #expect(Library.shared.space(gone) == nil && open.isClosed)
+        undo.undo()
+        #expect(manager.currentSpaceID == gone)
+        #expect(manager.bookmarkTab(for: other.id) != nil)
+        let back = try #require(manager.bookmarkTab(for: pin.id))
+        #expect(back.url == deeper && manager.selectedTab === back)
+        #expect(manager.tabs(in: gone).map(\.displayTitle) == ["Tab"])
+    }
+
+    /// Two windows sharing tabs (#162), the space deleted from the second: ⌘Z there goes back to the tab it was on.
+    @Test func aDeletedSpaceComesBackAtYourTabInTheSecondSharingWindow() throws {
+        let before = Library.shared.snapshot
+        defer { Library.shared.restore(before) }
+        let gone = Library.shared.addSpace(name: "Gone").id
+        let first = WindowManager.shared.newWindow(spaceID: gone, showCommandBar: false, placement: .behind)
+        defer { first.window?.close() }
+        let second = WindowManager.shared.newWindow(spaceID: gone, showCommandBar: false, placement: .behind)
+        defer { second.window?.close() }
+        TabStore.share([first.tabManager, second.tabManager])
+        let pages = (0..<3).compactMap { URL(string: "http://127.0.0.1:9/shared/\($0)") }
+        let tabs = pages.map { Tab(url: $0, title: $0.lastPathComponent, spaceID: gone) }
+        first.tabManager.adopt(tabs, in: gone)
+        first.tabManager.select(tabs[0])
+        second.tabManager.select(tabs[1])
+        oneStep(second.sidebarUndo) { second.removeSpaceWithUndo(gone) }
+        #expect(tabs.allSatisfy { $0.isClosed })
+        second.sidebarUndo.undo()
+        #expect(second.tabManager.tabs(in: gone).compactMap(\.url) == pages)
+        #expect(second.tabManager.currentSpaceID == gone)
+        #expect(second.tabManager.selectedTab?.url == pages[1])
+    }
+
     /// ⌘Z puts back only what was removed, so folding a folder since doesn't stop it.
     @Test func removedPinsComeBackAfterAFolderFolds() throws {
         try inWindow(["A"]) { controller, _, space in
@@ -590,6 +1060,24 @@ struct SidebarRowMenuTests {
             #expect(Library.shared.folder(folder.id)?.isOpen == false)
             controller.sidebarUndo.redo()
             #expect(Library.shared.bookmark(pages[1].id) == nil)
+        }
+    }
+
+    /// A pinned split removed and put back is where it was among the splits, so the step before undoes too.
+    @Test func theStepBeforeARemovedSplitStillUndoes() throws {
+        try inWindow(["A"]) { controller, _, space in
+            let undo = controller.sidebarUndo, pages = pins(["v", "w", "x", "y", "z"], in: space)
+            for (page, onto) in [(1, 0), (3, 2)] {
+                Library.shared.joinKept(try #require(Library.shared.bookmark(pages[page].id)), onto: pages[onto].id, .pair(onRight: true))
+            }
+            try #require(Library.shared.pinnedSplits(in: space).count == 2)
+            oneStep(undo) { controller.setIconWithUndo("star", forBookmark: pages[4].id) }
+            oneStep(undo) { controller.removePinnedWithUndo([pages[0].id]) }
+            try #require(Library.shared.pinnedSplits(in: space).count == 1)
+            undo.undo()
+            #expect(Library.shared.pinnedSplits(in: space).map(\.left) == [pages[0].id, pages[2].id])
+            undo.undo()
+            #expect(Library.shared.bookmark(pages[4].id)?.icon == nil)
         }
     }
 
@@ -675,6 +1163,92 @@ struct SidebarRowMenuTests {
                 }
                 #expect(manager.allTabs.allSatisfy { !$0.isClosed })
             }
+        }
+    }
+
+    enum FolderStep: CaseIterable, Sendable { case moveTab, fileInFolder, rename }
+
+    /// Opening or shutting a folder isn't an edit: ⌘Z still takes back the step before it, and ⇧⌘Z does it again.
+    @Test(arguments: FolderStep.allCases) func aStepStillUndoesAfterAFolderOpensOrShuts(step: FolderStep) throws {
+        try inWindow(["A", "B", "C", "D"], local: true) { controller, tabs, space in
+            let manager = controller.tabManager, undo = controller.sidebarUndo
+            let pages = pins(["x", "y"], in: space)
+            let folder = try #require(Library.shared.addFolder(named: "F", with: [pages[0].id], in: space))
+            /// The tabs, the folder's name and its pages.
+            @MainActor func state() -> [String] {
+                manager.currentTabs.map(\.displayTitle) + [Library.shared.folder(folder.id)?.name ?? ""]
+                    + Library.shared.allBookmarkIDs(inFolder: folder.id).map { Library.shared.bookmark($0)?.title ?? "" }
+            }
+            for opens in [false, true] {
+                Library.shared.setFolderOpen(folder.id, !opens)
+                let before = state()
+                oneStep(undo) {
+                    switch step {
+                    case .moveTab: controller.moveWithUndo(tabs[1], to: 3, in: space)
+                    case .fileInFolder: controller.move(.pinned(pages[1].id), to: .folder, folder: folder.id)
+                    case .rename: controller.listRenameFolder(folder.id, to: "Renamed")
+                    }
+                }
+                let after = state()
+                try #require(after != before)
+                controller.listSetFolderOpen(folder.id, opens)
+                undo.undo()
+                #expect(state() == before)
+                #expect(Library.shared.folder(folder.id)?.isOpen == opens, "the folder stays as it is")
+                undo.redo()
+                #expect(state() == after)
+                #expect(Library.shared.folder(folder.id)?.isOpen == opens)
+                undo.undo()
+                #expect(state() == before)
+            }
+        }
+    }
+
+    /// Nor is opening a page a shut folder hid.
+    @Test func aStepStillUndoesAfterAPageInAShutFolderOpens() throws {
+        try inWindow(["A", "B", "C", "D"], local: true) { controller, tabs, space in
+            let page = try #require(pins(["x"], in: space).first)
+            let folder = try #require(Library.shared.addFolder(named: "F", with: [page.id], in: space))
+            Library.shared.setFolderOpen(folder.id, false, tucking: [page.id])
+            let before = controller.tabManager.currentTabs.map(\.id)
+            oneStep(controller.sidebarUndo) { controller.moveWithUndo(tabs[1], to: 3, in: space) }
+            try #require(controller.tabManager.currentTabs.map(\.id) != before)
+            Library.shared.untuck(page.id)
+            controller.sidebarUndo.undo()
+            #expect(controller.tabManager.currentTabs.map(\.id) == before)
+            #expect(Library.shared.folder(folder.id)?.tucked == nil)
+        }
+    }
+
+    /// A folder a step opened shuts again with ⌘Z, and one you shut since stays shut.
+    @Test func aFolderAMoveOpenedShutsAgainWithUndo() throws {
+        try inWindow(["A"]) { controller, _, space in
+            let undo = controller.sidebarUndo
+            let outer = try #require(Library.shared.addFolder(named: "Outer", with: pins(["x"], in: space).map(\.id), in: space))
+            let inner = try #require(Library.shared.addFolder(named: "Inner", with: pins(["y"], in: space).map(\.id), in: space))
+            Library.shared.setFolderOpen(outer.id, false)
+            oneStep(undo) { controller.listMoveFolder(inner.id, to: .max, in: space, parent: outer.id) }
+            for shutsSince in [false, true] {
+                #expect(Library.shared.folder(inner.id)?.parentID == outer.id)
+                #expect(Library.shared.folder(outer.id)?.isOpen == true)
+                if shutsSince { controller.listSetFolderOpen(outer.id, false) }
+                undo.undo()
+                #expect(Library.shared.folder(inner.id)?.parentID == nil)
+                #expect(Library.shared.folder(outer.id)?.isOpen == false)
+                undo.redo()
+            }
+        }
+    }
+
+    /// A real change to the pins since still leaves ⌘Z alone.
+    @Test func aStepStaysAfterTheFolderIsRenamedElsewhere() throws {
+        try inWindow(["A", "B", "C", "D"], local: true) { controller, tabs, space in
+            let folder = try #require(Library.shared.addFolder(named: "F", with: pins(["x"], in: space).map(\.id), in: space))
+            oneStep(controller.sidebarUndo) { controller.moveWithUndo(tabs[1], to: 3, in: space) }
+            let moved = controller.tabManager.currentTabs.map(\.id)
+            Library.shared.renameFolder(folder.id, to: "Renamed")
+            controller.sidebarUndo.undo()
+            #expect(controller.tabManager.currentTabs.map(\.id) == moved)
         }
     }
 
@@ -988,6 +1562,8 @@ struct SidebarRowMenuTests {
             let failed = titles(SidebarMenus.folderMenu(for: shown, controller: controller))
             #expect(Array(failed.prefix(5)) == ["Updated Just Now", "-", "Couldn’t Refresh", LiveProblem.status(500).message, "Try Again"])
             #expect(!failed.contains("Refresh Now"))
+            LiveFolders.shared.apply(.offline, to: folder.id)
+            #expect(Array(titles(SidebarMenus.folderMenu(for: shown, controller: controller)).prefix(5)) == ["Updated Just Now", "-", "Couldn’t Refresh", "You’re offline.", "Try Again"])
             // Deleted with its pages, and back with ⌘Z.
             controller.deleteLiveFolderWithUndo(folder.id)
             #expect(Library.shared.folder(folder.id) == nil)
@@ -995,6 +1571,61 @@ struct SidebarRowMenuTests {
             controller.sidebarUndo.undo()
             #expect(Library.shared.folder(folder.id)?.bookmarkIDs == shown.bookmarkIDs)
         }
+    }
+
+    /// Picked pages of a live folder have no Remove, and ⌫ leaves them, as they're their feed's; with a pinned page of
+    /// your own picked too, only that one goes.
+    @Test func pickedPagesOfALiveFolderArentRemoved() throws {
+        try inWindow(["A"]) { controller, _, space in
+            let folder = try liveFolder(in: space)
+            let own = try #require(pins(["own"], in: space).first)
+            let picked = Library.shared.allBookmarkIDs(inFolder: folder).prefix(2).map { SidebarItem.bookmark($0) }
+            @MainActor func order() -> [UUID] { Library.shared.bookmarks(in: space).map(\.id) }
+            let before = order()
+            #expect(!titles(SidebarMenus.markedMenu(for: picked, controller: controller)).contains { $0.hasPrefix("Remove") })
+            controller.listRemove(picked)
+            #expect(order() == before && !controller.sidebarUndo.canUndo)
+            let mixed = picked + [.bookmark(own.id)]
+            try run(SidebarMenus.markedMenu(for: mixed, controller: controller).items.first { $0.title == "Remove Pinned Page" })
+            #expect(order() == before.filter { $0 != own.id })
+            controller.sidebarUndo.undo()
+            #expect(order() == before)
+            controller.listRemove(mixed)
+            #expect(order() == before.filter { $0 != own.id })
+            controller.sidebarUndo.undo()
+            #expect(order() == before)
+        }
+    }
+
+    /// Unpinned, a live folder's pages are tabs and the folder keeps its own; ⌘Z takes the tabs back, an open one into
+    /// the folder, and leaves no copies among the pins.
+    @Test func unpinnedPagesOfALiveFolderGoBackWithNoCopies() throws {
+        try inWindow(["A"], local: true) { controller, tabs, space in
+            let manager = controller.tabManager
+            let folder = try liveFolder(in: space)
+            let pages = Library.shared.allBookmarkIDs(inFolder: folder)
+            manager.openBookmark(try #require(Library.shared.bookmark(pages[0])))
+            let open = try #require(manager.bookmarkTab(for: pages[0]))
+            manager.select(tabs[0])
+            for _ in 0..<2 {
+                controller.unpinMarked(Array(pages.prefix(2)))
+                #expect(manager.currentTabs.count == 3 && open.bookmarkID == nil)
+                #expect(Library.shared.bookmarks(in: space).count == 3)
+                controller.sidebarUndo.undo()
+                #expect(manager.currentTabs.map(\.displayTitle) == ["A"])
+                #expect(manager.bookmarkTab(for: pages[0]) === open)
+                #expect(Library.shared.bookmarks(in: space).map(\.id) == pages)
+                #expect(Library.shared.allBookmarkIDs(inFolder: folder) == pages)
+            }
+        }
+    }
+
+    /// A live folder with three pages, the space's only pinned pages.
+    private func liveFolder(in space: UUID) throws -> UUID {
+        Library.shared.removeBookmarks(Library.shared.bookmarks(in: space).map(\.id))
+        let folder = try #require(Library.shared.addLiveFolder(named: "News", source: .feed(URL(string: "https://example.com/menu/picked")!), limit: 25, namedByFeed: false, in: space))
+        Library.shared.setLiveItems((1...3).map { LiveItem(key: "\($0)", url: URL(string: "http://127.0.0.1:9/live/\($0)")!, title: "N\($0)", bookmarkID: UUID()) }, ofFolder: folder.id)
+        return folder.id
     }
 
     /// A live folder's menu opens with when it was last updated, or Updating… while it fetches, and Refresh Now
@@ -1065,6 +1696,168 @@ struct SidebarRowMenuTests {
     private func waitForFetch(_ id: UUID, running: Bool) async throws {
         for _ in 0..<500 where LiveFolders.shared.isRefreshing(id) != running { try await Task.sleep(for: .milliseconds(10)) }
         #expect(LiveFolders.shared.isRefreshing(id) == running)
+    }
+
+    /// Saves the open live folder sheet with this address.
+    private func saveLiveFolderSheet(_ address: String) throws {
+        func fields(_ view: NSView) -> [FilledField] { view.subviews.flatMap { (($0 as? FilledField).map { [$0] } ?? []) + fields($0) } }
+        let sheet = try #require(LiveFolderSheet.current)
+        try #require(fields(sheet).first).stringValue = address
+        sheet.revalidate()
+        sheet.debugAnswer(true)
+    }
+
+    private func pageTitles(_ folder: UUID) -> [String] {
+        Library.shared.allBookmarkIDs(inFolder: folder).compactMap { Library.shared.bookmark($0)?.title }
+    }
+
+    private func waitForPages(_ titles: [String], in folder: UUID) async throws {
+        for _ in 0..<500 where pageTitles(folder) != titles || LiveFolders.shared.isRefreshing(folder) { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(pageTitles(folder) == titles)
+    }
+
+    private func answerFeed(_ address: String, _ titles: [String]) {
+        let items = titles.map { "<item><title>\($0)</title><link>https://example.com/menu/\($0)</link><guid>\($0)</guid></item>" }.joined()
+        LiveFoldersTests.Server.answer(address, .init(headers: ["ETag": "\"\(address)\""], body: Data("<rss version=\"2.0\"><channel><title>T</title>\(items)</channel></rss>".utf8)))
+    }
+
+    /// ⌘Z takes a new live folder away once its feed has come too, and only that: a page pinned since stays, and the
+    /// folder that opened for it is shut again. ⇧⌘Z brings it back with its pages.
+    @Test func aNewLiveFolderIsUndoneOnceItsFeedCame() async throws {
+        try await withLiveFolder("https://example.com/menu/other") { controller, _, _ in
+            LiveFoldersTests.Server.gate = nil
+            let address = "https://example.com/menu/added.xml", undo = controller.sidebarUndo
+            answerFeed(address, ["One", "Two"])
+            let space = controller.tabManager.currentSpaceID
+            let first = try #require(pins(["first"], in: space).first)
+            let home = try #require(Library.shared.addFolder(named: "Home", with: [first.id], in: space))
+            Library.shared.setFolderOpen(home.id, false)
+            controller.newLiveFolder(inside: home.id)
+            try saveLiveFolderSheet(address)
+            let made = try #require(Library.shared.liveFolders.first { $0.live?.source.address?.absoluteString == address })
+            #expect(Library.shared.folder(home.id)?.isOpen == true)
+            try await waitForPages(["One", "Two"], in: made.id)
+            let since = try #require(pins(["since"], in: space).first)
+            let kept = Library.shared.bookmarks(in: space).map(\.id).filter { !Library.shared.isLivePage($0) }
+            for _ in 0..<2 {
+                undo.undo()
+                #expect(Library.shared.folder(made.id) == nil)
+                #expect(Library.shared.bookmarks(in: space).map(\.id) == kept && kept.contains(since.id))
+                #expect(Library.shared.folder(home.id)?.isOpen == false)
+                undo.redo()
+                #expect(Library.shared.folder(made.id)?.parentID == home.id)
+                #expect(pageTitles(made.id) == ["One", "Two"])
+            }
+            undo.undo()
+            let later = try #require(pins(["later"], in: space).first)
+            undo.redo()
+            #expect(pageTitles(made.id) == ["One", "Two"] && Library.shared.bookmark(later.id) != nil)
+        }
+    }
+
+    /// Saved before its address was looked up, the sheet leaves the feed to the folder's fetch: it's asked for once.
+    @Test func aSavedLiveFolderSheetLooksNothingUp() async throws {
+        try await withLiveFolder("https://example.com/menu/quiet") { controller, _, _ in
+            LiveFoldersTests.Server.gate = nil
+            let address = "https://example.com/menu/once.xml"
+            answerFeed(address, ["One"])
+            controller.newLiveFolder()
+            try saveLiveFolderSheet(address)
+            let made = try #require(Library.shared.liveFolders.first { $0.live?.source.address?.absoluteString == address })
+            try await waitForPages(["One"], in: made.id)
+            // Past the 0.6 seconds a lookup waits.
+            try await Task.sleep(for: .milliseconds(800))
+            #expect(LiveFoldersTests.Server.requests.filter { $0.url?.absoluteString == address }.count == 1)
+        }
+    }
+
+    /// ⌘Z takes back a live folder's new source once its feed has come too: the old feed's pages come back, the ones
+    /// read still read. ⇧⌘Z changes it again.
+    @Test func anEditedLiveFolderIsUndoneOnceItsFeedCame() async throws {
+        let old = "https://example.com/menu/old.xml", new = "https://example.com/menu/new.xml"
+        try await withLiveFolder(old) { controller, folder, _ in
+            LiveFoldersTests.Server.gate = nil
+            let live = LiveFolders.shared, undo = controller.sidebarUndo
+            answerFeed(old, ["One", "Two"])
+            answerFeed(new, ["Other"])
+            @MainActor func address() -> String? { Library.shared.folder(folder.id)?.live?.source.address?.absoluteString }
+            live.refreshNow(folder.id)
+            try await waitForPages(["One", "Two"], in: folder.id)
+            live.markRead(bookmark: try #require(Library.shared.allBookmarkIDs(inFolder: folder.id).first))
+            #expect(live.unreadCount(folder.id) == 1)
+            controller.editLiveFolder(folder.id)
+            try saveLiveFolderSheet(new)
+            try await waitForPages(["Other"], in: folder.id)
+            for _ in 0..<2 {
+                undo.undo()
+                #expect(address() == old)
+                try await waitForPages(["One", "Two"], in: folder.id)
+                #expect(live.unreadCount(folder.id) == 1)
+                undo.redo()
+                #expect(address() == new)
+                try await waitForPages(["Other"], in: folder.id)
+            }
+        }
+    }
+
+    /// ⌘Z takes back only what the edit changed: a name, an icon or a count the folder was given since stays.
+    @Test func undoingALiveFolderEditKeepsWhatChangedSince() async throws {
+        let address = "https://example.com/menu/since"
+        try await withLiveFolder(address) { controller, folder, _ in
+            LiveFoldersTests.Server.gate = nil
+            let library = Library.shared, undo = controller.sidebarUndo
+            @MainActor func all<T: NSView>(_ kind: T.Type, in view: NSView) -> [T] { view.subviews.flatMap { (($0 as? T).map { [$0] } ?? []) + all(kind, in: $0) } }
+            @MainActor func shown() -> String { library.folder(folder.id).map { "\($0.name) \($0.icon ?? "none") \($0.live?.limit ?? 0)" } ?? "gone" }
+            controller.editLiveFolder(folder.id)
+            var sheet = try #require(LiveFolderSheet.current)
+            let count = try #require(all(DropdownButton.self, in: sheet).first { $0.options.first?.title == LiveFolderSheet.limitTitle(LiveFolder.limits[0]) })
+            count.selectedIndex = try #require(LiveFolder.limits.firstIndex(of: 50))
+            sheet.debugAnswer(true)
+            #expect(shown() == "News none 50")
+            library.renameFolder(folder.id, to: "Daily")
+            library.setIcon("star", forFolder: folder.id)
+            undo.undo()
+            #expect(shown() == "Daily star 25")
+            undo.redo()
+            #expect(shown() == "Daily star 50")
+            undo.undo()
+
+            controller.editLiveFolder(folder.id)
+            sheet = try #require(LiveFolderSheet.current)
+            try #require(all(FilledField.self, in: sheet).first { $0.stringValue == "Daily" }).stringValue = "Weekly"
+            sheet.debugAnswer(true)
+            #expect(shown() == "Weekly star 25")
+            library.updateLiveFolder(folder.id, name: "Weekly", namedByFeed: false, source: .feed(URL(string: address)!), limit: 10)
+            undo.undo()
+            #expect(shown() == "Daily star 10")
+        }
+    }
+
+    /// ⌘Z before the feed has come: the library is exactly as it was, with the same pages.
+    @Test func aLiveFolderChangeIsUndoneExactlyBeforeItsFetch() async throws {
+        try await withLiveFolder("https://example.com/menu/exact") { controller, folder, _ in
+            let undo = controller.sidebarUndo
+            Library.shared.setLiveItems((1...3).map { LiveItem(key: "\($0)", url: URL(string: "https://example.com/menu/\($0)")!, title: "N\($0)", bookmarkID: UUID()) }, ofFolder: folder.id)
+            let before = Library.shared.snapshot
+            controller.editLiveFolder(folder.id)
+            try saveLiveFolderSheet("https://example.com/menu/changed")
+            let edited = Library.shared.snapshot
+            #expect(pageTitles(folder.id).isEmpty)
+            undo.undo()
+            #expect(Library.shared.snapshot == before)
+            undo.redo()
+            #expect(Library.shared.snapshot == edited)
+            undo.undo()
+            controller.newLiveFolder()
+            try saveLiveFolderSheet("https://example.com/menu/fresh")
+            let added = Library.shared.snapshot
+            undo.undo()
+            #expect(Library.shared.snapshot == before)
+            undo.redo()
+            #expect(Library.shared.snapshot == added)
+            undo.undo()
+            #expect(Library.shared.snapshot == before)
+        }
     }
 
     /// The open menu's first line follows the fetch: Updating…, then Updated Just Now, or Couldn’t Refresh, without
@@ -1633,6 +2426,21 @@ struct BackHoldEventTests {
         }
     }
 
+    @Test func aPagesLongTitleInTheListShowsWholeUnderThePointer() async throws {
+        let long = String(repeating: "long-title-", count: 12)
+        try await pages([long, "two"]) { urls in
+            try await inWindow(urls) { controller, tab in
+                #expect(await until { tab.webView?.backForwardList.backItem?.title == long })
+                #expect(controller.sidebar.backButton.showContextMenu())
+                let menu = try #require(MenuPanel.current)
+                defer { menu.close(animated: false) }
+                #expect(menu.itemTitles == [long])
+                #expect(menu.frame.width < Tokens.Metric.menuTitleWidth + 100)
+                #expect((menu.accessibilityChildren()?.first as? NSView)?.toolTip == long)
+            }
+        }
+    }
+
     /// Back and Forward sit in the title bar's band: a press held and slid from them never moves the window.
     @Test func backAndForwardAreNotWindowDragArea() async throws {
         try await pages(["one", "two"]) { urls in
@@ -1790,6 +2598,15 @@ struct MenuPressTests {
 
     private func middle(of view: NSView) -> NSPoint { view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil) }
 
+    private func until(_ condition: () -> Bool) async -> Bool {
+        let end = Date().addingTimeInterval(10)
+        while Date() < end {
+            if condition() { return true }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        return condition()
+    }
+
     /// Long enough held that letting go is a choice, not a click.
     private func hold() async throws { try await Task.sleep(for: .milliseconds(250)) }
 
@@ -1884,6 +2701,105 @@ struct MenuPressTests {
         row.rightMouseUp(with: mouse(.rightMouseUp, at: sub.debugItemPoint(0), in: window))
         #expect(log.chosen == ["Inner"])
         #expect(MenuPanel.current == nil)
+    }
+
+    /// The menu of `host`, opened by a right-click and left open, and its rows.
+    private func opened(_ log: Log) throws -> (NSWindow, MenuPanel, [InteractiveView]) {
+        let (window, row) = host(log)
+        let start = middle(of: row)
+        row.rightMouseDown(with: mouse(.rightMouseDown, at: start, in: window))
+        row.rightMouseUp(with: mouse(.rightMouseUp, at: start, in: window))
+        let menu = try #require(MenuPanel.current)
+        return (window, menu, (menu.accessibilityChildren() ?? []).compactMap { $0 as? InteractiveView })
+    }
+
+    @Test func anItemPressedAndSlidToAnotherRunsThatOne() async throws {
+        // Off the pressed item and back onto it is still that item, once.
+        for (path, runs) in [([1], "Two"), ([1, 0], "One")] {
+            let log = Log()
+            let (window, menu, rows) = try opened(log)
+            defer { menu.close(animated: false) }
+            rows[0].mouseDown(with: mouse(.leftMouseDown, at: menu.debugItemPoint(0), in: window))
+            #expect(rows[0].isPressed)
+            for index in path {
+                rows[0].mouseDragged(with: mouse(.leftMouseDragged, at: menu.debugItemPoint(index), in: window))
+                #expect(menu.highlightedIndex == index)
+                #expect(!rows[0].isPressed)
+            }
+            let end = try #require(path.last)
+            rows[0].mouseUp(with: mouse(.leftMouseUp, at: menu.debugItemPoint(end), in: window))
+            #expect(log.chosen == [runs])
+            #expect(log.clicks == 0)
+            #expect(MenuPanel.current == nil)
+        }
+        // Onto an item with a submenu, then into it.
+        let log = Log()
+        let (window, menu, rows) = try opened(log)
+        defer { menu.close(animated: false) }
+        rows[0].mouseDown(with: mouse(.leftMouseDown, at: menu.debugItemPoint(0), in: window))
+        rows[0].mouseDragged(with: mouse(.leftMouseDragged, at: menu.debugItemPoint(3), in: window))
+        try #require(await until { menu.openSubmenu != nil })
+        let sub = try #require(menu.openSubmenu)
+        rows[0].mouseDragged(with: mouse(.leftMouseDragged, at: sub.debugItemPoint(0), in: window))
+        rows[0].mouseUp(with: mouse(.leftMouseUp, at: sub.debugItemPoint(0), in: window))
+        #expect(log.chosen == ["Inner"])
+        #expect(MenuPanel.current == nil)
+    }
+
+    @Test func slidOffEveryItemNothingRunsAndTheMenuStays() throws {
+        let log = Log()
+        let (window, menu, rows) = try opened(log)
+        defer { menu.close(animated: false) }
+        let frame = menu.convert(menu.bounds, to: nil)
+        for point in [menu.debugItemPoint(2), NSPoint(x: frame.maxX + 60, y: frame.midY)] {
+            rows[0].mouseDown(with: mouse(.leftMouseDown, at: menu.debugItemPoint(0), in: window))
+            rows[0].mouseDragged(with: mouse(.leftMouseDragged, at: point, in: window))
+            #expect(menu.highlightedIndex == nil)
+            rows[0].mouseUp(with: mouse(.leftMouseUp, at: point, in: window))
+            #expect(MenuPanel.current === menu)
+            #expect(!menu.debugFollowsPress)
+        }
+        #expect(log.chosen.isEmpty)
+        // A plain click still runs its item.
+        rows[1].mouseDown(with: mouse(.leftMouseDown, at: menu.debugItemPoint(1), in: window))
+        rows[1].mouseUp(with: mouse(.leftMouseUp, at: menu.debugItemPoint(1), in: window))
+        #expect(log.chosen == ["Two"])
+
+        // Past the edge of a menu that scrolls, the items out of sight there aren't under the pointer.
+        let many: [MenuPanel.Entry] = (1...60).map { .item(MenuPanel.Item(title: "Item \($0)") { log.chosen.append("long") }) }
+        let content = try #require(window.contentView)
+        let long = try #require(MenuPanel.show(many, from: content, placement: .at(NSPoint(x: 100, y: 400))))
+        defer { long.close(animated: false) }
+        let row = try #require(long.accessibilityChildren()?.first as? InteractiveView)
+        let below = NSPoint(x: long.debugItemPoint(0).x, y: 2)
+        row.mouseDown(with: mouse(.leftMouseDown, at: long.debugItemPoint(0), in: window))
+        row.mouseDragged(with: mouse(.leftMouseDragged, at: below, in: window))
+        #expect(long.highlightedIndex == nil)
+        row.mouseUp(with: mouse(.leftMouseUp, at: below, in: window))
+        #expect(log.chosen == ["Two"])
+        #expect(MenuPanel.current === long)
+    }
+
+    /// AppKit stops sending a press's drags and release once its view leaves the window.
+    @Test func slidOutOfASubmenuThatClosesStillChooses() async throws {
+        let saved = MenuPanel.pressPointer
+        defer { MenuPanel.pressPointer = saved }
+        let log = Log()
+        let (window, menu, _) = try opened(log)
+        defer { menu.close(animated: false) }
+        menu.debugOpenSubmenu("More")
+        let sub = try #require(menu.openSubmenu)
+        let inner = try #require(sub.accessibilityChildren()?.first as? InteractiveView)
+        let one = menu.debugItemPoint(0)
+        var pointer = (location: window.convertPoint(toScreen: one), buttons: 1)
+        MenuPanel.pressPointer = { pointer }
+        inner.mouseDown(with: mouse(.leftMouseDown, at: sub.debugItemPoint(0), in: window))
+        inner.mouseDragged(with: mouse(.leftMouseDragged, at: one, in: window))
+        #expect(menu.highlightedIndex == 0)
+        try #require(await until { menu.openSubmenu == nil })
+        pointer.buttons = 0
+        try #require(await until { MenuPanel.current == nil })
+        #expect(log.chosen == ["One"])
     }
 
     @Test func aControlPressSlidOntoAnItemChoosesItWithoutAClick() async throws {
@@ -1981,6 +2897,47 @@ struct MenuPressTests {
         #expect(!button.isPressed)
     }
 
+    @Test func aShakyClickOnAMenuButtonLeavesItsMenuOpen() async throws {
+        let window = window()
+        let button = IconButton(symbol: "ellipsis", toolTip: "More")
+        button.frame = NSRect(x: 200, y: 300, width: 28, height: 28)
+        var chosen: [String] = []
+        button.clicksOnMouseDown = true
+        button.onClick = { [weak button] _ in
+            guard let button else { return }
+            MenuPanel.show([.item(MenuPanel.Item(title: "Copy") { chosen.append("Copy") })], from: button)
+        }
+        // A dropdown's menu opens right over it.
+        let dropdown = DropdownButton()
+        dropdown.options = ["Red", "Green", "Blue"].map { DropdownButton.Option(title: $0) }
+        dropdown.selectedIndex = 1
+        dropdown.frame = NSRect(x: 400, y: 300, width: 160, height: Tokens.Page.controlHeight)
+        dropdown.onSelect = { chosen.append("\($0)") }
+        for control in [button, dropdown] as [InteractiveView] {
+            window.contentView?.addSubview(control)
+            let start = middle(of: control), near = NSPoint(x: start.x + 8, y: start.y - 5)
+            control.mouseDown(with: mouse(.leftMouseDown, at: start, in: window))
+            let menu = try #require(MenuPanel.current)
+            defer { menu.close(animated: false) }
+            control.mouseDragged(with: mouse(.leftMouseDragged, at: near, in: window))
+            try await hold()
+            control.mouseUp(with: mouse(.leftMouseUp, at: near, in: window))
+            #expect(MenuPanel.current === menu)
+            #expect(!menu.debugFollowsPress)
+        }
+        #expect(chosen.isEmpty)
+        // Off the button and let go beside the menu: it closes, as before.
+        let start = middle(of: button)
+        button.mouseDown(with: mouse(.leftMouseDown, at: start, in: window))
+        let menu = try #require(MenuPanel.current)
+        defer { menu.close(animated: false) }
+        button.mouseDragged(with: mouse(.leftMouseDragged, at: NSPoint(x: start.x - 60, y: start.y), in: window))
+        try await hold()
+        button.mouseUp(with: mouse(.leftMouseUp, at: NSPoint(x: start.x - 60, y: start.y), in: window))
+        #expect(MenuPanel.current == nil)
+        #expect(chosen.isEmpty)
+    }
+
     /// A window over a fresh manager with one blank tab; the library is restored after.
     private func inWindow(_ body: (BrowserWindowController, NSWindow) async throws -> Void) async throws {
         let before = Library.shared.snapshot
@@ -2033,6 +2990,25 @@ struct MenuPressTests {
             let frame = menu.convert(menu.bounds, to: nil)
             try await hold()
             sidebar.rightMouseUp(with: mouse(.rightMouseUp, at: NSPoint(x: frame.maxX + 200, y: frame.midY), in: window))
+            #expect(MenuPanel.current == nil)
+        }
+    }
+
+    /// A Control-press there does the same with the left button.
+    @Test func aControlPressOnTheSidebarsEmptySpaceSlidesThroughItsMenu() async throws {
+        try await inWindow { controller, window in
+            let sidebar = controller.sidebar
+            let point = sidebar.convert(NSPoint(x: sidebar.bounds.midX, y: sidebar.bounds.maxY - 80), to: nil)
+            sidebar.mouseDown(with: mouse(.leftMouseDown, at: point, in: window, flags: .control))
+            let menu = try #require(MenuPanel.current)
+            defer { menu.close(animated: false) }
+            #expect(menu.anchor === sidebar)
+            let index = try #require(enabledItem(after: 0, in: menu))
+            sidebar.mouseDragged(with: mouse(.leftMouseDragged, at: menu.debugItemPoint(index), in: window, flags: .control))
+            #expect(menu.highlightedIndex == index)
+            let frame = menu.convert(menu.bounds, to: nil)
+            try await hold()
+            sidebar.mouseUp(with: mouse(.leftMouseUp, at: NSPoint(x: frame.maxX + 200, y: frame.midY), in: window, flags: .control))
             #expect(MenuPanel.current == nil)
         }
     }

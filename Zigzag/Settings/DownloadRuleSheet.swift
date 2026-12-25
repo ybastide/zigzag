@@ -146,7 +146,7 @@ enum DownloadRuleSheet {
             let place = DropdownButton()
             place.options = OpenInZigzag.Choice.allCases.map { DropdownButton.Option(title: $0.title) }
             place.selectedIndex = openInChoices.firstIndex(of: action.openIn) ?? 0
-            place.toolTip = String(localized: "A rule that hasn’t been told asks the first time it fires, and keeps your answer.", comment: "Tooltip on the Open in choice of an Open URL download rule.")
+            place.help = String(localized: "With Ask, you choose where each web address opens.", comment: "Tooltip on the Opens in choice of an Open URL download rule. Ask is that menu's first choice.")
             openInField = place
             actionRows.append(FormSheet.Row(label: String(localized: "Opens in", comment: "Label of the choice of where a web address opens, in an Open URL download rule's sheet."),
                                             view: place))
@@ -231,11 +231,12 @@ enum DownloadRuleSheet {
             stylePicker = style
             actionRows.append(FormSheet.Row(label: String(localized: "Protocol", comment: "Label of the protocol choice in a JSON-RPC download rule's sheet."), view: style))
             let parameters = MultilineField(text: action.rpcParameters)
+            parameters.onChange = { _ in sheetRef?.revalidate() }
             parametersView = parameters
             actionRows.append(FormSheet.Row(label: String(localized: "Parameters", comment: "Label of the parameters field in a JSON-RPC download rule's sheet."),
                                             view: parameters, height: 110))
-            actionRows.append(.note(String(localized: "A JSON array. Tokens are filled in.",
-                                           comment: "Under the parameters of a JSON-RPC download rule.")))
+            actionRows.append(.note(String(localized: "A JSON array. The tokens listed below are filled in, and {secret} is what’s in the Token field. aria2 over JSON-RPC needs no {secret}.",
+                                           comment: "Under the parameters of a JSON-RPC download rule. The tokens listed below are placeholders like {link}; Token is the name of the field under this note, for a service's own token. Keep {secret} as it is.")))
             let secret = FilledField(placeholder: String(localized: "Token, if the service asks for one", comment: "Placeholder of the token field in a JSON-RPC download rule's sheet. It's kept in the Keychain."), secure: true)
             secret.stringValue = existing.flatMap { HandoffSecrets.secret(for: $0.id) } ?? ""
             secret.toolTip = String(localized: "Kept in the Keychain", comment: "Tooltip on the token field of a JSON-RPC download rule's sheet.")
@@ -441,6 +442,9 @@ enum DownloadRuleSheet {
                 field?.isInvalid = note != nil
                 field?.toolTip = note
             }
+            let parametersNote = notes[.action(.parameters)]
+            parametersView?.isInvalid = parametersNote != nil
+            parametersView?.toolTip = parametersNote
             if customFolderMissing() {
                 folderField?.isInvalid = true
                 folderField?.toolTip = customFolderNote
@@ -651,7 +655,7 @@ enum DownloadRuleSheet {
     }
 
     /// An action field that blocks Add.
-    enum ActionField: Hashable { case app, url, script, endpoint, method, folder }
+    enum ActionField: Hashable { case app, url, script, endpoint, method, parameters, folder }
 
     /// The action field still missing input and its note; nil when runnable. Outside the sheet so `isComplete` is
     /// tested for every kind, and a disabled Add always names the field. A scheme-less address (`bing.com`) has its own
@@ -676,9 +680,11 @@ enum DownloadRuleSheet {
             if !action.endpointIsUsable {
                 return (.endpoint, String(localized: "Type the address of the JSON-RPC service, like http://127.0.0.1:6800/jsonrpc.", comment: "Tooltip on the endpoint field of a JSON-RPC download rule that has none, or one that has a scheme missing or no address at all, so its Add button is greyed."))
             }
-            return action.rpcMethod.isEmpty
-                ? (.method, String(localized: "Name the method to call on the service.", comment: "Tooltip on the method field of a JSON-RPC download rule that names no method, so its Add button is greyed."))
-                : nil
+            if action.rpcMethod.isEmpty {
+                return (.method, String(localized: "Name the method to call on the service.", comment: "Tooltip on the method field of a JSON-RPC download rule that names no method, so its Add button is greyed."))
+            }
+            return action.parametersAreUsable ? nil
+                : (.parameters, String(localized: "Type the parameters as a JSON array, like [\"{link}\"].", comment: "Tooltip on the parameters field of a JSON-RPC download rule whose parameters aren't a JSON array, so its Add button is greyed. Keep the brackets and {link} as they are."))
         case .saveToFolder:
             if action.folderPath.isEmpty {
                 return (.folder, String(localized: "Choose the folder this type is saved into.", comment: "Tooltip on the folder field of a per-extension destination that saves files with no folder chosen, so its Add button is greyed."))

@@ -72,6 +72,15 @@ struct CertificateTrustTests {
         #expect(unread.contains(ErrorPage.escape(ErrorPage.NoWayPast.noCertificate.text)))
     }
 
+    /// A plus, an ampersand or an equals sign written as %2B, %26 or %3D stays so: a share link's token opens as given.
+    @Test func certificateProceedKeepsTheAddressAsWritten() throws {
+        for address in ["https://nas.local:5001/share?token=ab%2Bcd%3D%3D&mail=me%2Bwork@example.com", "https://nas.local/?q=a+b%26c&d&e=#part+%2B"] {
+            let page = try #require(URL(string: address))
+            let link = try #require(CertificateExceptions.proceedLink(for: page, nonce: "abc"))
+            #expect(CertificateExceptions.destination(of: link, warnedHost: "nas.local", nonce: "abc")?.absoluteString == address)
+        }
+    }
+
     @Test func readsStrictTransportHeaders() {
         #expect(StrictTransport.parse("max-age=31536000; includeSubDomains") == .init(maxAge: 31_536_000, includesSubdomains: true))
         #expect(StrictTransport.parse("max-age=\"600\"") == .init(maxAge: 600, includesSubdomains: false))
@@ -614,6 +623,26 @@ extension CertificateTrustTests {
             #expect(CertificateExceptions.rememberedSites(in: first.id).isEmpty)
             #expect(CertificateExceptions.allows("10.0.0.10", port: 8443, leaf: theirs, in: other.store))
             #expect(CertificateExceptions.hasException(for: "10.0.0.10", port: 8443, in: other.store))
+        }
+    }
+
+    /// A profile that's deleted takes the servers trusted in it along; the first profile's stay.
+    @Test func aDeletedProfileLeavesNoTrustedServer() {
+        let library = Library.shared
+        let info = library.addProfile(name: "Certificate trust test")
+        let other = Profiles.shared.profile(info.id), first = Profiles.shared.default
+        defer {
+            library.removeProfile(info.id)
+            library.finishedRemovingProfile(info.id)
+        }
+        withDefaults { defaults in
+            defer { CertificateExceptions.forgetRemembered(host: "10.0.0.12", port: 8443, of: first.id) }
+            #expect(CertificateExceptions.allow("10.0.0.12", port: 8443, certificate: Data([1]), in: first.store))
+            #expect(CertificateExceptions.allow("10.0.0.11", port: 8443, certificate: Data([2]), in: other.store))
+            #expect(defaults.dictionary(forKey: "TrustedCertificates.\(info.id.uuidString)")?.count == 1)
+            ProfileKey.forget(info.id, in: defaults)
+            #expect(defaults.object(forKey: "TrustedCertificates.\(info.id.uuidString)") == nil)
+            #expect(CertificateExceptions.rememberedSites(in: first.id).map(\.name) == ["10.0.0.12:8443"])
         }
     }
 

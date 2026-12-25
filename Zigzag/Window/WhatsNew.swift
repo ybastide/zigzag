@@ -269,7 +269,7 @@ enum WhatsNew {
             out.append(NSAttributedString(string: index == 0 ? " " : ", ", attributes: quiet))
             var link = quiet
             link[.link] = issue.url
-            link[.toolTip] = String(localized: "#\(issue.number) on GitHub", comment: "Tooltip of an issue number at the end of a point in What’s New, like “#32 on GitHub”.")
+            link[.toolTip] = String(localized: "#\(String(issue.number)) on GitHub", comment: "Tooltip of an issue number at the end of a point in What’s New, like “#32 on GitHub”.")
             out.append(NSAttributedString(string: "#\(issue.number)", attributes: link))
         }
         let paragraph = NSMutableParagraphStyle()
@@ -471,7 +471,7 @@ final class WhatsNewSheet: NSView, NSTextViewDelegate {
     /// Answered and fading: clicks pass through immediately.
     private var isLeaving = false
     override func hitTest(_ point: NSPoint) -> NSView? { isLeaving ? nil : super.hitTest(point) }
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
 
     /// A point's words, wrapping, with links you can click: read-only, drawn on the panel.
     private static func textView(_ text: NSAttributedString) -> NSTextView {
@@ -556,10 +556,8 @@ final class WhatsNewSheet: NSView, NSTextViewDelegate {
     /// A sheet needing an answer is open (Install as App, a confirmation, an extension's, a page dialog): don't stack
     /// on it.
     private static func otherSheetIsUp(in controller: BrowserWindowController) -> Bool {
-        let hosts = [controller.window?.contentView, controller.root.overlay].compactMap { $0 }
         // Page dialogs sit over their page, so check each page host.
-        return hosts.contains { $0.subviews.contains { $0 is FormSheet || $0 is ConfirmSheet || $0 is ExtensionSheet } }
-            || PageDialogSheet.isShowing(in: controller.window)
+        controller.sheetIsUp || PageDialogSheet.isShowing(in: controller.window)
     }
 
     /// Another sheet is opening in `window`: the notes give way.
@@ -575,6 +573,12 @@ final class WhatsNewSheet: NSView, NSTextViewDelegate {
         let key = Shortcuts.latinKey(of: event)
         if mods == .command && key == "q" || AppDelegate.isQuitKey(event) { return event }
         if mods == .command, key == "c", window?.firstResponder is NSTextView { return event }
+        // Tab goes round its two buttons, as in the other sheets; the one it's on takes Return and Space.
+        if mods.isEmpty, event.keyCode == 48 {
+            window?.moveFocus(among: buttons.onScreenOrder, backward: event.modifierFlags.contains(.shift))
+            return nil
+        }
+        if mods.isEmpty, [36, 49, 76].contains(event.keyCode), buttons.onScreenOrder.contains(where: { $0 === window?.firstResponder }) { return event }
         if mods.isEmpty && [36, 76, 53].contains(event.keyCode) || mods == .command && key == "w" { close(); return nil }
         guard mods.isEmpty || mods == .command else { return nil }
         let clip = scroll.contentView

@@ -494,12 +494,164 @@ struct AppLinkQuestionTests {
     }
 }
 
+/// A page asking for one it opened to come forward: a link to a tab open by name, or `popup.focus()`.
+@MainActor
+@Suite(.serialized)
+struct PageComesForwardTests {
+    private func until(_ seconds: Double = 5, _ condition: () -> Bool) async -> Bool {
+        for _ in 0..<Int(seconds / 0.02) {
+            if condition() { return true }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        return condition()
+    }
+
+    /// A window on a local page, in front with the keys, that has opened `/docs` by name with `features`.
+    private func onAPage(opening features: String = "",
+                         _ body: (_ controller: BrowserWindowController, _ tab: Tab, _ page: WKWebView) async throws -> Void) async throws {
+        let server = try LocalPageServer { _, path in LocalPageServer.Reply.html("<!doctype html><title>\(path)</title>") }
+        let site = try await server.start()
+        defer { server.stop() }
+        let before = Library.shared.snapshot
+        defer { Library.shared.restore(before) }
+        let space = Library.shared.spaces[0].id
+        let manager = TabManager(spaceID: space)
+        defer { manager.invalidate() }
+        let tab = Tab(url: nil, spaceID: space)
+        manager.adopt([tab], in: space)
+        manager.select(tab)
+        let controller = BrowserWindowController(tabManager: manager, frame: NSRect(x: 100, y: 100, width: 900, height: 600))
+        defer { controller.window?.close() }
+        let window = try #require(controller.window as? BrowserWindow)
+        window.debugActsKey = true
+        window.orderBack(nil)
+        _ = tab.load(site)
+        let page = tab.ensureWebView()
+        #expect(await until { !page.isLoading && page.title == "/" && page.window === window && !page.bounds.isEmpty })
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
+        let front = PageInput.pageInFront
+        PageInput.pageInFront = { page }
+        defer { PageInput.pageInFront = front }
+        _ = try await page.evaluateJavaScript("window.docs = window.open('/docs', 'docs', '\(features)'); 1")
+        try await body(controller, tab, page)
+    }
+
+    /// The page is seen with the keys and its own process knows: only then does WebKit pass on what it asks.
+    private func hasKeys(_ page: WKWebView) async -> Bool {
+        let isFocused = await until { page.window?.makeFirstResponder(page) == true }
+        guard isFocused else { return false }
+        for _ in 0..<250 {
+            if (try? await page.evaluateJavaScript("document.hasFocus() && document.visibilityState == 'visible'")) as? Bool == true { return true }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        return false
+    }
+
+    private func focusDocs(from page: WKWebView) async throws {
+        _ = try await page.evaluateJavaScript("window.docs.focus(); 1")
+    }
+
+    /// Presses a link to `/docs` in the tab or window open by that name.
+    private func pressDocsLink(in page: WKWebView) async throws {
+        _ = try await page.evaluateJavaScript("""
+        (() => { const link = document.createElement('a'); link.href = '/docs'; link.target = 'docs'; document.body.append(link); link.click(); return 1 })()
+        """)
+    }
+
+    /// WebKit loads a link to a tab open by its name in that tab, and asks for it to come forward. It does after your
+    /// click, once a click, and never on the page's own.
+    @Test func aClickBringsTheTabOpenByNameForward() async throws {
+        try await onAPage { controller, tab, page in
+            let manager = controller.tabManager
+            let docs = try #require(manager.allTabs.first { $0 !== tab })
+            #expect(await until { docs.webView?.title == "/docs" })
+            manager.select(tab)
+            #expect(await hasKeys(page))
+            try await focusDocs(from: page)
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(manager.selectedTab === tab)
+            PageInput.note(in: page)
+            try await pressDocsLink(in: page)
+            #expect(await until { manager.selectedTab === docs })
+            manager.select(tab)
+            #expect(await hasKeys(page))
+            try await focusDocs(from: page)
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(manager.selectedTab === tab)
+        }
+    }
+
+    /// A sign-in window that slipped behind comes back when its page's button is clicked again.
+    @Test func aClickBringsThePopUpBack() async throws {
+        let open = PopupWindowController.all
+        try await onAPage(opening: "width=400,height=300") { _, _, page in
+            let popup = try #require(PopupWindowController.all.first { popup in !open.contains { $0 === popup } })
+            defer { popup.close() }
+            let window = try #require(popup.window)
+            #expect(await until { popup.webView.title == "/docs" })
+            window.orderOut(nil)
+            #expect(await hasKeys(page))
+            try await focusDocs(from: page)
+            try await Task.sleep(for: .milliseconds(300))
+            #expect(!window.isVisible)
+            PageInput.note(in: page)
+            try await focusDocs(from: page)
+            #expect(await until { window.isVisible })
+        }
+    }
+
+    /// ⌘ with a click opens the link behind, so nothing comes forward; nor does a page the one in front has nothing to
+    /// do with, one asking long after the click, or one asking while you type.
+    @Test func onlyAPlainClickInItsOwnSiteCounts() async throws {
+        try await onAPage { controller, tab, page in
+            let manager = controller.tabManager, window = try #require(controller.window)
+            let docs = try #require(manager.allTabs.first { $0 !== tab }?.webView)
+            let other = manager.newTab(url: nil, select: false).ensureWebView()
+            manager.select(tab)
+            #expect(await until { page.window === window && !page.bounds.isEmpty })
+            @MainActor func click(_ modifiers: NSEvent.ModifierFlags) throws {
+                let middle = page.convert(NSPoint(x: page.bounds.midX, y: page.bounds.midY), to: nil)
+                PopupNotice.noteInput(try #require(NSEvent.mouseEvent(
+                    with: .leftMouseUp, location: middle, modifierFlags: modifiers, timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 0)))
+            }
+            for held in [NSEvent.ModifierFlags.command, .shift, .option] {
+                try click(held)
+                #expect(!PageInput.bringsForward(docs))
+            }
+            @MainActor func press(_ key: UInt16, _ text: String) throws {
+                PopupNotice.noteInput(try #require(NSEvent.keyEvent(
+                    with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber, context: nil, characters: text, charactersIgnoringModifiers: text,
+                    isARepeat: false, keyCode: key)))
+            }
+            #expect(await hasKeys(page))
+            for (key, text) in [(36, "\r"), (76, "\u{3}"), (49, " ")] as [(UInt16, String)] {
+                try press(key, text)
+                #expect(PageInput.bringsForward(docs), "key \(key)")
+            }
+            _ = try await page.evaluateJavaScript("document.body.append(document.createElement('textarea')); document.querySelector('textarea').focus(); 1")
+            #expect(await until { page.inputContext != nil })
+            for (key, text) in [(0, "a"), (49, " ")] as [(UInt16, String)] {
+                try click([])
+                try press(key, text)
+                #expect(!PageInput.bringsForward(docs), "key \(key)")
+            }
+            try click([])
+            #expect(!PageInput.bringsForward(other))
+            #expect(!PageInput.bringsForward(page))
+            #expect(!PageInput.bringsForward(docs, now: ProcessInfo.processInfo.systemUptime + PageInput.questionWindow))
+            #expect(PageInput.bringsForward(docs))
+        }
+    }
+}
+
 /// Pin Link and Bookmark Link… in the menu of a real page's link, in a window never shown.
 @MainActor
 @Suite(.serialized)
 struct PinLinkTests {
     /// WebKit's own Open Link in New Window: the page asks for a new web view, which WebKit doesn't count as clicked.
-    private final class NewWindowItem: NSObject {
+    final class NewWindowItem: NSObject {
         let page: BrowserWebView, link: URL
         init(page: BrowserWebView, link: URL) {
             self.page = page
@@ -639,6 +791,161 @@ struct PinLinkTests {
             #expect(Library.shared.bookmarks(in: space).first { $0.url == story }?.title == "The story")
         }
     }
+}
+
+/// A link clicked in a real page: where it opens, and what it leaves alone (#1057).
+@MainActor
+@Suite(.serialized)
+struct ClickedLinkTests {
+    private func until(_ seconds: Double = 10, _ condition: () -> Bool) async -> Bool {
+        for _ in 0..<Int(seconds / 0.02) {
+            if condition() { return true }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        return condition()
+    }
+
+    nonisolated private static func reply(_ path: String, _ redirects: [String: String], title: String, body: String = "") -> LocalPageServer.Reply {
+        guard let target = redirects[path] else { return .html("<!doctype html><title>\(title)</title>\(body)") }
+        return LocalPageServer.Reply(status: "302 Found", headers: ["Location": target])
+    }
+
+    /// A tab on a page of 127.0.0.1 holding `links`, by id; `elsewhere` is another site's address on this Mac.
+    private func onAPage(links: @escaping @Sendable (_ elsewhere: String) -> [String: String],
+                         redirects: @escaping @Sendable (_ elsewhere: String) -> [String: String] = { _ in [:] },
+                         _ body: (_ tab: Tab, _ page: WKWebView, _ host: LinkRecordingHost, _ elsewhere: String) async throws -> Void) async throws {
+        let other = try LocalPageServer { _, path in Self.reply(path, redirects(""), title: "elsewhere") }
+        let its = try await other.start()
+        defer { other.stop() }
+        let elsewhere = "http://localhost:\(try #require(its.port))"
+        let anchors = links(elsewhere).map { "<a id='\($0.key)' \($0.value)>\($0.key)</a>" }.joined()
+        let server = try LocalPageServer { _, path in Self.reply(path, redirects(elsewhere), title: "page", body: anchors) }
+        let site = try await server.start()
+        defer { server.stop() }
+        let host = LinkRecordingHost()
+        let tab = Tab(url: site, spaceID: Library.shared.spaces[0].id)
+        tab.host = host
+        defer { tab.close() }
+        let page = tab.ensureWebView()
+        #expect(await until { page.title == "page" && !page.isLoading })
+        try await body(tab, page, host, elsewhere)
+    }
+
+    private func click(_ id: String, in page: WKWebView) async throws {
+        _ = try await page.evaluateJavaScript("document.getElementById('\(id)').click(); 1")
+    }
+
+    /// Log In on the page's own site, which redirects to the company's sign-in at an address no list knows, and that
+    /// one to a page of its own; Out leaves by a redirect too.
+    private func onAPageWithSignIn(_ body: (_ tab: Tab, _ page: WKWebView, _ host: LinkRecordingHost, _ elsewhere: String) async throws -> Void) async throws {
+        try await onAPage(links: { _ in ["login": "href='/start'", "out": "href='/out'"] },
+                          redirects: { ["/start": "\($0)/adfs/ls/?SAMLRequest=fZJNT", "/adfs/ls/?SAMLRequest=fZJNT": "/adfs/form", "/out": "\($0)/article"] },
+                          body)
+    }
+
+    /// A pinned page, a favorite or an installed app keeps its site, and signs in on it all the same.
+    @Test func aRedirectToASignInStaysInAPageThatKeepsItsSite() async throws {
+        try await onAPageWithSignIn { tab, page, host, elsewhere in
+            tab.keepsSite = true
+            // A redirect anywhere else opens beside it, as a link there does.
+            try await click("out", in: page)
+            #expect(await until { !host.opened.isEmpty })
+            #expect(host.opened.map(\.url.absoluteString) == ["\(elsewhere)/article"] && page.title == "page")
+            try await click("login", in: page)
+            #expect(await until { page.title == "elsewhere" && !page.isLoading })
+            #expect(page.url?.absoluteString == "\(elsewhere)/adfs/form")
+            #expect(host.opened.count == 1)
+        }
+    }
+
+    @Test func aRedirectToASignInIsNeverRoutedToASpace() async throws {
+        try await onAPageWithSignIn { _, page, host, elsewhere in
+            host.routes = { $0.absoluteString.hasPrefix(elsewhere) }
+            try await click("login", in: page)
+            #expect(await until { page.title == "elsewhere" && !page.isLoading })
+            #expect(page.url?.absoluteString == "\(elsewhere)/adfs/form")
+            #expect(host.routed.isEmpty)
+        }
+    }
+
+    /// A link rule for the sign-in's site still takes a redirect to any other page there.
+    @Test func aRedirectToASignInIsNeverTakenByALinkRule() async throws {
+        try await onAPageWithSignIn { _, page, _, elsewhere in
+            // Already answered Hand Off, to a program that does nothing.
+            var action = DownloadRuleAction(kind: .runScript)
+            action.scriptPath = "/usr/bin/true"
+            var rule = DownloadRule(name: "Elsewhere \(UUID().uuidString)", applies: .linksAndDownloads, match: .startsWith,
+                                    pattern: elsewhere, action: action)
+            rule.handoffAnswer = "handOff"
+            let store = DownloadRulesStore.shared
+            store.replace([rule] + store.rules)
+            let port = URL(string: elsewhere)?.port
+            @MainActor func taken() -> [DownloadItem] {
+                DownloadManager.shared.items.filter { $0.state == .handedOff && $0.sourceURL?.port == port }
+            }
+            defer {
+                store.replace(store.rules.filter { $0.id != rule.id })
+                for record in taken() { DownloadManager.shared.remove(record) }
+            }
+            try await click("out", in: page)
+            #expect(await until { !taken().isEmpty })
+            #expect(taken().map { $0.sourceURL?.path } == ["/article"] && page.title == "page")
+            try await click("login", in: page)
+            #expect(await until { page.title == "elsewhere" && !page.isLoading })
+            #expect(page.url?.absoluteString == "\(elsewhere)/adfs/form")
+            #expect(taken().count == 1)
+        }
+    }
+
+    /// A link that opens a new tab for a site allowed WebRTC: the page that stays doesn't get it.
+    @Test func aLinkForANewTabLeavesThisPagesSettingsAlone() async throws {
+        guard WebRTCProtection.isAvailable else { return }
+        let suite = "ClickedLinkTests-\(UUID().uuidString)"
+        let saved = SitePermissions.defaults
+        SitePermissions.defaults = try #require(UserDefaults(suiteName: suite))
+        defer {
+            SitePermissions.defaults.removeScratchSuite(suite)
+            SitePermissions.defaults = saved
+        }
+        WebRTCProtection.isOn = true
+        try await onAPage(links: { ["call": "target='_blank' href='\($0)/call'"] }) { tab, page, host, elsewhere in
+            @MainActor func hasWebRTC() -> Bool? { page.configuration.preferences.value(forKey: "peerConnectionEnabled") as? Bool }
+            SitePermissions.setChoice(.allow, for: .webRTC, origin: elsewhere, profile: tab.profile.id)
+            #expect(WebRTCProtection.allows(URL(string: elsewhere), in: tab))
+            #expect(hasWebRTC() == false)
+            try await click("call", in: page)
+            #expect(await until { !host.windows.isEmpty })
+            #expect(host.windows.map(\.path) == ["/call"])
+            #expect(hasWebRTC() == false)
+        }
+    }
+}
+
+/// A tab host that notes where links open.
+@MainActor
+final class LinkRecordingHost: TabHost {
+    var opened: [(url: URL, disposition: OpenDisposition, sender: Tab.LoadSender)] = []
+    /// New windows the page asked for; none is made.
+    var windows: [URL] = []
+    /// The addresses a rule sends to another space, and the links it took.
+    var routes: (URL) -> Bool = { _ in false }
+    var routed: [URL] = []
+    var hostWindow: NSWindow? { nil }
+    func tab(_ tab: Tab, openURL url: URL, disposition: OpenDisposition, by sender: Tab.LoadSender) { opened.append((url, disposition, sender)) }
+    func tab(_ tab: Tab, routesLink url: URL, arrival: SiteRoutes.Arrival, inBackground: Bool) -> Bool {
+        guard routes(url) else { return false }
+        routed.append(url)
+        return true
+    }
+    func tab(_ tab: Tab, createWebViewWith configuration: WKWebViewConfiguration, for action: WKNavigationAction,
+             features: WKWindowFeatures) -> WKWebView? {
+        if let url = action.request.url { windows.append(url) }
+        return nil
+    }
+    func tabDidRequestClose(_ tab: Tab) {}
+    func tabWantsToReturnToOpener(_ tab: Tab) {}
+    func tab(_ tab: Tab, hoveringLink url: URL?) {}
+    func tabWantsToBeShown(_ tab: Tab) {}
 }
 
 /// A tab host that records the configuration its in-page Mini was offered.

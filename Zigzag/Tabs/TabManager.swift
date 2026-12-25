@@ -33,7 +33,7 @@ final class TabManager {
     private var openedSinceSwitch: Set<UUID> = []
     /// A tab you opened yourself (⌘T, New Tab), and the tab you were on: closing it before you switch goes back there.
     private var newTabReturns: [UUID: UUID] = [:]
-    /// Set while a selection is Zigzag's own (a new tab, after a close), which keeps `openedSinceSwitch`.
+    /// Set while a selection is Zigzag's own (a new or reopened tab, after a close), which keeps `openedSinceSwitch`.
     private var selectingQuietly = false
     #if DEBUG
     var closedTabCount: Int { closedTabs.count }
@@ -106,6 +106,8 @@ final class TabManager {
         var childIDs: [UUID] = []
         /// Whether the tabs under it were folded away, so they come back folded.
         var isCollapsed = false
+        /// You had muted it: it comes back muted.
+        var isMuted = false
         /// Its tab group; reopening restores it (and the group if it was removed).
         var groupID: UUID? = nil
         /// When it closed, so ⇧⌘T takes the latest closed anywhere, tab or window.
@@ -114,6 +116,8 @@ final class TabManager {
         var bookmarkID: UUID? = nil
         /// Closed because its space left the library (sync, a backup, undo): for ⇧⌘T here only, never sent as a close.
         var leftWithSpace = false
+        /// Its page, if Zigzag wrote it (`Tab.writtenPage`).
+        var writtenPage: String? = nil
     }
 
     /// Private windows share one throwaway store between their tabs, gone when the window closes.
@@ -215,10 +219,17 @@ final class TabManager {
     /// The tab extensions were last told you're on in this window; nil on the empty page.
     private weak var toldActive: Tab?
 
-    /// Selection changed. Pages this window stopped showing appear in any shared window waiting for them.
-    private func selectionChanged() {
+    /// Selection changed. Pages this window stopped showing appear in any shared window waiting for them. `leftAt`: when
+    /// you left them, for a caller that has marked the page you're on now.
+    private func selectionChanged(leftAt: Date = Date()) {
         let before = shownLastTime
         shownLastTime = shownSignature
+        // Every page gone from sight was seen until then, however it left. The one you were on comes first in `before`,
+        // and the pages beside it count as a second earlier, so it stays the last used.
+        for (place, id) in before.enumerated() where !shownLastTime.contains(id) {
+            let seen = place == 0 ? leftAt : leftAt.addingTimeInterval(-1)
+            if let tab = tab(with: id), tab.lastActivated < seen { tab.markActivated(at: seen) }
+        }
         if #available(macOS 15.4, *), selectedTab !== toldActive {
             let previous = toldActive.flatMap { self.tab(with: $0.id) }
             toldActive = selectedTab
@@ -467,7 +478,13 @@ final class TabManager {
     /// Where a new tab lands in a space's list: next to the tab it came from, or below the tab you're on; from a page
     /// that isn't in the list, a pinned one or a favorite, at the top. After the others that page already opened
     /// there, so a row of links stays in reading order. Next to a tab means after the tabs nested under it too.
-    private func newTabIndex(in space: UUID, opener: Tab?, select: Bool) -> Int {
+    /// The tab a new one goes beside: `beside` when it's in the space's list, else the one you're on.
+    private func neighbor(_ beside: Tab?, in space: UUID) -> Tab? {
+        if let beside, tabsBySpace[space]?.contains(where: { $0 === beside }) == true { return beside }
+        return space == currentSpaceID ? selectedTab : nil
+    }
+
+    private func newTabIndex(in space: UUID, opener: Tab?, beside: Tab?, select: Bool) -> Int {
         let list = tabsBySpace[space] ?? []
         let nodes = treeNodes(in: space)
         switch Self.otherNewTabPlace {
@@ -475,7 +492,7 @@ final class TabManager {
         case .bottom: return list.count
         case .next:
             func end(of tab: Tab?) -> Int? { list.firstIndex { $0 === tab }.map { TabTree.subtreeEnd(at: $0, in: nodes) } }
-            let here = space == currentSpaceID ? selectedTab : nil
+            let here = neighbor(beside, in: space)
             guard let opener else {
                 let index = end(of: here) ?? 0
                 // Several opened in a row beside the same tab (an extension opening a few pages) keep their order:
@@ -501,15 +518,15 @@ final class TabManager {
     /// at that tab's level, and never breaks into another tab's group.
     /// With Next to Tabs from the Same Site, a page goes with its site's tabs in the space (never a pinned page or
     /// favorite: those keep their places), in the group the last of them is in.
-    private func newTabPlacement(in space: UUID, opener: Tab?, select: Bool, site page: URL?) -> (index: Int, parent: UUID?) {
+    private func newTabPlacement(in space: UUID, opener: Tab?, beside: Tab? = nil, select: Bool, site page: URL?) -> (index: Int, parent: UUID?) {
         let nodes = treeNodes(in: space)
         if Self.nestsOpenedLinks, let opener, opener.bookmarkID == nil, !opener.isOutsideTabList, opener.spaceID == space,
            let at = TabTree.childIndex(of: opener.id, in: nodes) {
             return (at, opener.id)
         }
         if let place = sameSitePlacement(in: space, opener: opener, site: page) { return place }
-        let index = newTabIndex(in: space, opener: opener, select: select)
-        let anchor = opener ?? (space == currentSpaceID ? selectedTab : nil)
+        let index = newTabIndex(in: space, opener: opener, beside: beside, select: select)
+        let anchor = opener ?? neighbor(beside, in: space)
         return (index, TabTree.parent(at: index, preferring: anchor?.bookmarkID == nil ? anchor?.parentID : nil, in: nodes))
     }
 
@@ -527,10 +544,11 @@ final class TabManager {
     private struct PlacedBeside { weak var anchor: Tab?; weak var last: Tab? }
 
     /// `httpFallback`: `url` is https for a scheme-less address; retried over http if unreachable
-    /// (`CommandRanker.Destination`). `keepsToAIApps`: on the AI Apps profile from the start, never yours.
+    /// (`CommandRanker.Destination`). `keepsToAIApps`: on the AI Apps profile from the start, never yours. `beside`: the
+    /// tab it's a copy of, whose place in the list stands for the one you're on.
     @discardableResult
     func newTab(url: URL?, spaceID: UUID? = nil, select: Bool = true, configuration: WKWebViewConfiguration? = nil,
-                opener: Tab? = nil, title: String? = nil, site: URL? = nil, by sender: Tab.LoadSender = .zigzag,
+                opener: Tab? = nil, beside: Tab? = nil, title: String? = nil, site: URL? = nil, by sender: Tab.LoadSender = .zigzag,
                 httpFallback: Bool = false, keepsToAIApps: Bool = false) -> Tab {
         // A page another page opened stays with it: WebKit made it in that page's profile.
         // One WebKit made for a page with no tab of its own here (a Zigzag Mini's, a sign-in window's) goes to a
@@ -549,11 +567,11 @@ final class TabManager {
         if opener == nil, select, configuration == nil, let before = selectedTab, before.spaceID == space { newTabReturns[tab.id] = before.id }
         // Placed once, as Settings says; the list never reorders itself after that.
         // `site`: the page a tab made empty is about to load, for Next to Tabs from the Same Site.
-        let place = newTabPlacement(in: space, opener: opener, select: select, site: url ?? site)
+        let place = newTabPlacement(in: space, opener: opener, beside: beside, select: select, site: url ?? site)
         tab.parentID = place.parent
         tabsBySpace[space, default: []].insert(tab, at: place.index)
         // Opened from a grouped tab right after the group's last tab: join the group. Inside the group it joins anyway.
-        let anchor = opener ?? (space == currentSpaceID ? selectedTab : nil)
+        let anchor = opener ?? neighbor(beside, in: space)
         if let group = anchor?.groupID, anchor?.spaceID == space, place.index > 0, tabs(in: space)[place.index - 1].groupID == group {
             tab.groupID = group
         }
@@ -579,12 +597,18 @@ final class TabManager {
     }
 
     /// Pages as new tabs side by side in this order, where one new tab would go (Open All in Tabs, #343). All start
-    /// loading right away; the first shows.
+    /// loading right away; the first shows, or with `select` off they all open behind the tab you're on.
     @discardableResult
-    func newTabs(_ pages: [(url: URL?, title: String?)]) -> [Tab] {
+    func newTabs(_ pages: [(url: URL?, title: String?)], select: Bool = true) -> [Tab] {
         guard let first = pages.first else { return [] }
+        // Behind, each goes with the tabs from its own site when that's the choice.
+        if !select, Self.newTabPlace == .sameSite {
+            var made: [Int: Tab] = [:]
+            for index in placingOrder(of: pages.map { $0.url }) { made[index] = newTab(url: pages[index].url, select: false, title: pages[index].title) }
+            return pages.indices.compactMap { made[$0] }
+        }
         let space = currentSpaceID
-        let place = newTabPlacement(in: space, opener: nil, select: true, site: first.url)
+        let place = newTabPlacement(in: space, opener: nil, select: select, site: first.url)
         let anchor = selectedTab?.spaceID == space ? selectedTab : nil
         let joins = anchor?.groupID.flatMap { group in place.index > 0 && tabs(in: space)[place.index - 1].groupID == group ? group : nil }
         let made = pages.map { page in
@@ -598,15 +622,24 @@ final class TabManager {
         }
         tabsBySpace[space, default: []].insert(contentsOf: made, at: place.index)
         unfold(place.parent)
-        placedBeside = nil
+        placedBeside = !select && Self.newTabPlace == .next ? PlacedBeside(anchor: selectedTab, last: made.last) : nil
         if #available(macOS 15.4, *) { made.forEach { ExtensionCenter.tabOpened($0) } }
         structureChanged()
-        for tab in made.dropFirst().reversed() {
+        for tab in select ? made.dropFirst().reversed() : made {
             recentTabIDs.insert(tab.id, at: min(1, recentTabIDs.count))
             if tab.url != nil { tab.ensureWebView() }
         }
-        select(made[0])
+        if select { self.select(made[0]) }
         return made
+    }
+
+    /// The order to place `urls` in, one at a time by site, for them to end up in theirs. At the top each goes in above the
+    /// one before, so the first from each site with no tab open go last to first; the rest then follow their site's.
+    private func placingOrder(of urls: [URL?]) -> [Int] {
+        guard Self.otherNewTabPlace == .top else { return Array(urls.indices) }
+        var sites = Set(currentTabs.compactMap { Self.site(of: $0.url) })
+        let onTop = urls.indices.filter { index in Self.site(of: urls[index]).map { sites.insert($0).inserted } ?? true }
+        return onTop.reversed() + urls.indices.filter { !onTop.contains($0) }
     }
 
     /// Links as new tabs behind the one you're on, side by side in this order where one new tab would go. None loads
@@ -648,6 +681,14 @@ final class TabManager {
         var groupID: UUID? = nil
     }
 
+    /// Where tabs stood in the window they left for another (`take`): ⌘Z puts them back there (`takeBack`).
+    final class Left {
+        /// In the order they left, each place as the ones before it left the list.
+        fileprivate(set) var places: [(id: UUID, place: Place)] = []
+        /// The tab groups they were in.
+        fileprivate(set) var groups: [TabGroup] = []
+    }
+
     /// Takes a tab out of the list, its page still open, for Zigzag Mini or another window to show: as for a closed
     /// tab, the tabs under it move up a level, its split or tile group closes up, and the window goes on to another
     /// tab. Returns where it was. Not for a pinned page's or favorite's: those belong to the sidebar. `toWindow`: it's
@@ -669,8 +710,10 @@ final class TabManager {
         if #available(macOS 15.4, *), !toWindow { ExtensionCenter.tabClosed(tab) }
         structureChanged()
         if wasSelected {
-            if let partner { select(partner) } else { selectAfterClosing(tab, index: index) }
-        } else if place.split != nil {
+            chooseNext(at: index, in: tabs(in: place.spaceID)) { [self] index in
+                if let partner, self.tab(with: partner.id) === partner { select(partner) } else { selectAfterClosing(tab, index: index) }
+            }
+        } else if place.split != nil, nextChoice == nil {
             selectionChanged()
         }
         return place
@@ -680,6 +723,13 @@ final class TabManager {
     /// is still as it was), and shows.
     func putBack(_ tab: Tab, at place: Place) {
         guard !tab.isClosed, self.tab(with: tab.id) == nil else { return }
+        stand(tab, at: place, was: tab.id)
+        structureChanged()
+        select(tab)
+    }
+
+    /// `oldID`: the id it left with, another if it was closed and reopened since.
+    private func stand(_ tab: Tab, at place: Place, was oldID: UUID) {
         let space = Library.shared.space(place.spaceID) != nil ? place.spaceID : currentSpaceID
         tab.host = host
         tab.setSpace(space)
@@ -690,10 +740,8 @@ final class TabManager {
         tabsBySpace[space, default: []].insert(tab, at: at)
         applyTree(nodes, in: space)
         tab.groupID = space == place.spaceID ? place.groupID.flatMap(regroup) : nil
-        if let pair = place.split { rejoin(tab, was: tab.id, in: pair, space: space) }
+        if let pair = place.split { rejoin(tab, was: oldID, in: pair, space: space) }
         if #available(macOS 15.4, *) { ExtensionCenter.tabOpened(tab) }
-        structureChanged()
-        select(tab)
     }
 
     /// A pinned page's or favorite's open page out of this window, still loaded, so another window can adopt it.
@@ -717,8 +765,9 @@ final class TabManager {
         if #available(macOS 15.4, *) { ExtensionCenter.tabOpened(tab) }
     }
 
-    /// Adds a tab that already has a page (from another window or Zigzag Mini) at `index` and shows it.
-    func insert(_ tab: Tab, at index: Int = 0, under parent: UUID?? = nil) {
+    /// Adds a tab that already has a page (from another window or Zigzag Mini) at `index` and shows it, unless it's one
+    /// of several (`showing`).
+    func insert(_ tab: Tab, at index: Int = 0, under parent: UUID?? = nil, showing: Bool = true) {
         tab.host = host
         tab.setSpace(currentSpaceID)
         watch(tab)
@@ -732,18 +781,97 @@ final class TabManager {
         structureChanged()
         // A page from Zigzag Mini made a tab still goes back to the page it came from.
         if tab.opener != nil { openedSinceSwitch.insert(tab.id) }
+        // Unseen, it's next after the tab you're on.
+        guard showing else { recentTabIDs.insert(tab.id, at: selectedTab == nil ? 0 : min(1, recentTabIDs.count)); return }
         selectQuietly(tab)
     }
 
     /// A tab from another window's list into this one at `index`, its page as it is, and shown (#167). Half of a
     /// split of two tabs brings the other half, and a page of a tile group the rest of it: they arrive as one, still
     /// side by side, so a group is never in two windows. A split with a pinned page stays there, and the tab leaves
-    /// it. `alone`: it leaves its split or group and comes by itself. `rejoining`: the split it left this window
-    /// for, which it's back in if the rest is still as it was. Returns the pages that came, each with its place among
-    /// the other window's tabs as extensions count them.
+    /// it. `alone`: it leaves its split or group and comes by itself. `group`: the tab group here it's let go in.
+    /// `left` notes where it stood. Returns the pages that came, each with its place among the other window's tabs as
+    /// extensions count them.
     @discardableResult
-    func take(_ tab: Tab, from other: TabManager, at index: Int, alone: Bool = false, rejoining left: SplitPair? = nil) -> [(tab: Tab, from: Int)] {
-        guard other !== self, other.store !== store, !tab.isClosed, tab.bookmarkID == nil, other.tab(with: tab.id) === tab else { return [] }
+    func take(_ tab: Tab, from other: TabManager, at index: Int, alone: Bool = false, joining group: UUID? = nil,
+              noting left: Left = Left()) -> [(tab: Tab, from: Int)] {
+        guard let lifted = lift(tab, from: other, alone: alone, noting: left) else { return [] }
+        land(lifted, at: index, joining: group)
+        return lifted.pages
+    }
+
+    /// Several tabs, one after another, each to its place as `take` brings one. The window they leave goes on to its
+    /// next tab once they've all gone, and the last is shown here. Before it, the one whose video was in the other
+    /// window's mini player (`playing`) and the page on screen there, if they're among them: left as when you switch
+    /// tabs, their videos follow you here. None of the others loads. `whole`: the tab group they are, name and all.
+    /// `landed` hears each page as it's in, with the place it had there.
+    func take(_ tabs: [(tab: Tab, at: Int)], from other: TabManager, playing: Tab? = nil, joining group: UUID? = nil, whole: TabGroup? = nil,
+              noting left: Left = Left(), landed: (Tab, Int) -> Void) {
+        let onScreen = other.selectedTab
+        var lifted: [(item: Lifted, at: Int)] = []
+        other.leaveTogether {
+            for (tab, at) in tabs { if let item = lift(tab, from: other, noting: left) { lifted.append((item, at)) } }
+        }
+        together {
+            if group == nil, let whole { groups[whole.id] = whole }
+            for (item, at) in lifted {
+                land(item, at: at, joining: group, showing: false)
+                for (page, place) in item.pages { landed(page, place) }
+            }
+            // One nested under another that came along still is.
+            for (id, place) in left.places {
+                guard let parent = place.parentID.flatMap({ self.tab(with: $0) }), let tab = self.tab(with: id), tab.spaceID == parent.spaceID else { continue }
+                tab.parentID = parent.id
+            }
+            repairTree(in: currentSpaceID)
+        }
+        for tab in [playing, onScreen, lifted.last?.item.pages.first?.tab].compactMap({ $0 })
+        where self.tab(with: tab.id) === tab && tab !== selectedTab { selectQuietly(tab) }
+    }
+
+    /// Whether any of the tabs that came is still a tab here.
+    func has(anyOf left: Left) -> Bool { left.places.contains { tabNow($0.id).map { $0.bookmarkID == nil } ?? false } }
+
+    /// ⌘Z after `take`, in the window the tabs left: each that's still a tab in `other` is back where it stood, in its
+    /// space, its group and its split, the last to leave first, so each finds the list as it left it. `playing` and
+    /// `landed`: as for `take`.
+    func takeBack(_ left: Left, from other: TabManager, playing: Tab? = nil, landed: (Tab, Int) -> Void) {
+        let onScreen = other.selectedTab
+        for group in left.groups where groups[group.id] == nil {
+            emptiedGroups[group.id] = other.group(group.id) ?? emptiedGroups[group.id] ?? group
+        }
+        // One closed and brought back there since is another tab now.
+        let now = Set(left.places.map { other.reopenedID($0.id) })
+        reopenedAs.merge(other.reopenedAs.filter { now.contains(other.reopenedID($0.key)) }) { _, new in new }
+        var back: [(tab: Tab, was: UUID, place: Place, from: Int)] = []
+        other.leaveTogether {
+            for (id, place) in left.places.reversed() {
+                guard let tab = other.tabNow(id), !tab.isClosed, tab.bookmarkID == nil else { continue }
+                let from = other.tabsForExtensions.firstIndex { $0 === tab } ?? 0
+                if other.release(tab, toWindow: true) != nil { back.append((tab, id, place, from)) }
+            }
+        }
+        together {
+            for item in back {
+                stand(item.tab, at: item.place, was: item.was)
+                if item.tab.opener != nil { openedSinceSwitch.insert(item.tab.id) }
+                recentTabIDs.insert(item.tab.id, at: selectedTab == nil ? 0 : min(1, recentTabIDs.count))
+                landed(item.tab, item.from)
+            }
+        }
+        for tab in [playing, onScreen, back.last?.tab].compactMap({ $0 })
+        where self.tab(with: tab.id) === tab && tab !== selectedTab { selectQuietly(tab) }
+    }
+
+    /// A tab out of another window's list with the pages that go along, not in this one's yet.
+    private struct Lifted {
+        let pages: [(tab: Tab, from: Int)]
+        /// They come as one, side by side.
+        let split: SplitPair?
+    }
+
+    private func lift(_ tab: Tab, from other: TabManager, alone: Bool = false, noting left: Left) -> Lifted? {
+        guard other !== self, other.store !== store, !tab.isClosed, tab.bookmarkID == nil, other.tab(with: tab.id) === tab else { return nil }
         let pair = other.split(for: tab)
         let panes = other.panes(of: tab)
         let together = !alone && pair != nil && panes.count == pair?.count && panes.allSatisfy { $0.bookmarkID == nil }
@@ -752,22 +880,26 @@ final class TabManager {
         // Closed and reopened there, one has a new id: ⌘Z here still finds it by the id it left with.
         let ids = Set(pages.map(\.id))
         reopenedAs.merge(other.reopenedAs.filter { ids.contains(other.reopenedID($0.key)) }) { _, new in new }
-        pages.forEach { other.release($0, toWindow: true) }
-        // Each in at the same place, last first, so they keep their order.
-        for page in pages.reversed() { insert(page, at: index) }
-        if together, let pair { restoreSplit(pair) }
-        if let left {
-            rejoin(tab, was: tab.id, in: left, space: tab.spaceID)
-            structureChanged()
-            selectionChanged()
+        for page in pages {
+            let group = page.groupID.flatMap(other.group)
+            guard let place = other.release(page, toWindow: true) else { continue }
+            left.places.append((page.id, place))
+            if let group, !left.groups.contains(where: { $0.id == group.id }) { left.groups.append(group) }
         }
-        return Array(zip(pages, places))
+        return Lifted(pages: Array(zip(pages, places)), split: together ? pair : nil)
+    }
+
+    private func land(_ lifted: Lifted, at index: Int, joining group: UUID? = nil, showing: Bool = true) {
+        if let group { lifted.pages.forEach { $0.tab.groupID = group } }
+        // Each in at the same place, last first, so they keep their order.
+        for page in lifted.pages.reversed() { insert(page.tab, at: index, showing: showing) }
+        if let split = lifted.split { restoreSplit(split) }
     }
 
     /// A page that comes in from outside the list (Zigzag Mini's), placed where a new tab would go, and shown.
     func insertAsNewTab(_ tab: Tab) {
         if let place = sameSitePlacement(in: currentSpaceID, opener: nil, site: tab.url) { return insert(tab, at: place.index, under: place.parent) }
-        insert(tab, at: newTabIndex(in: currentSpaceID, opener: nil, select: true))
+        insert(tab, at: newTabIndex(in: currentSpaceID, opener: nil, beside: nil, select: true))
     }
 
     /// A page from outside the list (a Zigzag Mini opened from a link) right after the tab it came from, and shown.
@@ -814,6 +946,14 @@ final class TabManager {
         watch(tab)
     }
 
+    /// The order this window's tabs were last used in, as saved. The ones it doesn't name (used only in another window
+    /// sharing them, or all of them in an older session) follow, the last used first.
+    func restoreRecents(_ order: [UUID]) {
+        let first = order.filter { tab(with: $0) != nil }, named = Set(first)
+        let others = recentTabIDs.filter { !named.contains($0) }.compactMap { tab(with: $0) }
+        recentTabIDs = first + others.sorted { $0.lastActivated > $1.lastActivated }.map(\.id)
+    }
+
     func restoreSelection(_ selection: [UUID: UUID], currentSpaceID: UUID) {
         // Only tabs it has (a shared window chose among others', #162).
         selectedBySpace = selection.filter { tab(with: $0.value) != nil }
@@ -849,7 +989,8 @@ final class TabManager {
         if previous !== tab { SwitchSteps.time("page state asked") { previous?.readPageState() } }
         // Idle counts from when you last saw a tab, not when you first opened it: a page you read for an hour
         // and just left isn't unloaded the moment you look away.
-        if previous !== tab { previous?.markActivated() }
+        let leftAt = Date()
+        if previous !== tab { previous?.markActivated(at: leftAt) }
         selectedBySpace[tab.spaceID] = tab.id
         let losers = claiming ? claim(panes(of: tab)) : []
         tab.markActivated()
@@ -857,7 +998,7 @@ final class TabManager {
         SwitchSteps.time("web view") { _ = tab.ensureWebView() }
         tab.reloadIfItStopped()
         tab.shown()
-        selectionChanged()
+        selectionChanged(leftAt: leftAt)
         // After the pages arrive, so the losing window sees them gone.
         for loser in losers { loser.pageTaken() }
     }
@@ -883,10 +1024,14 @@ final class TabManager {
 
     /// Selects without counting as your switch, so tabs opened from others still close back toward them.
     private func selectQuietly(_ tab: Tab, claiming: Bool = true) {
+        quietly { select(tab, claiming: claiming) }
+    }
+
+    private func quietly(_ body: () -> Void) {
         let was = selectingQuietly
         selectingQuietly = true
         defer { selectingQuietly = was }
-        select(tab, claiming: claiming)
+        body()
     }
 
     private func promote(_ tab: Tab) {
@@ -961,6 +1106,22 @@ final class TabManager {
         var places: [ObjectIdentifier: Int] = [:]
         for (index, item) in list.enumerated() where places[ObjectIdentifier(item)] == nil { places[ObjectIdentifier(item)] = index }
         return places
+    }
+
+    /// Runs `change`, a move of `tab` in its window, and tells extensions which tabs it moved, as Chrome does. One that
+    /// went to another profile was told as it went.
+    private func tellingExtensions(of tab: Tab, _ change: () -> Void) {
+        guard let seer = tab.extensionHost, tab.toldTo === seer, let window = tab.host as? BrowserWindowController else { change(); return }
+        // Counted as extensions count them (`BrowserWindowController.tabs(for:)`).
+        let list = { window.tabManager.tabsForExtensions.filter { $0.extensionHost === seer && window.holds($0) } }
+        let moving = Set([tab.id] + TabTree.descendants(of: tab.id, in: treeNodes(in: tab.spaceID)) + panes(of: tab).map(\.id))
+        let before = list()
+        change()
+        window.tabManager.extensionLists.removeAll()
+        let now = Self.places(list())
+        for (index, tab) in before.enumerated() where moving.contains(tab.id) && tab.toldTo === seer {
+            if let place = now[ObjectIdentifier(tab)], place != index { ExtensionCenter.tabMoved(tab, from: index, in: window) }
+        }
     }
 
     /// Turns a tab into a favorite at a tile's place. Its page stays open behind the tile.
@@ -1048,7 +1209,8 @@ final class TabManager {
         if !isPrivate, Tutorial.done.contains("space") { Tutorial.complete("switch") }
         let left = selectedTab
         left?.captureSnapshot()
-        left?.markActivated()
+        let leftAt = Date()
+        left?.markActivated(at: leftAt)
         currentSpaceID = id
         bringChosenFavorite()
         changed.send(.space)
@@ -1062,7 +1224,7 @@ final class TabManager {
             tab.ensureWebView()
             if tab !== left { tab.shown() }
         }
-        selectionChanged()
+        selectionChanged(leftAt: leftAt)
     }
 
     /// What Clear closes in a space. `unused`: tabs not used lately, keeping the current working set; then `others`:
@@ -1175,6 +1337,7 @@ final class TabManager {
     /// Ends a drag that opened another space and was dropped there: it becomes the space you're in, its colors and
     /// its own page with it, the rest of what a switch does.
     func settleInShownSpace() {
+        let leftAt = Date()
         bringChosenFavorite()
         Brand.themeChanged.send(())
         if let tab = selectedTab {
@@ -1182,7 +1345,7 @@ final class TabManager {
             promote(tab)
             tab.ensureWebView()
         }
-        selectionChanged()
+        selectionChanged(leftAt: leftAt)
     }
 
     /// Shows another space's list without leaving the page you're on (used while dragging a tab).
@@ -1300,6 +1463,8 @@ final class TabManager {
         if store.isShared { settleSelection(here: selectedTab == nil) }
         if reselected { selectionChanged() }
         structureChanged()
+        // Leaving with others (`leaveTogether`): what shows next is chosen once they've all gone.
+        guard nextChoice == nil else { return }
         // The pinned page you're on moved to another space: on to the tab it was beside, else where closing it would go.
         if let moved = selectedTab, !moved.isFavorite, moved.spaceID != currentSpaceID {
             if let beside, !beside.isClosed, beside.spaceID == currentSpaceID {
@@ -1382,7 +1547,8 @@ final class TabManager {
     private func liveTab(for bookmark: Bookmark, reopening closed: ClosedTab? = nil) -> Tab {
         if let tab = bookmarkTabs[bookmark.id] { return tab }
         let spaceID = Library.shared.spaceID(ofBookmark: bookmark.id) ?? currentSpaceID
-        let tab = closed.map { Tab(url: $0.url, title: $0.title, spaceID: spaceID, interactionState: $0.interactionState, lastActivated: $0.lastActivated) }
+        let tab = closed.map { Tab(url: $0.url, title: $0.title, spaceID: spaceID, interactionState: $0.interactionState,
+                                   lastActivated: $0.lastActivated, isMuted: $0.isMuted) }
             ?? Tab(url: bookmark.pageURL, title: bookmark.pageTitle, spaceID: spaceID)
         closed?.apply(to: tab)
         tab.isFavorite = Library.shared.isFavorite(bookmark.id)
@@ -1820,6 +1986,34 @@ final class TabManager {
         structureChanged()
     }
 
+    /// Set while several tabs leave the list in one change (`leaveTogether`), and how the one to show next is chosen
+    /// once they've all gone.
+    private var isLeavingTogether = false
+    private var nextChoice: (() -> Void)?
+
+    /// Many tabs moving away at once: the window goes on to the tab to show next once, never through ones about to
+    /// leave too.
+    func leaveTogether(_ leave: () -> Void) {
+        guard !isLeavingTogether else { leave(); return }
+        isLeavingTogether = true
+        together(leave)
+        isLeavingTogether = false
+        let choose = nextChoice
+        nextChoice = nil
+        choose?()
+    }
+
+    /// The tab you're on has left its place, `index` in `list`: `choose` picks what shows next from that place, now or
+    /// once the rest have left too.
+    private func chooseNext(at index: Int, in list: [Tab], _ choose: @escaping (Int) -> Void) {
+        guard isLeavingTogether else { choose(index); return }
+        let above = list.prefix(index), space = currentSpaceID
+        nextChoice = { [unowned self] in
+            let staying = Set(tabs(in: space).map(\.id))
+            choose(above.filter { staying.contains($0.id) }.count)
+        }
+    }
+
     /// Set while Clear closes the last tabs: the space is left empty rather than opening a pinned page you
     /// visited earlier, which would look like a tab from nowhere.
     private var leavesSpaceEmpty = false
@@ -1937,12 +2131,12 @@ final class TabManager {
                 structureChanged()
             }
             guard select else { return tab }
-            openBookmark(mark)
+            quietly { openBookmark(mark) }
             return bookmarkTabs[mark.id]
         }
         let space = Library.shared.space(closed.spaceID) != nil ? closed.spaceID : currentSpaceID
         let tab = Tab(url: closed.url, title: closed.title, spaceID: space, interactionState: closed.interactionState,
-                      lastActivated: closed.lastActivated)
+                      lastActivated: closed.lastActivated, isMuted: closed.isMuted)
         closed.apply(to: tab)
         tab.host = host
         watch(tab)
@@ -1967,7 +2161,7 @@ final class TabManager {
         structureChanged()
         if select {
             let before = selectedTab
-            self.select(tab)
+            selectQuietly(tab)
             // Back as one you just opened: closing it before you switch goes back to the tab you were on.
             if let before, before !== tab, before.spaceID == tab.spaceID { newTabReturns[tab.id] = before.id }
         } else {
@@ -1987,7 +2181,7 @@ final class TabManager {
             let others = pair.ids.filter { $0 != oldID }
             let now = others.map(reopenedID)
             let pages = now.compactMap { self.tab(with: $0) }
-            if pages.count == now.count, pages.allSatisfy({ $0.spaceID == space && $0.bookmarkID == nil }),
+            if pages.count == now.count, groupFits(pages + [tab]),
                let current = split(for: pages[0]), Set(current.ids) == Set(now) {
                 var restored = pair
                 restored.replace(oldID, with: tab.id)
@@ -2044,7 +2238,12 @@ final class TabManager {
     }
 
     func move(_ tab: Tab, to index: Int, in spaceID: UUID? = nil, nesting: Nesting = .fit, grouping: Grouping = .fit) {
-        guard tab.bookmarkID == nil else { return }
+        // Closed or gone to another window since the move was asked for: there's no row to move.
+        guard tab.bookmarkID == nil, self.tab(with: tab.id) === tab else { return }
+        tellingExtensions(of: tab) { place(tab, at: index, in: spaceID, nesting: nesting, grouping: grouping) }
+    }
+
+    private func place(_ tab: Tab, at index: Int, in spaceID: UUID?, nesting: Nesting, grouping: Grouping) {
         // Moving to another space leaves the group unless one is given.
         let joining: UUID? = if case .into(let group) = grouping { group } else { nil }
         let target = spaceID ?? tab.spaceID
@@ -2109,12 +2308,18 @@ final class TabManager {
         guard keepsTo(spaceID) else { return }
         // Either half of a split moving together counts: the page you were on leaves with it.
         let wasSelected = panes(of: tab).contains { selectedTab === $0 }
-        // A kept page beside it stays, and stays on screen.
+        // A kept page beside it stays, and stays on screen, unless it leaves in the same change.
         let staying = partner(of: tab).flatMap { $0.bookmarkID == nil ? nil : $0 }
-        let oldIndex = tabs(in: tab.spaceID).firstIndex { $0 === tab } ?? 0
+        let list = tabs(in: tab.spaceID)
         move(tab, to: index, in: spaceID, grouping: grouping)
-        guard wasSelected else { return }
-        if let staying { selectQuietly(staying) } else { selectAfterClosing(Tab(url: nil, spaceID: currentSpaceID), index: oldIndex) }
+        guard wasSelected, tab.spaceID == spaceID else { return }
+        chooseNext(at: list.firstIndex { $0 === tab } ?? 0, in: list) { [self] index in
+            if let staying, staying.isFavorite || staying.spaceID == currentSpaceID {
+                selectQuietly(staying)
+            } else {
+                selectAfterClosing(Tab(url: nil, spaceID: currentSpaceID), index: index)
+            }
+        }
     }
 
     // MARK: Duplicates
@@ -2139,11 +2344,21 @@ final class TabManager {
 
     /// An open tab (or live bookmark) already showing this address in the profile you're in, preferring the
     /// current space. The same address open in another profile is another page: other sign-ins, other extensions.
-    func existingTab(for url: URL) -> Tab? {
+    /// `atPart`: for a link, only a tab at the part of the page it goes to (`isAtPart`).
+    func existingTab(for url: URL, atPart: Bool = false) -> Tab? {
         let key = Self.normalize(url)
         let candidates = navigableTabs + allTabs
         if addressKeys.count > 2 * candidates.count + 50 { addressKeys.removeAll() }
-        return candidates.first { tab in addressKey(of: tab) == key && (isPrivate || tab.homeProfile === profile) }
+        return candidates.first { tab in
+            addressKey(of: tab) == key && (isPrivate || tab.homeProfile === profile) && (!atPart || Self.isAtPart(of: url, tab.url))
+        }
+    }
+
+    /// Whether `page`, open at the address of `url`, is at the #part `url` names (a section, a web app's view). With
+    /// none named, any part is.
+    static func isAtPart(of url: URL, _ page: URL?) -> Bool {
+        guard url.fragment()?.isEmpty == false else { return true }
+        return page.map(pinnedKey) == pinnedKey(url)
     }
 
     /// Each tab's `normalize`d address with the address it was made from: the command bar asks about every open tab
@@ -2352,15 +2567,24 @@ final class TabManager {
     }
 
     /// The loaded pages that move with the item: its split's, and a tab's group of tabs unless it comes `alone`.
-    func loadedPages(of page: RowPage, alone: Bool = false) -> [Tab] {
+    /// `asTab`: a kept page that's to be a tab.
+    func loadedPages(of page: RowPage, alone: Bool = false, asTab: Bool = false) -> [Tab] {
         switch resolved(page) {
         case .tab(let id):
             guard let tab = tab(with: id) else { return [] }
             let tabs = !alone && pinsGroup(tab) ? tab.groupID.map(tabs(inGroup:)) ?? [tab] : [tab]
             return tabs.flatMap(panes(of:))
         case .pinned(let id):
-            return (Library.shared.pinnedSplit(containing: id)?.ids ?? [id]).compactMap { bookmarkTabs[$0] }
+            return loadedKept(Library.shared.pinnedSplit(containing: id)?.ids ?? [id], asTab: asTab)
         }
+    }
+
+    /// These kept pages' loaded ones that move with them, in this window and every other: a pinned page goes to another
+    /// space in all of them. A favorite made a tab (`asTab`) leaves the other windows' pages where they are.
+    func loadedKept(_ ids: [UUID], asTab: Bool = false) -> [Tab] {
+        let managers = asTab && ids.allSatisfy(Library.shared.isFavorite) ? [self] : [self] + WindowManager.shared.controllers.map(\.tabManager)
+        var seen = Set<UUID>()
+        return ids.flatMap { id in managers.compactMap { $0.bookmarkTab(for: id) } }.filter { $0.webView != nil && seen.insert($0.id).inserted }
     }
 
     /// The page's address and name: a tab's as it shows now, a kept page's as it's kept.
@@ -2410,7 +2634,7 @@ final class TabManager {
     /// Whether a tab's page can go into Zigzag Mini: Open in Zigzag Mini in its menu, and a tab ⌥-dragged out of the
     /// windows.
     func canOpenInMini(_ tab: Tab) -> Bool {
-        !tab.isClosed && MiniWindowController.canTake(tab.url, isPinned: tab.bookmarkID != nil, isPrivate: isPrivate)
+        !tab.isClosed && MiniWindowController.canTake(tab.shownURL, isPinned: tab.bookmarkID != nil, isPrivate: isPrivate)
     }
 
     /// What the page can do where it is, the same wherever that is (`picked`: the rows picked with it). What differs
@@ -2456,7 +2680,7 @@ final class TabManager {
             if canOpenInMini(live) { can.insert(.openInMini) }
         }
         if url != nil { can.insert(.copyLink) }
-        if let url, !isPrivate, BookmarkAddress.canBookmark(url) { can.insert(.bookmark) }
+        if !isPrivate, BookmarkAddress.bookmarked(url) != nil { can.insert(.bookmark) }
         if changes { can.formUnion([.rename, .changeIcon]) }
         if !splitPages(of: page).isEmpty { can.insert(.closeAll) }
 
@@ -2566,6 +2790,12 @@ final class TabManager {
     private func leavesAlone(_ page: RowPage, for target: RowPage) -> Bool {
         if case .tab(let id) = page, tab(with: id)?.url == nil { return false }
         return place(of: page) != nil && !mates(of: page).contains(target)
+    }
+
+    /// Whether the page is one of those on screen, alone or in the split you're in.
+    func isOnScreen(_ page: RowPage) -> Bool {
+        guard let live = liveTab(of: page), let selectedTab else { return false }
+        return panes(of: selectedTab).contains { $0 === live }
     }
 
     /// One page out of its split or group, on screen and where it's kept, as Remove from Split View takes it: the
@@ -3422,7 +3652,7 @@ final class TabManager {
             return
         }
         let wasSelected = members.contains { selectedTab === $0 }
-        let oldIndex = tabs(in: from).firstIndex { $0 === members[0] } ?? 0
+        let list = tabs(in: from)
         let ids = Set(members.map(\.id))
         // A split partly outside the group can't span spaces: unsplit it.
         splits.removeAll { pair in pair.ids.contains(where: ids.contains) && !pair.ids.allSatisfy(ids.contains) }
@@ -3434,7 +3664,10 @@ final class TabManager {
         tabsBySpace[target, default: []].append(contentsOf: members)
         applyTree(TabGroups.moving(members.map(\.id), to: index, in: treeNodes(in: target), groups: groupIDs(in: target)), in: target)
         structureChanged()
-        if wasSelected { selectAfterClosing(Tab(url: nil, spaceID: currentSpaceID), index: oldIndex) }
+        guard wasSelected else { return }
+        chooseNext(at: list.firstIndex { $0 === members[0] } ?? 0, in: list) { [self] index in
+            selectAfterClosing(Tab(url: nil, spaceID: currentSpaceID), index: index)
+        }
     }
 
     // MARK: Suspension
@@ -3458,13 +3691,14 @@ final class TabManager {
             // `shownTabs` is empty for the AI apps' unseen window, where only use keeps a tab awake.
             selectedIDs.formUnion(window.shownTabs.map(\.id))
         }
+        // A page out in a Mini or the edge sidebar's preview is seen there.
+        selectedIDs.formUnion(MiniWindowController.all.map(\.tab).filter(MiniWindowController.shows).map(\.id))
         let live = allTabs.filter { !$0.isSuspended }
-        let now = Date()
+        let now = TabSleep.uptime
         let memory = MemoryPressure.shared.level
         let candidates = live.map {
-            TabSleep.Candidate(id: $0.id, unseen: now.timeIntervalSince($0.lastActivated),
-                               mustStay: selectedIDs.contains($0.id) || MiniWindowController.shows($0) || $0.isPlayingAudio
-                                   || $0.isInUse || $0.notifiesUser,
+            TabSleep.Candidate(id: $0.id, unseen: now - $0.lastSeen,
+                               mustStay: selectedIDs.contains($0.id) || $0.isPlayingAudio || $0.isInUse || $0.notifiesUser,
                                hasTypedText: $0.pageState?.hasTypedText == true, hasChosenFile: $0.holdsChosenFile,
                                isFavorite: $0.isFavorite, keptAwake: KeepAwake.isOn(for: $0.url), isLoading: $0.isLoading)
         }
@@ -3472,7 +3706,7 @@ final class TabManager {
         let after = TabSleep.after
         for id in TabSleep.sleepers(candidates, awake: live.count, memory: memory, after: after) {
             guard let tab = byID[id] else { continue }
-            let unseen = now.timeIntervalSince(tab.lastActivated)
+            let unseen = now - tab.lastSeen
             // A favorite or a site kept awake sleeps only for memory, however long unseen.
             let shielded = tab.isFavorite || KeepAwake.isOn(for: tab.url)
             let reason = unseen > (after.idle ?? .infinity) && !shielded ? after.reason
@@ -3490,7 +3724,7 @@ final class TabManager {
     /// Whether Suspend Page is offered for a page, a tab's or a kept one's: its page is running, and, while you're on
     /// it, there's another tab to go to.
     func maySuspend(_ tab: Tab) -> Bool {
-        guard tab.isLoaded, !tab.isClosed, tab.url != nil else { return false }
+        guard tab.isLoaded, !tab.isClosed, tab.url != nil, !isShownElsewhere(tab) else { return false }
         guard let selected = selectedTab, panes(of: selected).contains(where: { $0 === tab }) else { return true }
         return panes(of: selected).count > 1 || awayTarget(from: selected, leaving: [tab]) != nil
     }
@@ -3587,7 +3821,7 @@ final class TabManager {
     /// The tabs the Archive may take, by space: never a private window's or AI apps'.
     var archivableTabs: [[Tab]] {
         guard !isPrivate else { return [] }
-        return tabsBySpace.filter { Profiles.shared.profile(forSpace: $0.key).getsYourData }.map(\.value)
+        return tabsBySpace.filter { Profiles.shared.profile(forSpace: $0.key).getsYourData }.map { $0.value.filter { !$0.keepsToAIApps } }
     }
 
     /// Ordinary tabs unseen for longer than the setting move to the archive. Never pinned pages or favorites,
@@ -3607,7 +3841,8 @@ final class TabManager {
         defer { TabArchive.shared.add(contentsOf: archived) }
         for tab in stale {
             guard let url = tab.url, var list = tabsBySpace[tab.spaceID], let index = list.firstIndex(where: { $0 === tab }) else { continue }
-            archived.append(ArchivedTab(url: url, title: tab.displayTitle, spaceID: tab.spaceID, archivedAt: now))
+            archived.append(ArchivedTab(url: url, title: tab.displayTitle, spaceID: tab.spaceID, archivedAt: now,
+                                        customTitle: tab.customTitle, customIcon: tab.customIcon))
             if !isPrivate { TabStore.note(tab.id, at: now, in: &store.archived) }
             liftChildren(of: tab)
             list.remove(at: index)
@@ -3624,10 +3859,11 @@ final class TabManager {
 extension TabManager.ClosedTab {
     /// A tab as it closed, at `index` in its space's list, with the tabs that were under it.
     init(_ tab: Tab, at index: Int, split pair: TabManager.SplitPair? = nil, childIDs: [UUID] = []) {
-        self.init(id: tab.id, url: tab.url, title: tab.displayTitle, spaceID: tab.spaceID, index: index,
+        // A name you gave it is kept apart from its page's title, which is there again once ⌘Z takes the name off.
+        self.init(id: tab.id, url: tab.url, title: tab.customTitle?.isEmpty == false ? tab.title : tab.displayTitle, spaceID: tab.spaceID, index: index,
                   interactionState: tab.interactionStateForSaving, customTitle: tab.customTitle, customIcon: tab.customIcon, split: pair,
                   lastActivated: tab.lastActivated, parentID: tab.parentID, childIDs: childIDs, isCollapsed: tab.isCollapsed,
-                  groupID: tab.groupID, bookmarkID: tab.bookmarkID)
+                  isMuted: tab.isMuted, groupID: tab.groupID, bookmarkID: tab.bookmarkID, writtenPage: tab.writtenPage)
     }
 
     /// What it had beyond its page, back on the tab that reopens it.
@@ -3635,5 +3871,6 @@ extension TabManager.ClosedTab {
         tab.customTitle = customTitle
         tab.customIcon = customIcon
         tab.isCollapsed = isCollapsed
+        tab.writtenPage = writtenPage
     }
 }

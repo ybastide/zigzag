@@ -134,10 +134,10 @@ final class BrowserWindow: NSWindow {
            controller.handleVimKey(move) {
             return true
         }
-        if event.charactersIgnoringModifiers?.lowercased() == "z", mods == .command || mods == [.command, .shift] {
+        if Shortcuts.latinKey(of: event) == "z", mods == .command || mods == [.command, .shift] {
             // On a page, the page hears it first, as in Safari and Chrome: web apps (Sheets, Docs, Figma) undo their own
-            // document on ⌘Z. One that lets it pass gets it back from WebKit, and then it's Zigzag's: the sidebar's
-            // undo if that was the last thing done, else the menu's Undo for what you typed.
+            // document on ⌘Z. One that lets it pass gets it back from WebKit, and then the last step goes: what you
+            // typed there or the sidebar's.
             if let view = firstResponder as? NSView, Self.isInPage(view), super.performKeyEquivalent(with: event) { return true }
             if let controller = windowController as? BrowserWindowController, controller.handleUndoKey(redo: mods.contains(.shift)) {
                 return true
@@ -212,23 +212,28 @@ final class BrowserWindow: NSWindow {
 
     /// The menu bar item these keys belong to, if any.
     static func menuItem(for event: NSEvent, in menu: NSMenu?) -> NSMenuItem? {
-        guard let menu, let pressed = Shortcuts.combo(from: event) else { return nil }
+        let pressed = Shortcuts.spellings(of: event)
+        guard let menu, !pressed.isEmpty else { return nil }
         func combo(of item: NSMenuItem) -> Shortcuts.Combo? {
-            guard !item.keyEquivalent.isEmpty else { return nil }
-            var key = item.keyEquivalent
-            var flags = item.keyEquivalentModifierMask.intersection([.command, .option, .control, .shift])
+            let combo = Shortcuts.combo(of: item)
+            guard !combo.key.isEmpty else { return nil }
+            var key = combo.key
+            var flags = combo.flags.intersection([.command, .option, .control, .shift])
             // An uppercase letter means ⇧, as a menu reads it.
             if key.count == 1, key.lowercased() != key { key = key.lowercased(); flags.insert(.shift) }
             return Shortcuts.Combo(key: key, modifiers: flags.rawValue)
         }
-        func walk(_ menu: NSMenu) -> NSMenuItem? {
+        func walk(_ menu: NSMenu, for pressed: [Shortcuts.Combo]) -> NSMenuItem? {
             for item in menu.items {
-                if let sub = item.submenu, let found = walk(sub) { return found }
-                if combo(of: item) == pressed { return item }
+                if let sub = item.submenu, let found = walk(sub, for: pressed) { return found }
+                if let combo = combo(of: item), pressed.contains(combo) { return item }
             }
             return nil
         }
-        return walk(menu)
+        if let found = walk(menu, for: pressed) { return found }
+        // A layout without Latin letters types its own there; the menu takes the key as a Latin one, so this does.
+        guard let latin = Shortcuts.latinKey(of: event), let typed = pressed.first, latin != typed.key else { return nil }
+        return walk(menu, for: [Shortcuts.Combo(key: latin, modifiers: typed.modifiers)])
     }
 
     /// A text field or editor becoming first responder takes ⌘A back from the sidebar.
@@ -288,11 +293,34 @@ final class BrowserWindow: NSWindow {
     /// Tests: how many Esc presses reached AppKit's own handling, which leaves full screen.
     private(set) var debugAppKitCancels = 0
 
+    /// Tests: how many key-downs reached AppKit's own handling.
+    private(set) var debugAppKitKeyDowns = 0
+
+    /// Tests: how many key-ups reached AppKit's own handling.
+    private(set) var debugAppKitKeyUps = 0
+
+    /// Tests: how many Esc presses the window kept in full screen.
+    private(set) var debugEscKept = 0
+
     /// Plain Esc in macOS full screen with no page filling itself stays with the page, as in Safari and Chrome (#942).
     override func cancelOperation(_ sender: Any?) {
-        if keepsFullScreen(on: NSApp.currentEvent) { return }
+        if keepsFullScreen(on: NSApp.currentEvent) { debugEscKept += 1; return }
         debugAppKitCancels += 1
         super.cancelOperation(sender)
+    }
+
+    /// On macOS 27 an Esc that reaches the window's keyDown: is no longer turned into cancelOperation:, so a key
+    /// WebKit hands back because the page left it unused reaches the window here (#1013).
+    override func keyDown(with event: NSEvent) {
+        if keepsFullScreen(on: event) { debugEscKept += 1; return }
+        debugAppKitKeyDowns += 1
+        super.keyDown(with: event)
+    }
+
+    override func keyUp(with event: NSEvent) {
+        if keepsFullScreen(on: event) { debugEscKept += 1; return }
+        debugAppKitKeyUps += 1
+        super.keyUp(with: event)
     }
 
     /// When the last plain Esc went down. WebKit hands a key the page left unused to AppKit only after the page has
@@ -343,7 +371,6 @@ final class BrowserWindow: NSWindow {
             if drop { return }
         }
         if event.type == .keyDown, !event.modifierFlags.contains(.command), firstResponder is WKWebView {
-            UndoClock.lastPageEdit = Date()
             sidebarHasTheClick = false
         }
         if dropsSpentClick(event) { return }
@@ -416,14 +443,10 @@ final class BrowserWindow: NSWindow {
         }
     }
 
-    /// A press at `point`: whether the sidebar has the click, and a click in a page for its own undo.
+    /// A press at `point`: whether the sidebar has the click.
     private func notePress(at point: NSPoint) {
         let hit = contentView?.hitTest(point)
         sidebarHasTheClick = sidebar.map { hit?.isDescendant(of: $0) == true } ?? false
-        // A click in a page counts too: a web app (Figma, Docs) keeps its own undo, which a click can change.
-        if hit.map(Self.isInPage) == true {
-            UndoClock.lastPageEdit = Date()
-        }
     }
 
     /// The side button held down now, and where it went down, while its hold runs (#515).
@@ -1071,4 +1094,82 @@ extension BrowserWindow: TouchPress.Handling {
         onClick(event)
         return true
     }
+}
+
+/// Where windows go on the displays there are. `areas`: each display's usable area (`NSScreen.visibleFrame`).
+enum WindowPlace {
+    static var areas: [NSRect] { NSScreen.screens.map(\.visibleFrame) }
+
+    /// `frame` whole inside `area`, made smaller only if it's bigger than that.
+    static func fitted(_ frame: NSRect, in area: NSRect) -> NSRect {
+        let size = NSSize(width: min(frame.width, area.width), height: min(frame.height, area.height))
+        return NSRect(x: min(max(frame.minX, area.minX), area.maxX - size.width),
+                      y: min(max(frame.minY, area.minY), area.maxY - size.height), width: size.width, height: size.height)
+    }
+
+    /// The area showing the most of `frame`; nil when none shows any.
+    static func area(showing frame: NSRect, of areas: [NSRect]) -> NSRect? {
+        areas.filter { $0.intersects(frame) }.max { shared($0, frame) < shared($1, frame) }
+    }
+
+    /// Whether the areas show all of `frame`, one display or several together. Rounding aside.
+    static func isWhole(_ frame: NSRect, in areas: [NSRect]) -> Bool {
+        areas.reduce(0) { $0 + shared($1, frame) } >= (frame.width - 1) * (frame.height - 1)
+    }
+
+    private static func shared(_ area: NSRect, _ frame: NSRect) -> CGFloat {
+        let both = area.intersection(frame)
+        return both.width * both.height
+    }
+
+    /// Where a window opened from one at `frame` goes: a step down and to the right. Past the right edge it starts
+    /// again at the left, past the bottom at the top, so it's always whole.
+    static func next(after frame: NSRect, in areas: [NSRect]) -> NSRect {
+        var next = frame.offsetBy(dx: Tokens.Space.x6, dy: -Tokens.Space.x6)
+        guard !isWhole(next, in: areas), let area = Self.area(showing: frame, of: areas) else { return next }
+        if next.maxX > area.maxX { next.origin.x = area.minX }
+        if next.minY < area.minY { next.origin.y = area.maxY - next.height }
+        return fitted(next, in: area)
+    }
+
+    /// `frame`, or a few steps on from it when windows (`taken`) are already right there.
+    static func free(_ frame: NSRect, taken: [NSRect], in areas: [NSRect]) -> NSRect {
+        var frame = frame
+        for _ in taken where taken.contains(where: { abs($0.minX - frame.minX) < 2 && abs($0.maxY - frame.maxY) < 2 }) {
+            frame = next(after: frame, in: areas)
+        }
+        return frame
+    }
+
+    /// The displays showing any of `frame`, saved with it (`restored`).
+    static func displays(showing frame: NSRect) -> [[Double]] {
+        NSScreen.screens.map(\.frame).filter { $0.intersects(frame) }.map(numbers)
+    }
+
+    /// A saved frame on the displays there are now. It stays as it was while the ones it was on are still there, hanging
+    /// off an edge or not, or where it's whole anyway. Otherwise it's made whole on the one showing most of it. nil:
+    /// none shows any of it.
+    static func restored(_ frame: NSRect, savedOn displays: [NSRect]?, now: [(frame: NSRect, area: NSRect)]) -> NSRect? {
+        let areas = now.map(\.area)
+        guard let area = Self.area(showing: frame, of: areas) else { return nil }
+        // An older session doesn't say which displays: left as it was.
+        guard let displays, !displays.allSatisfy({ display in now.contains { $0.frame == display } }) else { return frame }
+        return isWhole(frame, in: areas) ? frame : fitted(frame, in: area)
+    }
+
+    /// The same, from the numbers a file keeps.
+    static func restored(_ frame: [Double], savedOn displays: [[Double]]?) -> NSRect? {
+        rect(frame).flatMap { restored($0, savedOn: displays?.compactMap(rect), now: NSScreen.screens.map { ($0.frame, $0.visibleFrame) }) }
+    }
+
+    static func numbers(_ frame: NSRect) -> [Double] { [frame.origin.x, frame.origin.y, frame.width, frame.height] }
+
+    private static func rect(_ numbers: [Double]) -> NSRect? {
+        numbers.count == 4 ? NSRect(x: numbers[0], y: numbers[1], width: numbers[2], height: numbers[3]) : nil
+    }
+}
+
+extension NSWindow {
+    /// On the desktop in front of you: neither minimized nor on another one, where a drop would go into it unseen.
+    var isInView: Bool { isVisible && !isMiniaturized && isOnActiveSpace }
 }

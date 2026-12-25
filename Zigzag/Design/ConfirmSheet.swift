@@ -83,7 +83,7 @@ final class ConfirmSheet: NSView {
     /// Clicks pass through while it fades out.
     private var isLeaving = false
     override func hitTest(_ point: NSPoint) -> NSView? { isLeaving ? nil : super.hitTest(point) }
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
 
     static func show(in host: NSView, title: String, message: String, confirmTitle: String, picture: NSImage? = nil, destructive: Bool = false,
                      completion: @escaping (Bool) -> Void) {
@@ -112,6 +112,7 @@ final class ConfirmSheet: NSView {
         sheet.layoutSubtreeIfNeeded()
         sheet.panel.growsFrom = Tokens.Motion.sheetOrigin
         sheet.panel.present(arrival: .pop)
+        Announcement.post(Words.sentences(sheet.header.title.stringValue, sheet.message), priority: .high)
         // The keyboard comes to the sheet, so typing doesn't go on into the page or field behind it.
         if let window = host.window {
             sheet.previousResponder = window.firstResponder
@@ -226,12 +227,19 @@ final class ConfirmSheet: NSView {
             }
             return
         }
-        show(in: host, title: title,
-             message: String(localized: "Its settings and data on this Mac are deleted too. You can add it again from the Chrome Web Store.", comment: "Message of the sheet that asks before removing an extension."),
+        show(in: host, title: title, message: removalMessage(kind: ExtensionStore.kind(of: id), staysOnThisMac: ExtensionStore.staysOnThisMac(id)),
              confirmTitle: String(localized: "Remove", comment: "Button of the sheet that asks before removing an extension."), destructive: true) { confirmed in
             if confirmed { ExtensionStore.uninstall(id, from: profile) }
             done?(confirmed)
         }
+    }
+
+    /// The Chrome Web Store is named only for an extension that came from it.
+    static func removalMessage(kind: ExtensionKind, staysOnThisMac: Bool) -> String {
+        guard kind == .chromium, !staysOnThisMac else {
+            return String(localized: "Its settings and data on this Mac are deleted too.", comment: "Message of the sheet that asks before removing an extension that didn’t come from the Chrome Web Store.")
+        }
+        return String(localized: "Its settings and data on this Mac are deleted too. You can add it again from the Chrome Web Store.", comment: "Message of the sheet that asks before removing an extension.")
     }
 
     /// Something that didn't work, said plainly, with one button to acknowledge it.
@@ -443,6 +451,20 @@ final class ConfirmSheet: NSView {
         body.frame = NSRect(x: pad - Label.inset, y: header.frame.maxY + Tokens.Space.x2, width: inner + Label.inset * 2, height: body.wrappedHeight(inner + Label.inset * 2))
         let buttonsHeight = buttons.height(for: inner)
         buttons.frame = NSRect(x: pad, y: panel.bounds.height - pad - buttonsHeight, width: inner, height: buttonsHeight)
+    }
+}
+
+extension NSWindow {
+    /// Tab in a sheet: on to the next of `views` that takes the keyboard, round and round, or back to the one before.
+    func moveFocus(among views: [NSView], backward: Bool) {
+        let stops = views.filter(\.canBecomeKeyView)
+        guard !stops.isEmpty else { return }
+        // A field being typed in has the keyboard through its editor.
+        var responder = firstResponder as? NSView
+        if let editor = responder as? NSTextView, editor.isFieldEditor { responder = editor.delegate as? NSView }
+        let current = stops.firstIndex { $0 === responder }
+        let next = current.map { ($0 + (backward ? stops.count - 1 : 1)) % stops.count } ?? (backward ? stops.count - 1 : 0)
+        makeFirstResponder(stops[next])
     }
 }
 

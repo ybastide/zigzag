@@ -13,6 +13,8 @@ then work in an unseen window of their own, on the AI Apps profile.
   Test: HeadlessTests.notAskedForWhileOff
 - `--headless` with both on and Zigzag closed → no Dock icon or window; your windows wait until you open Zigzag.
   Test: HeadlessTests.yourWindowsWait
+- Running for AI apps alone, open a link, a file, an installed site or a page handed off from another device → Zigzag is yours again, with its Dock icon and menus, and no longer quits by itself.
+  Test: HeadlessTests.aHandedOffPageOrAFileMakesItYours
 - Running for AI apps alone, nothing asked for 30 minutes and nothing downloading → Zigzag quits.
   Test: HeadlessTests.goesAfterAWhileWithNothingToDo
 
@@ -39,6 +41,8 @@ then work in an unseen window of their own, on the AI Apps profile.
 ## Your windows
 - The AI Apps space → not in your sidebar (but for its key, below), command bar, space menus, Settings › Spaces or a space's Profile menu.
   Test: HeadlessWindowSpacesTests.yourWindowsLeaveTheirSpaceOut
+- Edit Space in their window → its name, icon and colors change as any space's do; Profile reads AI Apps and can't be changed.
+  Test: SpaceEditorTests.theAIAppsSpaceStaysOnItsProfile
 - AI apps working in the background → a key with AI apps' pointer glyph (#631; it was sparkles) for the AI Apps space at the end of your space switcher, never in a private window; choosing it shows their window in your window's place.
   Test: AgentSpaceTests.itsInYourSwitcherOnlyWhileAIAppsWorkInTheBackground
 - Swiping past your last space, while that key is there → their window, in your window's place; your window stays on its space.
@@ -73,6 +77,10 @@ then work in an unseen window of their own, on the AI Apps profile.
   Test: SignInGrantTests.oneProfileHasNoFromRow
 - Allow → never the default: Return does nothing, Escape is Don't Allow, and Allow takes no click for its first second.
   Test: SignInGrantTests.allowWaitsASecond
+- Escape while the command bar, What's New or a menu is in front of the card, or a word is being composed → theirs; the next Escape is Don't Allow.
+  Test: SignInGrantTests.escapeGoesToTheCommandBarFirst
+- The sidebar or the window changes, or another profile is picked → the card stays in the middle of the page, inside it, and as tall as its text.
+  Test: SignInGrantTests.theCardStaysOnThePage
 - Allow → only that site's cookies, with its subdomains', are copied from the chosen profile into the AI Apps profile, as they are; never passwords, passkeys, certificates, storage or other sites.
   Test: SignInGrantTests.copiesOnlyThatSite
 - A public suffix, an IP address, localhost, a non-web address or Zigzag's own pages → refused, with no card.
@@ -96,11 +104,15 @@ then work in an unseen window of their own, on the AI Apps profile.
   Test: SignInGrantTests.takeBackRemovesTheSitesCookies
 - Take Back → the site's open tabs on the AI Apps profile load again, signed out, in the AI Apps window and in your windows alike.
   Test: SignInGrantTests.takeBackFindsAppTabsInYourWindows
+  Test: SignInGrantTests.takeBackReloadsTheirWindowsTabs
+- Take Back while one of those tabs sleeps → it wakes signed out too, without the sessionStorage it held.
+  Test: SignInGrantTests.takeBackForgetsWhatASleepingTabKept
 
 ## The profile
 - Settings › Profiles → AI Apps is listed; its name can't be changed.
   Test: HeadlessProfileTests.itsNameStays
 - Delete it while AI apps work in it → refused.
   Test: HeadlessProfileTests.itsNotRemovedWhileAIAppsUseIt
+  Test: GivenTabsTests.theirProfileStaysWhileAnAppsTabIsOpen
 - Delete it → its space and routes to it go too; it's made anew when next needed.
   Test: HeadlessSpaceTests.madeOnceAndGoneWithItsProfile

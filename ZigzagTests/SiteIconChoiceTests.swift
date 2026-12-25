@@ -15,7 +15,7 @@ struct SiteIconChoiceTests {
 
     private func resolve(_ page: String, _ links: [[String: String]], fromFront: Bool = false) async -> NSImage? {
         await withCheckedContinuation { done in
-            FaviconStore.shared.resolve(pageURL: URL(string: page)!, links: links, fromFront: fromFront) { done.resume(returning: $0) }
+            FaviconStore.shared.resolve(pageURL: URL(string: page)!, links: links, fromFront: fromFront, route: PageFetchRoute()) { done.resume(returning: $0) }
         }
     }
 
@@ -117,6 +117,92 @@ struct SiteIconChoiceTests {
         FaviconStore.shared.putBack(aside)
         #expect(FaviconStore.shared.keys(for: page).count == 2)
         #expect(cached("/athletic/story") == "red")
+    }
+
+    /// However many icons go or stay, the right ones do, and what was saved again since stays as it is.
+    @Test(arguments: [(40, 2), (2, 40), (5, 0), (0, 5)])
+    func iconsMoveAsideAndBack(going: Int, staying: Int) throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("icons-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let folder = root.appendingPathComponent("Icons"), aside = root.appendingPathComponent("Aside")
+        for place in [folder, aside] { try FileManager.default.createDirectory(at: place, withIntermediateDirectories: true) }
+        func names(in place: URL) throws -> Set<String> { Set(try FileManager.default.contentsOfDirectory(atPath: place.path)) }
+        func save(_ name: String, _ text: String) throws -> URL {
+            let file = folder.appendingPathComponent(name)
+            try Data(text.utf8).write(to: file)
+            return file
+        }
+        // The mark that says its icons are the sites' own stays in the folder in use.
+        let mark = try save(".own-first", "")
+        let gone = try (0..<going).map { try save("gone\($0)", "old") }, left = try (0..<staying).map { try save("left\($0)", "old") }
+        FaviconStore.setAside(gone, of: gone + left, in: folder, to: aside)
+        #expect(try names(in: folder) == Set((left + [mark]).map(\.lastPathComponent)))
+        #expect(try names(in: aside) == Set(gone.map(\.lastPathComponent)))
+        let again = try save("gone0", "new"), new = try save("new", "new")
+        FaviconStore.putBack(aside, into: folder)
+        #expect(try names(in: folder) == Set((gone + left + [mark, again, new]).map(\.lastPathComponent)))
+        #expect(try String(contentsOf: again, encoding: .utf8) == "new")
+        #expect(!FileManager.default.fileExists(atPath: aside.path))
+    }
+
+    /// Clearing the last hour leaves the icon of a site an open tab, a bookmark or an older page in History still names.
+    /// A private window's tab doesn't count, and neither does another port of the same host (#1057).
+    @Test func clearingTheLastHourKeepsTheIconsStillNeeded() async throws {
+        let id = UUID().uuidString.prefix(8).lowercased()
+        let sites = ["open", "bookmarked", "older", "older:8443", "gone", "private"].map { name in
+            let parts = name.split(separator: ":")
+            return (name: name, host: "\(parts[0])-\(id).test" + (parts.count > 1 ? ":\(parts[1])" : ""))
+        }
+        func page(_ name: String) throws -> URL {
+            let site = try #require(sites.first { $0.name == name })
+            return try #require(URL(string: "https://\(site.host)/"))
+        }
+        func left() -> Set<String> {
+            Set(sites.filter { FileManager.default.fileExists(atPath: FaviconStore.files(forKey: $0.host).own.path) }.map(\.name))
+        }
+        defer { sites.forEach { clear($0.host) } }
+        for site in sites { #expect(color(await resolve("https://\(site.host)/", [own])) == "green") }
+        FaviconStore.finishWriting()
+        #expect(left().count == sites.count)
+
+        let bookmarks = BookmarkStore.shared.snapshot
+        defer { BookmarkStore.shared.restore(bookmarks) }
+        var tree = BookmarkStore.shared.tree(Profile.defaultID)
+        tree.add(.page(try page("bookmarked"), title: "Kept"), to: tree.bar)
+        BookmarkStore.shared.set(tree, for: Profile.defaultID)
+        let window = WindowManager.shared.newWindow(showCommandBar: false, placement: .behind)
+        let privately = WindowManager.shared.newWindow(showCommandBar: false, isPrivate: true, placement: .behind)
+        defer { window.window?.close(); privately.window?.close() }
+        _ = window.tabManager.newTab(url: try page("open"), select: false)
+        _ = privately.tabManager.newTab(url: try page("private"), select: false)
+
+        let history = HistoryStore(path: ":memory:"), now = Date()
+        history.recordVisit(url: try page("older").appendingPathComponent("story"), title: "Yesterday", at: now.addingTimeInterval(-86_400))
+        for name in ["older", "older:8443", "gone"] { history.recordVisit(url: try page(name), title: name, at: now) }
+        let removal = history.remove(since: now.addingTimeInterval(-3600))
+        #expect(left() == ["open", "bookmarked", "older"])
+        history.restore(removal)
+        #expect(left().count == sites.count)
+    }
+
+    /// The page behind a pin with no icon is read only as far as its icons can be, and a stream or a file not at all.
+    @Test func aPinsPageIsReadOnlyAsFarAsItsIconsCanBe() async throws {
+        let head = "<!doctype html><link rel=icon href=/kept.png>"
+        let server = try LocalPageServer { _, path in
+            switch path {
+            // An endless page whose limit falls inside a character.
+            case "/page": .init(body: Data((head + String(repeating: "图标", count: 2000)).utf8), endless: true)
+            default: .init(headers: ["Content-Type": "audio/mpeg"], body: Data(repeating: 1, count: 4096), endless: true)
+            }
+        }
+        let site = try await server.start()
+        defer { server.stop() }
+        let session = FaviconStore.makeSession()
+        defer { session.invalidateAndCancel() }
+        let page = try #require(await FaviconStore.head(URLRequest(url: site.appendingPathComponent("page"), timeoutInterval: 10), in: session, limit: 10_000))
+        #expect(FaviconStore.iconLinks(in: page.html).first?["href"] == "/kept.png")
+        #expect(page.html.utf8.count < 10_010)
+        #expect(await FaviconStore.head(URLRequest(url: site.appendingPathComponent("radio"), timeoutInterval: 10), in: session) == nil)
     }
 
     @Test func aPageOneLevelDownWithTheSitesIconStillSpeaksForIt() async {

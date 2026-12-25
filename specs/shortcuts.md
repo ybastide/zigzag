@@ -8,10 +8,17 @@
   Test: MenuShortcutsTests.controlShiftEqualsOpensNewSplitView
 - ⌘N → a new window; with no window open, the last closed one comes back instead.
   No test yet.
+- A new window, or one a tab is moved to from its menu, opens a step down and to the right of the one it came from, always whole on a display: with no room to the right it starts again at the left edge, with none below at the top.
+  Test: WindowPlaceTests.aNewWindowIsAStepOnAndStartsAgainWhereThereIsNoRoom
+  Test: WindowPlaceTests.newWindowsOpenWhole
 - ⇧⌘N → a new private window.
   No test yet.
 - ⌘W → closes the command bar, the overview card, floating content or the picked rows if one is up, else the tab (undoable); ⇧⌘W closes the window, ⌥⌘W the other tabs.
   Test: MenuShortcutsTests.commandWClosesWhatIsUpFirstThenTheTab
+- ⌘W in an empty window beside another that shows the shared tabs → the window closes; the tabs stay with the other.
+  Test: SharedTabsTests.commandWClosesAnEmptyWindowBesideOneWithTheTabs
+- ⌘W with the command bar open in Zigzag Mini, or in a window with a Mini over its page → the bar goes; ⌘W again closes the Mini.
+  Test: InPageMiniHostTests.commandWPutsTheCommandBarAwayBeforeTheMini
 - ⇧⌘T → the most recently closed tab or window comes back, across all windows.
   Test: ReopenLastClosedTests.theLatestClosedComesBackFirst
   Test: EverydayFlowsTests.shiftCommandTBringsBackAClosedWindow
@@ -39,6 +46,10 @@
   Test: TabNavigationTests.controlArrowsStepTheSwitcher
 - ⌃Tab / ⌃⇧Tab with Settings › Tabs › ⌃Tab switches to › Recent Tabs in This Space → the recent-tabs switcher with only the space in front's tabs.
   Test: TabNavigationTests.controlTabInThisSpaceSkipsOtherSpaces
+- Quit and open again → ⌃Tab goes through the tabs in the order you used them, whatever space they're in, pinned pages and favorites included.
+  Test: SessionSafetyTests.recentTabsComeBackInTheOrderTheyWereUsed
+- Tabs that order leaves out (used only in another window sharing the tabs, or saved by an older version) → they follow, the last used first.
+  Test: SharedTabsTests.tabsWithNoSavedOrderComeBackByWhenTheyWereLastUsed
 - ⌘1–⌘8 → that row of the sidebar; ⌘9, or a number past the end → the last row.
   Test: NumberHintsTests.numbersGoToTheirPlaceAndNineToTheLast
 - ⌃1–⌃9 → that space; ⌃9 is the ninth, and a number with no space does nothing.
@@ -56,12 +67,17 @@
   Test: TopBarTests.commandLEditsTheAddressWhereItShows
   Test: PaneStripsTests.openLocationWithNoOtherAddressEditsThePanesStrip
   Test: EverydayFlowsTests.typingAnAddressAndReturnLoadsItInTheTab
+- Another tab comes forward, or a space with no page, while an address is open for editing → the command bar closes, and that tab keeps its page. The new tab bar opened over a page stays when you go to another tab, with what you typed.
+  Test: CommandBarArrivalTests.anotherTabClosesTheBarEditingAnAddress
+  Test: CommandBarArrivalTests.aWindowsBarEditingAnAddressGoesWithItsTab
 - ↓ or ↑ onto a search suggestion in the command bar → its words in the field, caret at the end, to edit or send with Return; the top row again, or Esc once, gives back what you typed. Pages, tabs, bookmarks and commands leave the field as typed.
   Test: CommandBarFillTests.arrowingOntoASuggestionFillsTheFieldAndUpGivesBackWhatWasTyped
   Test: CommandBarFillTests.escOnceGivesBackWhatWasTypedAndTheBarStays
   Test: CommandBarFillTests.onlySearchSuggestionsFill
 - Typing on a filled suggestion → goes on from it, and the suggestions follow the new words.
   Test: CommandBarFillTests.typingOnAFillGoesOnFromItAndAsksAgain
+- The search engine can't be reached as you type → the list has no suggestions, rather than those for the text before.
+  Test: ProfileProxyTests.suggestionsThatCantBeFetchedAreNone
 - Results coming up in the command bar under a pointer that isn't moving → what you typed stays chosen for Return; moving the pointer onto a row picks it.
   Test: CommandBarFillTests.aRowUnderARestingPointerIsPickedOnlyOnceItMoves
   Test: CommandBarFillTests.thePointerWhereTheBarOpenedPicksNothing
@@ -85,16 +101,33 @@
   Test: ReaderReadTests.anArticleReadAfterThePageMovedToAnotherRouteIsNotShown
   Test: ReaderReadTests.anArticleReadAfterANewDocumentAtTheSameAddressIsNotShown
   Test: ReaderReadTests.leavingThePageStopsItsRead
+- Reader's web process ends (memory runs short, a crash) → the article comes back where you were; again within a minute, Reader closes and the page shows.
+  Test: ReaderTests.theArticleComesBackWhenItsProcessEnds
 - ⌘[ / ⌘] (or ⌘← / ⌘→ when nothing is being edited) → back and forward.
   Test: MenuShortcutsTests.commandBracketsGoBackAndForward
   Test: PageShortcutsTests.commandLeftGoesBackOnePage
 - ⌘F → the find bar; ⌘F again with its field focused hides it.
   Test: MenuShortcutsTests.commandFShowsTheFindBarAndAgainHidesIt
+- ⌘F with the find bar open and the page in front → back in its field with the search selected; the page and the match stay.
+  Test: FindCountTests.commandFBackIntoTheBarStaysOnTheMatch
+- Back on a tab you were finding in → the find bar is back with its search, the page where you left it and the same match current; Return goes on from there.
+  Test: FindCountTests.backOnATabThePageAndTheMatchStay
+  Test: FindCountTests.backOnAPDFThePagesAndTheMatchStay
+- More than 1,000 matches → the count says 1,000+, in full on pointing.
+  Test: FindCountTests.overAThousandMatchesTheCountIsShort
+- The sidebar slides out or in with the find bar open, on the right too → the bar goes along with the page's edge.
+  Test: FindCountTests.theBarRidesTheSidebarsSlide
   Test: EverydayFlowsTests.findInPageCountsWhatIsTyped
 - Esc with the find bar open → it closes and the page stays, the reading view included.
   Test: ReaderToggleTests.theFindBarTakesEscBeforeReader
+- Esc with the find bar open and a panel or menu over the page → that closes first; mid-word in an input method, Esc drops the word and the bar stays.
+  Test: FindCountTests.anInputMethodsWordAndEscAreItsOwn
 - ⌘G / ⇧⌘G → next or previous match, opening the find bar if it's closed.
   Test: FindCountTests.findNextWithTheBarClosedStepsOnce
+- ⌘E with text selected on a page, in Reader or in a PDF → the find bar finds it, and the match you're on is the one you picked; ⌘J scrolls back to what's selected, in all three.
+  Test: FindCountTests.useSelectionForFindStaysOnTheWordYouPicked
+- ⌘G on Settings → off: Settings finds in its own field.
+  No test yet.
 - Finding in a PDF that's still loading → no count yet; once it's here, the bar finds in it by itself.
   Test: FindCountTests.findingInAPDFStillLoadingWaitsForIt
   Test: FindCountTests.thePageUnderAPDFIsntCounted
@@ -106,32 +139,86 @@
   Test: MenuShortcutsTests.bookmarksKeepChromesKeysAndBookmarkPageHasNone
 - ⌘+ (or ⌘=) / ⌘− → zoom in or out by steps, saved per site; ⌘0 → back to the default page zoom in Settings.
   Test: ZoomStepperTests.stepsInAndOutThroughTheLevels
+- A pop-up window → each site in it shows at its saved zoom, or the default page zoom, as in a tab; in a private one, a zoom you choose lasts while the page stays on that site. An extension's own page there has its own zoom, not the one of a site shown before it.
+  Test: PopupWindowTests.aPopUpShowsEachSiteAtItsZoom
+  Test: PopupWindowTests.aPageWithNoSiteHasItsOwnZoomBackInAPopUp
+  Test: PopupWindowTests.aPrivatePopUpKeepsYourZoomWhileOnTheSite
+- ⌘0 on a page you've pinched in on → its usual size, in an installed app's window as in a tab.
+  Test: WebAppWindowTests.actualSizeUndoesAPinch
+- ⌘+, ⌘− or ⌘0 in Zigzag Mini → a toast says the zoom, as in a browser window.
+  Test: MiniWindowTests.itsCommandsAreABrowserWindows
+- Page zoom changed in Settings › Appearance → open pages at the old one take the new one at once, in tabs, installed apps' windows and Minis; a site with its own zoom, and a Mini's section, keep theirs.
+  Test: ZoomStepperTests.pageZoomReachesInstalledAppsAndMinis
 - ⌘P → print; a PDF prints as itself.
   No test yet.
-- ⌘S → Save Page As: a web archive, or the file itself for a PDF, image or text.
-  No test yet.
-- ⌘O → pick a file; it opens in a new tab.
-  No test yet.
-- ⌥⌘I (or F12) → Web Inspector opens, or closes if open.
+- A page finishes printing, or saving with Export as PDF… → the window says so and Zigzag goes on, though WebKit prints on a thread of its own.
+  Test: PagePrintingTests.aPageSavesAsAPDFAndSaysSo
+- ⌘P, or File › Print…, in an installed app's window → prints its page.
+  Test: WebAppWindowTests.theAppsMenuBarPrintsItsPage
+- An empty tab in front → Copy Link, Copy Link as Markdown, Print…, Export as PDF…, Use Selection for Find and Jump to Selection are gray.
+  Test: MenuShortcutsTests.itemsWithNothingToTakeAreGray
+- ⌘S → Save Page As: a web archive, or the file itself for a PDF, picture, video, sound or text, by what the page is and not by what its address ends in; a file in a viewer is saved as itself, and one on your Mac is copied.
+  Test: PageSaveTests.aPageIsSavedAsAnArchiveWhateverItsAddressEndsIn
+  Test: PageSaveTests.aFileIsSavedAsItselfWithItsTypesEnding
+  Test: PageSaveTests.aFileInTheViewerIsSavedAsItself
+- A save over an existing file that fails → the old file is left as it was.
+  Test: PageSaveTests.aCopyReplacesAFileOnlyOnceItIsWhole
+- ⌘O → pick a file; it opens in a new tab. Every kind of file a tab can show can be picked: JSON, CSV, code, Word, Excel and PowerPoint files too.
+  Test: FileViewerTests.openFileOffersEveryKindATabShows
+- ⌥⌘I (or F12) → Web Inspector opens, or closes if open, in Zigzag Mini too.
   Test: DeveloperToolsTests.developerMenuHasChromesKeys
 - ⇧⌘2 → Capture dims the page; ⇧⌘2 again or Esc leaves it, and so does going to another tab.
   Test: MenuShortcutsTests.shiftCommandTwoOpensCaptureAndEscLeaves
+- In Capture, the page rewriting its own address (a forum counting posts as you scroll) → Capture stays; the tab going to another page ends it.
+  Test: PageCaptureOnPageTests.capturingStaysAsThePageRewritesItsAddress
 - In Capture, a drag → an area kept inside the page, moved and resized by its grips, turning over past an edge.
   Test: PageCaptureGeometryTests.gripsResizeAndTurnOver
 - In Capture's Element mode, a click → the element whole: as shown, scrolled into view and back, or drawn in one piece when it's taller than the window.
   Test: PageCaptureGeometryTests.anElementIsTakenWholeEvenOffScreen
+- The page pinched in → Element lights what's under the pointer, and its picture is that element, whole.
+  Test: PageCaptureOnPageTests.elementIsRightOnAPinchedPage
+- In Capture, Full Page → the whole page, taken from its top with the page scrolled at once, also where a site scrolls smoothly; then it's back where you were.
+  Test: PageCaptureOnPageTests.fullPageScrollsAtOnceOnASmoothPage
+- A long page or element in Capture → the picture goes on to its end, up to 40 screenfuls, drawn smaller when it's too tall to take at full size.
+  Test: PageCaptureGeometryTests.aLongPictureIsDrawnToItsEnd
+  Test: PageCaptureOnPageTests.elementIsRightOnAPinchedPage
+- While Full Page scrolls the page, a still of what you were looking at covers it, until the page is back there.
+  Test: PageCaptureOnPageTests.fullPageUncoversThePageWhereYouWere
+- Canceling the save sheet, or putting the share menu away → the capture's card stays its full time again.
+  Test: PanelMotionShots.captureCardStaysAfterTheSaveSheetIsCanceled
 - Capture… in the command bar → offered on a page that can be captured, found by "capture" or "screenshot".
   Test: CommandActionTests.captureIsOfferedWhereThePageCanBeTaken
 
 ## Custom shortcuts
 - Give an item keys in Settings › Shortcuts that another item had → yours win, and the other item has no shortcut.
-  No test yet.
+  Test: MenuShortcutsTests.keysWithShiftAndASignAreTakenFromTheItemThatHasThem
+- An item's row says which one its keys were taken from → until the next change to a shortcut, on whichever row.
+  Test: MenuShortcutsTests.whereKeysWereTakenFromIsSaidUntilTheNextChange
+- Give an item ⇧ with a number or a sign → it has the key as the menu bar writes it (⇧⌘2, though ⇧2 types @). An item with the same keys loses them however it writes them (Show Spelling and Grammar's ⌘: is ⇧⌘; on a U.S. keyboard), and a shortcut saved as typed (⇧⌘@) keeps working. Zoom In keeps ⌘+, which a keypad types.
+  Test: MenuShortcutsTests.aSignWithShiftIsGivenAsTheMenuBarWritesIt
+  Test: MenuShortcutsTests.aSignTheMenuBarWritesWithoutShiftIsTakenToo
+  Test: MenuShortcutsTests.aShortcutSavedAsASignStillWorks
+  Test: MenuShortcutsTests.theSpaceListStepsOnItsOwnKeysWithShiftAndANumber
+- Give an item keys an extension's command runs on → the command keeps them and is named. On a U.S. keyboard that's ⇧⌘, but not ⇧⌘2, which a command never gets there.
+  Test: ExtensionShortcutsTests.onlyKeysAnExtensionRunsOnAreKeptFromAnItem
+- Give an extension's command keys an item has → it isn't taken, however the item writes them, and the row names the item.
+  Test: ExtensionShortcutsTests.keysWithShiftAndANumberAreRefusedHoweverTheyreWritten
+- Give an extension's command keys extensions can't have (⌘⌫, or a sign that isn't a comma or a period, ⇧2's @ too) → the row says so, and the command keeps what it had.
+  Test: ExtensionShortcutsTests.anExtensionsRowTakesOnlyKeysItsCommandCanHave
+- Give an item or an extension's command ⌃Tab, with other modifiers too → it isn't taken, as the tab switcher always gets it, and the row says what ⌃Tab does now.
+  Test: TabNavigationTests.controlTabCantBeGivenToACommand
+- Record keys that can't be had, or with no ⌘, ⌥ or ⌃ → the row says why, and still does once you let go, until you press another modifier.
+  Test: MenuShortcutsTests.theReasonKeysArentTakenStaysOnceTheyreLetGo
+- Give an item ⌘⌫ → it runs, and the menu bar and Settings both show ⌘⌫.
+  Test: MenuShortcutsTests.commandDeleteRunsTheItemItsGivenTo
 - Update to a version that ships an item on keys you gave to something else → that item comes in without them.
   Test: DeveloperToolTests.shippedKeysYouGaveAwayStayYours
 - Press a ⌘ key a page also uses (⌘S, ⌘[) → the page gets it first, and the menu only if the page doesn't take it.
   Test: PageShortcutsTests.everythingElseIsThePagesFirst
-- Press a tab, window or address key on a page (⌘T, ⌘W, ⇧⌘T) → it always goes to the browser.
+- Press a tab, window or address key on a page (⌘T, ⌘W, ⇧⌘T), on any keyboard layout → it always goes to the browser.
   Test: PageShortcutsTests.theBrowsersOwnKeysStayItsOwn
+  Test: PageShortcutsTests.theBrowsersOwnKeysStayItsOwnOnAnyLayout
+  Test: PageShortcutsTests.showAllTabsStaysTheBrowsers
 - Press ⌥⌘← or ⌥⌘→ on a page that uses those keys → the space still switches.
   Test: PageShortcutsTests.theSpaceKeysStayTheBrowsers
 - Close Tabs Below in Settings › Shortcuts → listed, though it has no menu bar line or keys, and takes keys of yours.
@@ -151,24 +238,51 @@
   Test: FormSheetTests.tabLeavesANestedFieldBeingTypedIn
 - With Full Keyboard Access, Tab in a form → goes round its fields, its controls and all its buttons, Edit Site's Delete and Reset to Default too.
   Test: FormSheetTests.tabReachesEveryButton
+- With Full Keyboard Access, Tab onto a sliding switch (Settings › Network's Proxy, Reader's typeface) → a ring round it; ← and → choose the segment beside it and stop at the ends. One that's off or hidden is passed by.
+  Test: FormSheetTests.tabReachesASlidingSwitch
+  Test: FormSheetTests.aFormScrollsToASwitchsWholeRing
+  Test: SlidingSwitchTests.theArrowsChooseTheSegmentBesideIt
 - With Full Keyboard Access, Return on a button Tab reached in a form → presses it, but never one that deletes: that takes Space or a click. In a field or on a switch, Return confirms the form.
   Test: FormSheetTests.returnPressesTheFocusedButton
   Test: FormSheetTests.returnNeverPressesAFocusedDelete
   Test: FormSheetTests.returnOnASwitchConfirms
+- With Full Keyboard Access, Return on an answer Tab reached in a site's question, Save password? or a page's own dialog → gives that one, so Return on Don't Allow, Never or Cancel says no. With no answer reached, Return gives the main one.
+  Test: PermissionPromptTests.returnPressesTheFocusedAnswer
+  Test: DialogPasswordFixesTests.returnPressesTheSavePromptsFocusedButton
+  Test: DialogPasswordFixesTests.returnPressesThePageDialogsFocusedButton
+- Typing (with Option too), the arrows or Delete with a page's own dialog up (an alert, a sign-in, Leave this page?) and the keyboard on the page or on one of the dialog's buttons → nothing reaches the page underneath. Space presses the button the keyboard is on, and does nothing on the page. Shortcuts and F12 work as ever.
+  Test: DialogPasswordFixesTests.typingStaysOutOfThePageUnderADialog
+- Tab with a page's own dialog up → goes round the dialog's fields and, with Full Keyboard Access, its checkbox and buttons, never out to the page.
+  Test: DialogPasswordFixesTests.tabGoesRoundAPageDialog
+- A page's own message of more than 12 lines (an alert, a confirm), or too tall for its pane → it scrolls to its end, and the buttons stay in view. A shorter one shows whole.
+  Test: DialogPasswordFixesTests.aLongPageMessageScrolls
+  Test: DialogFitTests.aPageDialogInAShortPane
+- A menu open with a site's question, Save password? or a page's own dialog up, the question's own dropdown too → Return, Esc and the arrows are the menu's.
+  Test: PermissionPromptTests.anOpenMenuKeepsItsKeys
+- VoiceOver on a field, a menu or a switch in a form → its label, or for a field with none its placeholder; a menu's choice is its value.
+  Test: AccessibilityTests.aFormsControlsTakeTheirLabels
+  Test: AccessibilityTests.theSheetsFieldsAreNamed
 - A form or a question over Settings, and the keyboard in the new tab bar, the sidebar or the page beside it → keys go there; back in Settings, or after a click on the sheet or around it, they're the sheet's.
   Test: MenuShortcutsTests.sheetsOverSettingsLeaveTheNewTabBarItsKeys
   Test: MenuShortcutsTests.aClickOnASheetOverSettingsBringsTheKeyboardBack
 - A form or a question over Settings, and the keyboard nowhere (after a rename in the sidebar) → the keys are the sheet's.
   Test: MenuShortcutsTests.sheetsOverSettingsHaveTheKeysAfterARename
-- Zigzag asking before it quits, over a form, the sheet that adds an extension, Capture, Downloads, Site Controls or the Zigzag Minis list → Return and Esc answer the question; what's under it stays as it was.
+  Test: MenuShortcutsTests.aFormOverSettingsHasTheKeysOnceANameIsTyped
+- Zigzag asking before it quits, over a form, the sheet that adds an extension, Capture, Downloads, Site Controls, the Zigzag Minis list, Reader, an enlarged pane or a page that fills the window → Return and Esc answer the question; what's under it stays as it was.
+  Test: QuitDownloadsTests.theQuitSheetTakesEscBeforeAPageThatFillsTheWindow
   Test: QuitDownloadsTests.theQuitSheetHasTheKeysOverOtherSheets
   Test: QuitDownloadsTests.theQuitSheetTakesEscBeforeThePanelUnderIt
   Test: MenuShortcutsTests.aQuestionOverCaptureHasTheKeys
+- The command bar open over a capture's card or the sheet that adds an extension → Esc closes the bar and they stay.
+  Test: QuitDownloadsTests.theCommandBarTakesEscBeforeACapturesCard
 - Quit's shortcut with a form or a question up, whichever keys it has and on a keyboard without Latin letters too → quits as anywhere else; again while Zigzag asks before quitting → yes.
   Test: MenuShortcutsTests.theQuitKeyOnALayoutWithoutLatinLetters
   Test: DialogPasswordFixesTests.theQuitKeyGetsPastTheSheetOnALayoutWithoutLatinLetters
   Test: QuitDownloadsTests.theQuitKeyAgainQuits
   Test: QuitDownloadsTests.aChangedQuitKeyAgainQuits
+- With VoiceOver on, a site's question, Save password?, a page's own dialog, a confirmation or a form comes up → its words are read once, the lines under a question (the files an AI app would upload) too, and not again when its tab comes back. A download rule's script is read as it starts and as it ends.
+  Test: DialogPasswordFixesTests.voiceOverReadsASheetOnce
+  Test: DialogPasswordFixesTests.voiceOverReadsAQuestionOverThePageOnce
 
 ## Menus
 - Settings or the getting-started guide naming a shortcut (New Tab, Next Tab and Previous Tab, Zigzag Mini's Open in) → the keys it has now; changed in Settings › Shortcuts, the words follow; without keys, the words leave them out.

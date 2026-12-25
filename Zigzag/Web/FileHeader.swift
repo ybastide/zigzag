@@ -109,14 +109,15 @@ final class FileHeaderView: NSView {
         return NSWorkspace.shared.icon(for: UTType(filenameExtension: ext.isEmpty ? "txt" : ext) ?? .plainText)
     }
 
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
     override var wantsUpdateLayer: Bool { true }
     override func updateLayer() { layer?.backgroundColor = cgColor(Tokens.Color.surface) }
     override var mouseDownCanMoveWindow: Bool { false }
 
     /// The switches as the page's address has them, without telling anyone.
     func show(wrap: Bool, raw: Bool) {
-        wrapBox?.isOn = wrap
+        // Raw's address says nothing of Wrap: the box keeps your choice for Preview.
+        if !raw { wrapBox?.isOn = wrap }
         viewSwitch?.selectedIndex = raw ? 1 : 0
         // Raw has no Wrap; its place stays, so nothing beside it moves.
         wrapBox?.isHidden = raw

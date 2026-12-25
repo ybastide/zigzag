@@ -83,6 +83,40 @@ enum BookmarkExchange {
         return added
     }
 
+    /// A backup's bookmarks and folders added to `tree` where they aren't yet, with their names, dates and order, empty
+    /// folders too. A folder is the one it was, wherever it is now, or else one of its name in the same folder; a
+    /// bookmark that's still here, or whose address is in its folder, isn't added again.
+    nonisolated static func mergeAdded(_ backup: BookmarkTree, into tree: inout BookmarkTree) -> Added {
+        var added = Added()
+        // Folders as a stack, not by recursion: a chain thousands deep would run out of stack (#941).
+        var folders = [(from: backup.bar, to: tree.bar), (from: backup.other, to: tree.other)]
+        while let (from, to) = folders.popLast() {
+            let here = tree.children(of: to)
+            let known = Set(here.compactMap { $0.url.map(BookmarkAddress.keyWithFragment) })
+            var named = Dictionary(grouping: here.reversed().filter { $0.isFolder && backup[$0.id] == nil }, by: \.title)
+            for item in backup.children(of: from) {
+                let same = tree[item.id]
+                var copy = item
+                if same != nil { copy.id = UUID() }
+                if let url = item.url {
+                    let key = BookmarkAddress.keyWithFragment(url)
+                    guard !known.contains(key), same?.url.map(BookmarkAddress.keyWithFragment) != key else { continue }
+                    if let id = tree.add(copy, to: to) { added.pages.append(id) }
+                } else if item.isFolder {
+                    if let folder = same?.isFolder == true ? item.id : named[item.title]?.popLast()?.id {
+                        folders.append((item.id, folder))
+                        continue
+                    }
+                    copy.children = []
+                    guard let id = tree.add(copy, to: to) else { continue }
+                    added.folders.append(id)
+                    folders.append((item.id, id))
+                }
+            }
+        }
+        return added
+    }
+
     // MARK: Where from
 
     /// A place bookmarks come from: a browser on this Mac (`ImportCoordinator`'s), or a file.
@@ -198,7 +232,10 @@ enum BookmarkExchange {
     /// Reads `source` and merges it into the window's bookmarks, one ⌘Z, with a toast saying what came.
     static func run(_ source: Source, in controller: BrowserWindowController) {
         let profile = controller.bookmarkProfile
+        // Held until they're in, so the profile isn't deleted meanwhile and its bookmarks written back.
+        guard Profiles.shared.hold(profile) else { return }
         Task { [weak controller] in
+            defer { Profiles.shared.done(profile) }
             let read: (pages: [Incoming], problems: [ImportProblem])
             if source.isArc {
                 read = await arcRead()
@@ -230,23 +267,29 @@ enum BookmarkExchange {
         return (arcPages(sidebar), [])
     }
 
-    /// Merges off the main thread into the bookmarks as they are, and puts the result in as one change; merged
-    /// again if they changed meanwhile. Returns the exact pages and folders it added, or an empty result.
     @discardableResult
     static func importPages(_ pages: [Incoming], into profile: UUID, in controller: BrowserWindowController?) async -> Added {
+        await change(profile, in: controller) { mergeAdded(pages, into: &$0) }
+    }
+
+    /// A backup's bookmarks put back into a profile's.
+    static func restore(_ bookmarks: BookmarkTree, into profile: UUID) async -> Added {
+        await change(profile, in: nil) { mergeAdded(bookmarks, into: &$0) }
+    }
+
+    /// Merges off the main thread into the bookmarks as they are, and puts the result in as one change; merged again
+    /// if they changed meanwhile, and after three times on the main thread, where they can't. Returns the exact pages
+    /// and folders it added, or an empty result.
+    private static func change(_ profile: UUID, in controller: BrowserWindowController?,
+                               _ merge: @escaping @Sendable (inout BookmarkTree) -> Added) async -> Added {
         let store = BookmarkStore.shared
         await withCheckedContinuation { done in store.whenLoaded { done.resume() } }
-        for _ in 0..<3 {
+        var tries = 0
+        while true {
+            tries += 1
             let before = store.tree(profile)
-            let (after, added, entries) = await Task.detached(priority: .userInitiated) { () -> (BookmarkTree, Added, [UUID: BookmarkStore.Entry]) in
-                var tree = before
-                let added = mergeAdded(pages, into: &tree)
-                var entries: [UUID: BookmarkStore.Entry] = [:]
-                for id in added.pages {
-                    if let page = tree[id] { entries[id] = BookmarkStore.Entry(page) }
-                }
-                return (tree, added, entries)
-            }.value
+            let (after, added, entries) = tries > 3 ? merged(before, merge)
+                                                    : await Task.detached(priority: .userInitiated) { merged(before, merge) }.value
             guard store.tree(profile) == before else { continue }
             guard !added.isEmpty else { return added }
             store.importing.send((true, profile))
@@ -256,7 +299,17 @@ enum BookmarkExchange {
                                              profile: profile, from: after, to: before)
             return added
         }
-        return Added()
+    }
+
+    nonisolated private static func merged(_ before: BookmarkTree, _ merge: (inout BookmarkTree) -> Added)
+        -> (tree: BookmarkTree, added: Added, entries: [UUID: BookmarkStore.Entry]) {
+        var tree = before
+        let added = merge(&tree)
+        var entries: [UUID: BookmarkStore.Entry] = [:]
+        for id in added.pages {
+            if let page = tree[id] { entries[id] = BookmarkStore.Entry(page) }
+        }
+        return (tree, added, entries)
     }
 
     // MARK: Exporting

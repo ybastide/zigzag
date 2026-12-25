@@ -166,11 +166,13 @@ nonisolated struct SyncState: Codable, Sendable {
     var clockAhead: TimeInterval?
     /// The newest save iCloud's clock dated, of this Mac's or another's: it's never later than now.
     var lastServerSave: Date?
+    /// Picture icons of pages and folders not shown while they wait for their folder or space, by record name.
+    var waitingPictures: [String: String] = [:]
 
     private enum CodingKeys: String, CodingKey {
         case base, serverPayloads, systemFields, unsent, aliases, emptyFolders, merged, account, lastSynced, engine, keptProfiles
         case incoming, incomingRemoved, serverDates, zoneToken, leftovers, removed, heldNames, libraryStamp, wroteLibrary, resumeAccount, resumed, device, claimed, claimSeen, goneAsked, savedSeen, fetches
-        case clockAhead, lastServerSave
+        case clockAhead, lastServerSave, waitingPictures
     }
 
     init() {}
@@ -207,6 +209,7 @@ nonisolated struct SyncState: Codable, Sendable {
         fetches = try c.decodeIfPresent(Int.self, forKey: .fetches) ?? 0
         clockAhead = try c.decodeIfPresent(TimeInterval.self, forKey: .clockAhead)
         lastServerSave = try c.decodeIfPresent(Date.self, forKey: .lastServerSave)
+        waitingPictures = try c.decodeIfPresent([String: String].self, forKey: .waitingPictures) ?? [:]
         leftovers = leftovers.filter { $0.value.fetch >= fetches - 1 }
     }
 }
@@ -231,6 +234,8 @@ final class SyncSession {
     var onZoneGone: (() -> Void)?
     /// Called when the server's version of something is needed before it can be sent again.
     var onNeedsFetch: (() -> Void)?
+    /// Called when a fetch is needed once `folderMoveWait` is over.
+    var onNeedsLaterFetch: (() -> Void)?
     /// Called while the first sync waits for another Mac's to finish going up: read again on the retry schedule.
     var onWaiting: (() -> Void)?
     /// Called when sync starts over here as a first sync (this Mac's claim was taken over).
@@ -246,6 +251,8 @@ final class SyncSession {
             let new = tooBigNames.subtracting(oldValue)
             if !new.isEmpty { onEvent?("too big for iCloud, kept here", Array(new)) }
             onTooBig?()
+            // The last of the first sync, and it can't go up: that sync is done.
+            if !new.isEmpty, leftToSend.isEmpty { renewClaim() }
         }
     }
     /// Called when what's too big for iCloud changed.
@@ -373,6 +380,7 @@ final class SyncSession {
                                         kept: state.keptProfiles, unsent: state.unsent, gone: gone, now: (stamp.map(edited) ?? editedNow()),
                                         settingsChanged: host.settingTimes.mapValues(edited), settingsNow: editedNow())
         state.emptyFolders = export.emptyFolders
+        waiting = export.waiting
         let changes = diff(export.items, deletes: true, stamp: stamp)
         if !changes.saves.isEmpty { onEvent?("changed here", changes.saves) }
         if !changes.deletes.isEmpty { onEvent?("removed here", changes.deletes) }
@@ -380,8 +388,16 @@ final class SyncSession {
         // The file's own date as it is now; one ahead of the clock (a clock set wrong) is no guide.
         if let stamp = host.libraryStamp, stamp <= now().addingTimeInterval(60) { state.libraryStamp = stamp }
         onChange?()
-        if export.needsLayout { layOut() }
+        // What waited for a folder moved back or removed here shows now, or the next look would take it for removed.
+        let waited = waiting
+        if !waited.isEmpty, !changes.saves.isEmpty || !changes.deletes.isEmpty {
+            waiting = SyncMapping.waiting(state.base, unsent: state.unsent, kept: keptNames, gone: gone)
+        }
+        if export.needsLayout || !waited.isSubset(of: waiting) { layOut() }
     }
+
+    /// The records of the profiles removed elsewhere and kept here.
+    private var keptNames: Set<String> { Set(state.keptProfiles.map { SyncName.profile(state.aliases.server($0)) }) }
 
     /// At launch and when sync is turned on, before anything here is sent: a Library.json older than the one last
     /// synced (put back from Time Machine or a copy) takes iCloud's version of everything, and nothing is sent. Many
@@ -488,6 +504,9 @@ final class SyncSession {
         queue((Array(state.unsent.subtracting(state.goneAsked)), deletes))
     }
 
+    /// Whether a removal waiting to go up still stands: not once an edit made later on another Mac brought the item back.
+    func sendsRemoval(of name: String) -> Bool { state.base[name] == nil }
+
     private func queue(_ changes: (saves: [String], deletes: [String])) {
         guard !changes.saves.isEmpty || !changes.deletes.isEmpty else { return }
         server?.queue(saves: SyncName.ordered(changes.saves), deletes: SyncName.ordered(changes.deletes))
@@ -557,11 +576,18 @@ final class SyncSession {
         state.wroteLibrary = now()
     }
 
+    /// What was laid out from the records, into the library.
+    func write(_ applied: SyncMapping.Applied) {
+        follow(applied.followed)
+        state.waitingPictures = applied.pictures
+        write(applied.library)
+    }
+
     /// The library laid out from the records, then read back: what that changed (a page whose folder is gone, now
     /// at the top of its space) goes up too.
     func layOut() {
         write(SyncMapping.apply(state.base.filter { !state.heldNames.contains($0.key) }, onto: host.read(), aliases: state.aliases,
-                                kept: state.keptProfiles, unsent: state.unsent, gone: gone).library)
+                                kept: state.keptProfiles, unsent: state.unsent, gone: gone, pictures: state.waitingPictures))
         localChanged()
     }
 
@@ -598,8 +624,9 @@ final class SyncSession {
     /// When this Mac's own saves went through, by record name, this launch.
     private var ownSaves: [String: Date] = [:]
 
-    /// A fetch is done: the first sync merges, later ones settle what came.
-    func fetchFinished() {
+    /// A fetch is done: the first sync merges, later ones settle what came. `zoneRead`: it read all there is, so what
+    /// didn't come isn't in iCloud yet. `answered`: iCloud answered it, so this Mac is synced as of now.
+    func fetchFinished(zoneRead: Bool = true, answered: Bool = true) {
         guard !isClosed else { return }
         if !state.merged {
             firstSyncOrWait()
@@ -611,9 +638,47 @@ final class SyncSession {
                 decideGone(name)
             }
             state.goneAsked = []
+            if zoneRead { followFolders() }
         }
-        state.lastSynced = now()
+        if answered { state.lastSynced = now() }
         onChange?()
+    }
+
+    /// What waited for its parent when the library was last read (`SyncMapping.waiting`).
+    private var waiting: Set<String> = []
+    /// Pages and folders in another space than their folder once the last fetch was done, as they'd be in its space.
+    private var strays: [String: SyncItem] = [:]
+    /// Since when `strays` has been the same.
+    private var straysSince = Date.distantPast
+
+    /// How long pages wait for the rest of their folder's move, with no more of it arriving.
+    static let folderMoveWait: TimeInterval = 60
+
+    /// A page or folder whose folder is in another space waits for the rest of a move read halfway. Still so a minute
+    /// later, it was pinned or changed there while the folder moved elsewhere: it goes where its folder is.
+    private func followFolders() {
+        guard !waiting.isEmpty, host.read().choices.spaces else { strays = [:]; return }
+        // What changed here first, so laying out doesn't undo it.
+        localChanged()
+        let found = SyncMapping.strays(state.base.filter { !state.heldNames.contains($0.key) }, held: waiting, unsent: state.unsent,
+                                       kept: keptNames, gone: gone)
+        // All together: a page put right without the folder it's in would fall out of it. The clock may have been set back.
+        let now = now()
+        if found != strays || now < straysSince { (strays, straysSince) = (found, now) }
+        guard !strays.isEmpty else { return }
+        guard now.timeIntervalSince(straysSince) >= Self.folderMoveWait else { onNeedsLaterFetch?(); return }
+        strays = [:]
+        follow(found)
+        layOut()
+    }
+
+    /// Pages and folders put in their folder's space, each with its own date, and sent.
+    private func follow(_ moved: [String: SyncItem]) {
+        guard !moved.isEmpty else { return }
+        onEvent?("moved after their folder", Array(moved.keys))
+        state.base.merge(moved) { $1 }
+        state.unsent.formUnion(moved.keys)
+        queue((Array(moved.keys), []))
     }
 
     private func settle() {
@@ -730,6 +795,13 @@ final class SyncSession {
         state.serverPayloads[record.name] = record.payload
         let theirs = Self.clamped(SyncItem(SyncBody.decode(type: record.type, payload: record.payload), modified: record.modified), savedAt: record.serverModified)
         guard let mine = state.base[record.name] else {
+            // Removed here since that edit, and iCloud hasn't heard (sync was off, or this Mac offline): it stays
+            // removed, and the removal goes up.
+            if ancestor != nil, SyncName.id(record.name) != nil, let at = removedAt(record.name) ?? state.removed[record.name], at > theirs.modified {
+                queue(([], [record.name]))
+                return (false, false)
+            }
+            state.removed[record.name] = nil
             state.base[record.name] = theirs
             return (true, false)
         }
@@ -875,11 +947,14 @@ final class SyncSession {
         onChange?()
     }
 
+    /// What this Mac's first sync still has to send: not the claim, a type iCloud doesn't know yet, or what's too big.
+    private var leftToSend: Set<String> { state.unsent.subtracting([SyncName.claim]).subtracting(heldNames).subtracting(tooBigNames) }
+
     /// After a part of this Mac's first sync went up: the claim is renewed before the next part, or, all gone up,
     /// marked complete.
     private func renewClaim() {
         guard state.claimed, state.merged, let device = state.device else { return }
-        let done = state.unsent.subtracting([SyncName.claim]).subtracting(heldNames).isEmpty
+        let done = leftToSend.isEmpty
         if done { state.claimed = false }
         state.base[SyncName.claim] = Self.claimItem(SyncClaim(device: device, complete: done))
         state.unsent.insert(SyncName.claim)
@@ -909,7 +984,7 @@ final class SyncSession {
         }
         clearIncoming()
         let merge = SyncMerge.merge(local: host.read(), server: server, previous: state.aliases, now: editedNow())
-        state.aliases = merge.aliases
+        state.aliases = merge.matches(keeping: state.aliases)
         state.base = server
         if server[SyncName.claim] == nil, let claim { state.base[SyncName.claim] = claim }
         // This Mac's own claim, saved before it could note that (a quit): its first sync carries on.
@@ -919,10 +994,12 @@ final class SyncSession {
         }
         state.claimSeen = nil
         state.merged = true
-        onEvent?("first sync merged, added from here", Array(Set(merge.items.keys).subtracting(server.keys)))
-        write(SyncMapping.apply(merge.items, onto: host.read(), aliases: state.aliases).library)
+        let onlyHere = Set(merge.items.keys).subtracting(server.keys)
+        onEvent?("first sync merged, added from here", Array(onlyHere))
+        write(SyncMapping.apply(merge.items, onto: host.read(), aliases: state.aliases, unsent: onlyHere))
         let export = SyncMapping.export(host.read(), previous: state.base, aliases: state.aliases, now: editedNow())
         state.emptyFolders = export.emptyFolders
+        waiting = export.waiting
         // Nothing in iCloud is removed because this Mac lacks it.
         queue(diff(export.items, deletes: false))
     }
@@ -973,7 +1050,7 @@ final class SyncSession {
             state.unsent.insert(SyncName.claim)
             queue(([SyncName.claim], []))
             mergeFirst()
-            if state.unsent.subtracting([SyncName.claim]).subtracting(heldNames).isEmpty { renewClaim() }
+            if leftToSend.isEmpty { renewClaim() }
             return
         }
         if records.contains(where: { $0.name != SyncName.claim }) { renewClaim() }
@@ -1018,16 +1095,37 @@ final class SyncSession {
         onChange?()
     }
 
+    /// Records another Mac changed first, as iCloud has them: all of one send's at once, since settling reads and lays
+    /// out the whole library.
+    func savesConflicted(_ records: [SyncRemote]) {
+        guard !isClosed, !records.isEmpty else { return }
+        onEvent?("save met a newer version", records.map(\.name))
+        let claim = records.contains { $0.name == SyncName.claim }
+        if claim, state.merged, state.claimed {
+            lostClaim()
+            return
+        }
+        for record in records { arrive(record.name, record) }
+        if state.merged {
+            settle()
+        } else if claim {
+            // Another Mac claimed it first: this one waits for it, reading everything again.
+            state.base[SyncName.claim] = nil
+            state.unsent.remove(SyncName.claim)
+            onWaiting?()
+        }
+        onChange?()
+    }
+
     func saveFailed(_ name: String, _ failure: SyncSaveFailure) {
         guard !isClosed else { return }
         let why = switch failure {
-        case .conflict: "save met a newer version"
         case .conflictUnread: "save met a newer version, fetching it"
         case .gone: "save found it removed"
         case .zoneMissing: "save found the zone gone"
-        case .typeMissing: ""
+        case .conflict, .typeMissing: ""
         }
-        // A missing type is noted once, by its owner.
+        // A missing type is noted once, by its owner, and a conflict by `savesConflicted`.
         if !why.isEmpty { onEvent?(why, [name]) }
         switch failure {
         case .typeMissing:
@@ -1036,19 +1134,8 @@ final class SyncSession {
             state.unsent.insert(name)
             onTypeMissing?(type)
         case .conflict(let record):
-            if name == SyncName.claim, state.merged, state.claimed {
-                lostClaim()
-                return
-            }
-            arrive(name, record)
-            if state.merged {
-                settle()
-            } else if name == SyncName.claim {
-                // Another Mac claimed it first: this one waits for it, reading everything again.
-                state.base[name] = nil
-                state.unsent.remove(name)
-                onWaiting?()
-            }
+            savesConflicted([record])
+            return
         case .conflictUnread:
             // Stays unsent, so it goes up again once the fetch has merged it.
             if state.base[name] != nil { state.unsent.insert(name) }

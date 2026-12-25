@@ -19,6 +19,7 @@ own.
 ## Getting in
 - Let AI apps use Zigzag on → a socket in Zigzag's folder, readable by you alone; off, Stop or quitting → none.
   Test: MCPSocketTests.stoppingRemovesTheSocket
+  Test: MCPSocketTests.quittingRemovesTheSocket
 - Any program but Zigzag's own command, signed by the same team, even one running as you → refused before its request is read.
   Test: MCPSocketTests.otherProgramsAreRefused
   Test: MCPSocketTests.theRequirementNamesTheTeamAndTheCommand
@@ -49,9 +50,13 @@ own.
   Test: CLITests.snapshotsPrintAsWritten
 - Other answers → as lines, with what pages wrote still between the page-content lines.
   Test: CLITests.dataPrintsAsLinesInsideTheFence
+- An answer after a page's dialog was dismissed → the answer once, then what was asked and dismissed.
+  Test: CLITests.aDismissedDialogIsSaidOnceAfterTheAnswer
 - --json → Zigzag's whole answer as JSON.
   Test: CLITests.jsonIsTheWholeAnswer
 - screenshot → the picture saved to a file, its path printed.
   Test: CLITests.picturesGoToAFile
+- Several screenshots in the same second → a file each.
+  Test: CLITests.picturesTakenAtOnceHaveNamesOfTheirOwn
 - Exit codes → 0 done, 1 the command didn't work on the page, 2 wrong usage, 3 Zigzag not open or AI apps off, 4 refused, 5 anything else; errors on stderr.
   Test: CLITests.exitCodesMeanOneThingEach

@@ -264,6 +264,57 @@ struct FormSheetTests {
         }
     }
 
+    /// With Full Keyboard Access, Tab stops at a sliding switch in a form, ringed while it's there, and passes one
+    /// that's off or hidden.
+    @Test func tabReachesASlidingSwitch() throws {
+        let access = InteractiveView.debugKeyboardAccess
+        InteractiveView.debugKeyboardAccess = true
+        defer { InteractiveView.debugKeyboardAccess = access }
+        let kinds = (0..<3).map { _ in SlidingSwitch([.text("Feed"), .text("GitHub")]) }, address = FilledField(placeholder: "Address")
+        kinds[1].isEnabled = false
+        let (window, sheet) = try shown([FormSheet.Row(label: nil, view: kinds[0]), FormSheet.Row(label: nil, view: address),
+                                         FormSheet.Row(label: nil, view: kinds[1]), FormSheet.Row(label: nil, view: kinds[2], isHidden: true)], height: 400)
+        defer { sheet.close(); window.close() }
+        let tab = try NSEvent.key(48, typed: "\t", in: window), back = try NSEvent.key(48, .shift, typed: "\u{19}", in: window)
+        #expect(sheet.handle(back, in: window) == nil)
+        #expect(window.firstResponder === kinds[0])
+        #expect(try showsWholeRing(kinds[0], in: sheet))
+        #expect(sheet.handle(tab, in: window) == nil)
+        #expect((window.firstResponder as? NSTextView)?.delegate === address.field)
+        #expect(ring(of: kinds[0]) == nil)
+        #expect(sheet.handle(tab, in: window) == nil)
+        #expect(window.firstResponder is PillButton)
+    }
+
+    /// Reached at either end of a form that scrolls, a switch shows with its whole ring, and there's no line at that end.
+    @Test func aFormScrollsToASwitchsWholeRing() throws {
+        let access = InteractiveView.debugKeyboardAccess
+        InteractiveView.debugKeyboardAccess = true
+        defer { InteractiveView.debugKeyboardAccess = access }
+        let first = SlidingSwitch([.text("Feed"), .text("GitHub")]), last = SlidingSwitch([.text("Feed"), .text("GitHub")])
+        let views: [NSView] = [first] + (0..<18).map { FilledField(placeholder: "\($0)") } + [last]
+        let (window, sheet) = try shown(views.map { FormSheet.Row(label: nil, view: $0) }, height: 400)
+        defer { sheet.close(); window.close() }
+        #expect(window.makeFirstResponder(last))
+        #expect(try showsWholeRing(last, in: sheet))
+        #expect(sheet.debugEdges.top && !sheet.debugEdges.bottom)
+        #expect(window.makeFirstResponder(first))
+        #expect(try showsWholeRing(first, in: sheet))
+        #expect(!sheet.debugEdges.top && sheet.debugEdges.bottom)
+    }
+
+    private func ring(of kind: SlidingSwitch) -> CAShapeLayer? {
+        kind.layer?.sublayers?.lazy.compactMap { $0 as? CAShapeLayer }.first
+    }
+
+    /// Whether `kind` is ringed and the view its rows scroll in cuts none of the ring off.
+    private func showsWholeRing(_ kind: SlidingSwitch, in sheet: FormSheet) throws -> Bool {
+        let clip = try #require(sheet.selfAndDescendants(of: OverlayScrollView.self).first).contentView
+        guard let ring = ring(of: kind), let path = ring.path else { return false }
+        let drawn = path.boundingBox.insetBy(dx: -ring.lineWidth / 2, dy: -ring.lineWidth / 2)
+        return clip.bounds.insetBy(dx: -0.01, dy: -0.01).contains(kind.convert(drawn, to: clip))
+    }
+
     /// Rows taller than the window scroll under a line over the buttons, and one under the heading once scrolled; a
     /// form that fits has neither.
     @Test func aTallFormShowsThereIsMoreToScroll() throws {
@@ -332,6 +383,63 @@ extension NSView {
         #expect(Tokens.EmptyState.noMatchY(in: tall, lineHeight: 20) == 40 + Tokens.EmptyState.noMatchTop)
         let short = NSRect(x: 0, y: 0, width: 300, height: 120)
         #expect(Tokens.EmptyState.noMatchY(in: short, lineHeight: 20) == 50)
+    }
+}
+
+/// The keys in a sliding switch that Tab reached.
+@MainActor struct SlidingSwitchTests {
+    /// What a switch passes on.
+    private final class Page: NSView {
+        var keys: [UInt16] = []
+        override func keyDown(with event: NSEvent) { keys.append(event.keyCode) }
+    }
+
+    @Test func theArrowsChooseTheSegmentBesideIt() throws {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 100), styleMask: [.borderless], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let page = Page(frame: NSRect(x: 0, y: 0, width: 400, height: 100)), view = SlidingSwitch([.text("System"), .text("Direct"), .text("Manual")])
+        window.contentView = page
+        view.frame = NSRect(x: 20, y: 20, width: 300, height: Tokens.Metric.controlHeight)
+        page.addSubview(view)
+        var heard: [Int] = []
+        view.onChange = { heard.append($0) }
+        func press(_ key: UInt16, _ modifiers: NSEvent.ModifierFlags = []) throws { view.keyDown(with: try .key(key, modifiers, in: window)) }
+
+        for _ in 0..<3 { try press(124) }
+        #expect(heard == [1, 2])
+        for _ in 0..<3 { try press(123) }
+        #expect(heard == [1, 2, 1, 0])
+        // Up, Down, Space and a shortcut are the page's.
+        for key in [126, 125, 49] as [UInt16] { try press(key) }
+        try press(124, .command)
+        #expect(page.keys == [126, 125, 49, 124])
+        #expect(view.selectedIndex == 0)
+        view.isEnabled = false
+        try press(124)
+        #expect(view.selectedIndex == 0)
+    }
+}
+
+/// A button that says what it just did.
+@MainActor struct PillButtonTests {
+    /// Cookies cleared twice in a row: the button says so for as long after the second, then has its own words and
+    /// action back.
+    @Test func aWordSaidTwiceStillGoesBack() async throws {
+        let button = PillButton(title: "Clear Cookies")
+        var clicks = 0
+        button.onClick = { _ in clicks += 1 }
+        button.flash("Cleared", for: 0.05)
+        button.flash("Cleared", for: 60)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(button.title == "Cleared")
+        _ = button.accessibilityPerformPress()
+        #expect(clicks == 0)
+        button.flash("Cleared", for: 0.05)
+        for _ in 0..<200 where button.title == "Cleared" { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(button.title == "Clear Cookies")
+        _ = button.accessibilityPerformPress()
+        #expect(clicks == 1)
     }
 }
 

@@ -196,6 +196,13 @@ struct PageFullScreenTests {
         return webView
     }
 
+    /// The web view at another width, once the page has heard of it.
+    private func resize(_ webView: WKWebView, toWidth width: Double) async throws {
+        try await page("window.sized = new Promise(r => addEventListener('resize', () => { if (innerWidth === \(Int(width))) r(true); }))", in: webView)
+        webView.setFrameSize(NSSize(width: width, height: 700))
+        #expect(try await page("return await Promise.race([sized, new Promise(r => setTimeout(r, 5000, false))])", in: webView) as? Bool == true)
+    }
+
     /// A window around `webView`, so a real click can reach the page.
     private func window(around webView: WKWebView) -> NSWindow {
         let window = NSWindow(contentRect: webView.frame, styleMask: [.borderless], backing: .buffered, defer: false)
@@ -326,6 +333,235 @@ struct PageFullScreenTests {
         #expect(try await page("return document.fullscreenElement", in: webView) is NSNull)
     }
 
+    /// An article scrolled to a player far down, in a box that scrolls too. With html and body as high as the viewport (a
+    /// common reset), the page is too short to stay there once the player is lifted out of it. In a wider window it is
+    /// shorter altogether.
+    private static let article = """
+    <!doctype html><html><head><style>html,body{height:100%;margin:0} html{scroll-behavior:smooth} .gap{height:1800px}
+    @media (min-width:1200px){.gap{height:500px}} @media (min-width:1500px){.gap{height:700px}} #box{height:400px;overflow:auto} #player{width:640px;height:360px}</style></head><body>
+    <div class="gap"></div><div id="box"><div style="height:700px"></div><div id="player"></div></div><div class="gap"></div></body></html>
+    """
+
+    @Test func leavingGoesBackToWhereThePageWasScrolled() async throws {
+        let webView = await load(Self.article)
+        let result = try await page("""
+        const box = document.getElementById('box');
+        window.scrollTo({ top: 1500, behavior: 'instant' });
+        box.scrollTo({ top: 600, behavior: 'instant' });
+        await document.getElementById('player').requestFullscreen();
+        const inside = [scrollY, box.scrollTop];
+        let told = null;
+        document.addEventListener('fullscreenchange', () => { told = scrollY; });
+        await document.exitFullscreen();
+        return inside.concat([scrollY, box.scrollTop, told])
+        """, in: webView) as? [Double]
+        // The page moved while it was filled, and is back by the time the site hears it left.
+        #expect(result == [0, 300, 1500, 600, 1500])
+    }
+
+    /// After The Whole Screen the window has its old size only a moment later, and the page can be too short until then:
+    /// it is scrolled back once more, unless you scrolled or pressed something first. What the page scrolls itself, a
+    /// moment after it hears it left, stays there.
+    @Test(arguments: [("", [1500.0, 600.0]), ("window.dispatchEvent(new WheelEvent('wheel'))", [700.0, 600.0]),
+                      ("document.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }))", [700.0, 600.0]),
+                      ("window.scrollTo({ top: 300, behavior: 'instant' })", [300.0, 600.0]),
+                      ("box.scrollTo({ top: 100, behavior: 'instant' })", [1500.0, 100.0])])
+    func thePageIsScrolledBackOnceTheWindowHasItsOldSize(used: String, places: [Double]) async throws {
+        let webView = await load(Self.article)
+        try await page("""
+        window.box = document.getElementById('box');
+        window.scrollTo({ top: 1500, behavior: 'instant' });
+        box.scrollTo({ top: 600, behavior: 'instant' });
+        await document.getElementById('player').requestFullscreen();
+        """, in: webView)
+        try await resize(webView, toWidth: 1600)
+        let left = try await page("""
+        let left = null;
+        document.addEventListener('fullscreenchange', () => Promise.resolve().then(() => { left = scrollY; \(used); }));
+        await document.exitFullscreen();
+        return left
+        """, in: webView) as? Double
+        // Now 700 + 400 + 700 high, seen through 700, and on the way back only 500 + 400 + 500.
+        #expect(left == 1100)
+        try await resize(webView, toWidth: 1300)
+        try await resize(webView, toWidth: 1000)
+        #expect(try await page("return [scrollY, box.scrollTop]", in: webView) as? [Double] == places)
+    }
+
+    /// A site that goes to the next photo or video while something fills the page: leaving ends where it scrolled to, and
+    /// a page at another address isn't given the last one's place.
+    @Test(arguments: [("", [1500.0, 600.0]), ("window.scrollTo({ top: 800, behavior: 'instant' })", [800.0, 600.0]),
+                      ("box.scrollTo({ top: 100, behavior: 'instant' })", [1500.0, 100.0]),
+                      ("history.pushState({}, '', '/watch2')", [1500.0, 300.0])])
+    func aPageThatMovedOnWhileFilledKeepsItsPlace(moved: String, places: [Double]) async throws {
+        let webView = await load(Self.article.replacingOccurrences(of: "height:100%;", with: ""))
+        let result = try await page("""
+        const box = document.getElementById('box');
+        window.scrollTo({ top: 1500, behavior: 'instant' });
+        box.scrollTo({ top: 600, behavior: 'instant' });
+        await document.getElementById('player').requestFullscreen();
+        \(moved);
+        await document.exitFullscreen();
+        return [scrollY, box.scrollTop]
+        """, in: webView) as? [Double]
+        // Without the player in it, the box only scrolls to 300.
+        #expect(result == places)
+    }
+
+    /// The next lesson's player put in, a single-page site gone back: full screen ends with the element, without the page
+    /// asking what is in full screen. What else it adds meanwhile changes nothing.
+    @Test(arguments: ["player.remove()", "document.getElementById('column').remove()", "document.body.innerHTML = 'Next lesson'",
+                      "document.body.append(player)"])
+    func anElementThePageTakesOutLeavesFullScreen(taken: String) async throws {
+        let heard = Heard()
+        let webView = await load(Self.page, heard: heard)
+        let result = try await page("""
+        const player = document.getElementById('player');
+        let told = 0;
+        document.addEventListener('fullscreenchange', () => { told++; });
+        await player.requestFullscreen();
+        document.body.append(document.createElement('aside'));
+        await new Promise(r => setTimeout(r, 10));
+        const stayed = player.hasAttribute('data-zigzag-fullscreen');
+        \(taken);
+        await new Promise(r => setTimeout(r, 10));
+        return [stayed, told, getComputedStyle(document.body).overflow, (document.documentElement.outerHTML + player.outerHTML).includes('data-zigzag')]
+        """, in: webView) as? [Any]
+        let values = try #require(result)
+        #expect(values[0] as? Bool == true)
+        #expect(values[1] as? Int == 2)
+        #expect(values[2] as? String == "visible")
+        #expect(values[3] as? Bool == false)
+        #expect(heard.said.last == false)
+    }
+
+    /// Moving the element closes the popover it fills the page with, which hides it unless the site gives it a display.
+    @Test func aPlayerMovedWhereItStillShowsKeepsFilling() async throws {
+        let webView = await load(Self.page.replacingOccurrences(of: "#player{", with: "#player{display:flex;"))
+        let result = try await page("""
+        const player = document.getElementById('player');
+        await player.requestFullscreen();
+        document.body.append(player);
+        await new Promise(r => setTimeout(r, 10));
+        const filled = [document.fullscreenElement === player, player.getBoundingClientRect().width === 1000];
+        player.remove();
+        await new Promise(r => setTimeout(r, 10));
+        return filled.concat([document.documentElement.hasAttribute('data-zigzag-fullscreen-page')])
+        """, in: webView) as? [Bool]
+        #expect(result == [true, true, false])
+    }
+
+    /// A web component that keeps its player's frame in a shadow tree, or in one inside another.
+    @Test(arguments: [false, true])
+    func aFrameInAWebComponentFillsThePage(deep: Bool) async throws {
+        let html = """
+        <!doctype html><html><head><style>html,body{height:100%;margin:0}</style></head><body><x-embed></x-embed><script>
+        let root = document.querySelector('x-embed').attachShadow({ mode: 'open' });
+        if (\(deep)) root = root.appendChild(document.createElement('x-inner')).attachShadow({ mode: 'open' });
+        root.innerHTML = `<iframe allowfullscreen style="width: 300px; height: 150px"
+          srcdoc="<body style='margin:0'><div id='p' style='width:200px;height:100px'>video</div></body>"></iframe>`;
+        </script></body></html>
+        """
+        let webView = await load(html)
+        let result = try await page("""
+        const until = async (done) => {
+          const end = performance.now() + 5000;
+          while (!done() && performance.now() < end) await new Promise(r => setTimeout(r, 10));
+          return done();
+        };
+        const size = (element) => { const r = element.getBoundingClientRect(); return [r.width, r.height].join(); };
+        const f = root.querySelector('iframe');
+        const player = f.contentDocument.getElementById('p');
+        await player.requestFullscreen();
+        const filled = await until(() => root.fullscreenElement === f && size(player) === '1000,700');
+        const inside = [filled, document.fullscreenElement === document.querySelector('x-embed'), size(f) === '1000,700'];
+        await f.contentDocument.exitFullscreen();
+        return inside.concat([await until(() => !root.fullscreenElement), size(f) === '304,154'])
+        """, in: webView) as? [Bool]
+        #expect(result == [true, true, true, true, true])
+    }
+
+    @Test(arguments: ["f.remove()", "f.contentDocument.getElementById('p').remove()"])
+    func aFrameOrWhatFillsItTakenOutLeavesFullScreen(taken: String) async throws {
+        let html = """
+        <html><body><iframe id="f" allowfullscreen srcdoc="<div id='p'>video</div>"></iframe></body></html>
+        """
+        let heard = Heard()
+        let webView = await load(html, heard: heard)
+        let result = try await page("""
+        const f = document.getElementById('f');
+        const filled = () => document.documentElement.hasAttribute('data-zigzag-fullscreen-page');
+        const until = async (done) => {
+          const end = performance.now() + 5000;
+          while (!done() && performance.now() < end) await new Promise(r => setTimeout(r, 10));
+          return done();
+        };
+        await f.contentDocument.getElementById('p').requestFullscreen();
+        const was = await until(filled);
+        \(taken);
+        return [was, await until(() => !filled())]
+        """, in: webView) as? [Bool]
+        #expect(result == [true, true])
+        #expect(heard.said.last == false)
+    }
+
+    /// A player built as a web component inside another: the box that fills the page sits two shadow trees down.
+    private static let component = """
+    <!doctype html><html><head><style>body{margin:0;height:3000px} @layer site { x-player:fullscreen { color: rgb(1, 1, 1) } }</style></head>
+    <body><x-player></x-player><script>
+    const outer = document.querySelector('x-player').attachShadow({ mode: 'open' });
+    outer.innerHTML = `<style>:host(:fullscreen) #title { color: rgb(2, 2, 2) }</style>
+      <div style="transform: translateZ(0px);"><b id="title">Title</b><x-controls></x-controls></div>`;
+    const inner = outer.querySelector('x-controls').attachShadow({ mode: 'open' });
+    inner.innerHTML = `<style>@layer player { #box:fullscreen #play { color: rgb(3, 3, 3) } } #box { &:fullscreen #mute { color: rgb(4, 4, 4) } }
+      :host { display: block; container-type: inline-size } @container (width > 1px) { #box:fullscreen #time { color: rgb(5, 5, 5) } }</style>
+      <div id="box" style="color: red; width: 300px; height: 200px;"><video muted></video><b id="play"></b><b id="mute"></b><b id="time"></b><b id="exit"></b></div>`;
+    const own = new CSSStyleSheet();
+    own.replaceSync('#box:fullscreen #exit { color: rgb(6, 6, 6) }');
+    inner.adoptedStyleSheets = [own];
+    </script></body></html>
+    """
+
+    /// Each tree is told what fills the page as it sees it: its own element, or the component it is in. A player's button
+    /// reads its own tree to know whether to leave.
+    @Test func aShadowTreeIsToldWhatFillsThePage() async throws {
+        let webView = await load(Self.component)
+        let result = try await page("""
+        const other = document.body.appendChild(document.createElement('div')).attachShadow({ mode: 'open' });
+        const box = inner.getElementById('box');
+        await box.requestFullscreen();
+        const told = [document.fullscreenElement === outer.host, outer.fullscreenElement === inner.host, inner.fullscreenElement === box, other.fullscreenElement === null];
+        await document.exitFullscreen();
+        return told.concat([outer.fullscreenElement === null, inner.fullscreenElement === null])
+        """, in: webView) as? [Bool]
+        #expect(result == [true, true, true, true, true, true])
+    }
+
+    /// The component's own :fullscreen rules count wherever they are written, and those for the component it is in. The box
+    /// looks as it did otherwise, and the trees are given back as they were.
+    @Test func aWebComponentsOwnFullScreenStylesAreUsed() async throws {
+        let webView = await load(Self.component)
+        let result = try await page("""
+        const box = inner.getElementById('box');
+        const color = (element) => getComputedStyle(element).color;
+        const look = () => ['padding', 'border', 'overflow', 'color'].map(p => getComputedStyle(box).getPropertyValue(p)).join('|');
+        const trees = () => [document.documentElement.outerHTML, outer.innerHTML, inner.innerHTML, outer.adoptedStyleSheets.length, inner.adoptedStyleSheets.length].join();
+        const was = [look(), trees()];
+        await box.requestFullscreen();
+        const inside = [color(outer.host), color(outer.getElementById('title')), ...['play', 'mute', 'time', 'exit'].map(id => color(inner.getElementById(id))),
+                        look() === was[0]];
+        await document.exitFullscreen();
+        return inside.concat([color(inner.getElementById('exit')), look() === was[0], trees() === was[1]])
+        """, in: webView) as? [Any]
+        let values = try #require(result)
+        let colors = values.prefix(6).compactMap { $0 as? String }
+        #expect(colors == (1 ... 6).map { "rgb(\($0), \($0), \($0))" })
+        #expect(values[6] as? Bool == true)
+        #expect(values[7] as? String == "rgb(255, 0, 0)")
+        #expect(values[8] as? Bool == true)
+        #expect(values[9] as? Bool == true)
+    }
+
     /// A page WebKit keeps for Back or Forward never starts again, so it gives everything back as it goes.
     @Test func goingToAnotherPageLeavesFullScreen() async throws {
         let heard = Heard()
@@ -352,6 +588,18 @@ struct PageFullScreenTests {
         tab.isInPageFullScreen = true
         tab.webView(webView, didCommit: nil)
         #expect(!tab.isInPageFullScreen)
+    }
+
+    /// Asleep while its page filled, it wakes as any tab does: no expand button over the page that loads.
+    @Test func aTabThatFallsAsleepLeavesFullScreen() throws {
+        let tab = Tab(url: URL(string: "http://127.0.0.1:1/video"), spaceID: UUID())
+        tab.ensureWebView()
+        defer { tab.close() }
+        tab.isInPageFullScreen = true
+        #expect(tab.pageHolder?.showsExpand == true)
+        tab.debugSleepNow()
+        #expect(!tab.isInPageFullScreen)
+        #expect(tab.pageHolder?.showsExpand == false)
     }
 
     /// A click or key gives one entry, as the spec's consumed user activation: asked again in the same one, from its
@@ -441,6 +689,55 @@ struct PageFullScreenTests {
         #expect(values[0] as? Bool == true)
         #expect(values[1] as? String == "player")
         #expect(values[2] as? Int == 0)
+    }
+
+    /// What the script says goes to Zigzag past the page's own stand-in, which never learns where.
+    @Test func aPageCantReadHowItsFullScreenIsTold() async throws {
+        let heard = Heard()
+        let webView = await load(Self.page, heard: heard)
+        let read = try await page("""
+        const read = [];
+        const spy = new Proxy({}, { get: (_, name) => { read.push(String(name)); return { postMessage: () => {} }; } });
+        Reflect.defineProperty(window, 'webkit', { value: { messageHandlers: spy }, configurable: true });
+        const handler = window.UserMessageHandler && UserMessageHandler.prototype;
+        if (handler) handler.postMessage = function () { read.push('postMessage'); };
+        await document.getElementById('player').requestFullscreen();
+        return read;
+        """, in: webView) as? [String]
+        #expect(read == [])
+        for _ in 0..<200 where heard.said.last != true { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(heard.said.last == true)
+    }
+
+    /// A pop-up's window has no space of its own: The Whole Screen is WebKit's there, and The Page fills the window.
+    @Test(arguments: [PageFullScreen.Fill.screen, .page]) func aPopUpsFullScreenIsWebKits(fill: PageFullScreen.Fill) async throws {
+        let name = "PageFullScreenTests-\(UUID().uuidString)"
+        let saved = PageFullScreen.defaults
+        PageFullScreen.defaults = UserDefaults(suiteName: name)!
+        defer {
+            PageFullScreen.defaults.removeScratchSuite(name)
+            PageFullScreen.defaults = saved
+        }
+        PageFullScreen.fill = fill
+        let configuration = WKWebViewConfiguration()
+        configuration.preferences.isElementFullscreenEnabled = true
+        configuration.userContentController.addUserScript(WKUserScript(source: Self.nativeProbe, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .page))
+        // As the page that opened it, whose scripts and messages a pop-up shares.
+        PageFullScreen.attach(to: WKWebView(frame: .zero, configuration: configuration))
+        let webView = PopupWindowController.open(configuration: configuration, features: WKWindowFeatures(), parent: nil, opener: nil)
+        defer { webView.window?.close() }
+        webView.loadHTMLString(Self.page, baseURL: URL(string: "https://videos.test/watch"))
+        for _ in 0..<300 {
+            if try await page("return document.readyState === 'complete' && !!document.getElementById('player')", in: webView) as? Bool == true { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        try await page("await document.getElementById('player').requestFullscreen()", in: webView)
+        for _ in 0..<(fill == .screen ? 200 : 30) {
+            if try await page("return window.__nativeFullScreenRequests", in: webView) as? Int == 1 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(try await page("return window.__nativeFullScreenRequests", in: webView) as? Int == (fill == .screen ? 1 : 0))
+        #expect(try await page("return document.getElementById('player').hasAttribute('data-zigzag-fullscreen')", in: webView) as? Bool == (fill == .page))
     }
 
     /// The one place WebKit gets the page: the expand button. The script leaves its fill first, then hands the same
@@ -623,6 +920,23 @@ struct WholeScreenLayoutTests {
         }
     }
 
+    /// New Split View beside a full-screen video, with an address typed: the same, the new page on the right.
+    @Test func newSplitViewBesideAVideoKeepsItsFill() throws {
+        let manager = TabManager(spaceID: Library.shared.spaces[0].id)
+        defer { manager.invalidate() }
+        let video = try page("video")
+        try withWholeScreen(manager, [video]) { controller in
+            controller.newSplitView(nil)
+            controller.commandBar.debugType("https://page.invalid/typed")
+            controller.commandBar.debugEnter()
+            #expect(manager.split(for: video)?.ids.first == video.id)
+            #expect(manager.selectedTab?.url?.path == "/typed")
+            #expect(video.isInPageFullScreen)
+            #expect(!controller.hasWholeScreen(video))
+            #expect(!controller.root.isImmersive)
+        }
+    }
+
     /// Another tab instead: the video leaves its full screen as it leaves the screen.
     @Test func aVideoYouLeaveLeavesItsFullScreen() throws {
         let manager = TabManager(spaceID: Library.shared.spaces[0].id)
@@ -713,6 +1027,53 @@ struct WholeScreenLayoutTests {
         #expect(!window.keepsFullScreen(on: key(.keyDown, 47, .command), now: ProcessInfo.processInfo.systemUptime))
     }
 
+    /// A plain Esc reaching the window itself in full screen stays there on macOS 27, where AppKit no longer turns
+    /// it into cancelOperation; key-up is kept too (#1013).
+    @Test func escKeyEventsThroughTheWindowStayInFullScreen() throws {
+        let space = Library.shared.spaces[0].id
+        let manager = TabManager(spaceID: space)
+        let tab = Tab(url: URL(string: "https://example.com/")!, title: "Page", spaceID: space)
+        manager.adopt([tab], in: space)
+        manager.select(tab)
+        let controller = BrowserWindowController(tabManager: manager, frame: NSRect(x: -6000, y: 200, width: 900, height: 600))
+        defer { controller.window?.close() }
+        let window = try #require(controller.window as? BrowserWindow)
+        // Already in full screen before a page fills itself, so beginWholeScreen never asks AppKit for the Space.
+        window.fullScreenPhase = .fullScreen
+        func key(_ type: NSEvent.EventType, _ code: UInt16, _ characters: String, _ flags: NSEvent.ModifierFlags = []) -> NSEvent? {
+            NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: window.windowNumber,
+                             context: nil, characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)
+        }
+        let escDown = try #require(key(.keyDown, 53, "\u{1b}"))
+        let escUp = try #require(key(.keyUp, 53, "\u{1b}"))
+        let commandPeriod = try #require(key(.keyDown, 47, ".", .command))
+        window.debugInFullScreen = true
+        window.keyDown(with: escDown)
+        window.keyUp(with: escUp)
+        #expect(window.debugAppKitKeyDowns == 0)
+        #expect(window.debugAppKitKeyUps == 0)
+        #expect(window.debugEscKept == 2)
+
+        window.debugInFullScreen = false
+        window.keyDown(with: escDown)
+        window.keyUp(with: escUp)
+        #expect(window.debugAppKitKeyDowns == 1)
+        #expect(window.debugAppKitKeyUps == 1)
+        #expect(window.debugEscKept == 2)
+
+        window.debugInFullScreen = true
+        tab.isInPageFullScreen = true
+        window.keyDown(with: escDown)
+        window.keyUp(with: escUp)
+        #expect(window.debugAppKitKeyDowns == 2)
+        #expect(window.debugAppKitKeyUps == 2)
+        #expect(window.debugEscKept == 2)
+
+        tab.isInPageFullScreen = false
+        window.keyDown(with: commandPeriod)
+        #expect(window.debugAppKitKeyDowns == 3)
+    }
+
     /// A real Esc through the window, to a page that uses it and to one that doesn't: neither leaves full screen (#1013).
     @Test func escThroughTheWindowNeverLeavesFullScreen() async throws {
         let server = try LocalPageServer { _, path in
@@ -741,13 +1102,20 @@ struct WholeScreenLayoutTests {
                 try await Task.sleep(for: .milliseconds(20))
             }
             window.makeFirstResponder(webView)
+            let keptBefore = window.debugEscKept
             let esc = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                                                     windowNumber: window.windowNumber, context: nil, characters: "\u{1b}",
                                                     charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53))
             window.sendEvent(esc)
             try await Task.sleep(for: .milliseconds(500))
             #expect(window.debugAppKitCancels == 0, "\(path)")
+            #expect(window.debugAppKitKeyDowns == 0, "\(path): keyDown")
             #expect(window.fullScreenPhase == .fullScreen, "\(path)")
+            if path == "ignores" {
+                #expect(window.debugEscKept > keptBefore, "\(path): hand-back reached the window and was swallowed")
+            } else {
+                #expect(window.debugEscKept == keptBefore, "\(path): preventDefault kept Esc in the page")
+            }
             #expect(try await webView.evaluateJavaScript("window.heard || 0") as? Int == 1, "\(path): the page heard it")
         }
     }

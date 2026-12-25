@@ -57,12 +57,18 @@ nonisolated enum CSVImporter {
         var skipped = 0
         for row in table.dropFirst() where row.count > max(urlIndex, userIndex, passIndex) {
             let password = row[passIndex]
-            guard !password.isEmpty, let url = URL(string: row[urlIndex].trimmingCharacters(in: .whitespaces)),
-                  url.scheme == "https" || url.scheme == "http" else { skipped += 1; continue }
-            var login = ImportBatch.Login(url: url, username: restore(row[userIndex]), password: SecretString(password), created: nil)
-            if let notesIndex, notesIndex < row.count { login.notes = restore(row[notesIndex]) }
-            if let otpIndex, otpIndex < row.count { login.otpAuth = restore(row[otpIndex]) }
-            batch.logins.append(login)
+            let sites = (format == .bitwarden ? addresses(in: row[urlIndex]) : [row[urlIndex]]).compactMap(website)
+            guard !password.isEmpty, !sites.isEmpty else { skipped += 1; continue }
+            // A login fills all over its site (`Origin.fills`), so addresses of one site share one.
+            var origins: [Origin] = []
+            for site in sites {
+                guard let origin = Origin(site), !origins.contains(where: { $0.fills(on: origin) }) else { continue }
+                origins.append(origin)
+                var login = ImportBatch.Login(url: site, username: restore(row[userIndex]), password: SecretString(password), created: nil)
+                if let notesIndex, notesIndex < row.count { login.notes = restore(row[notesIndex]) }
+                if let otpIndex, otpIndex < row.count { login.otpAuth = restore(row[otpIndex]) }
+                batch.logins.append(login)
+            }
         }
         if skipped > 0 {
             batch.problems.append(ImportProblem(message: String(localized: "\(skipped) entries had no website or no password, so they were left out.",
@@ -70,6 +76,42 @@ nonisolated enum CSVImporter {
                                                 fix: .none))
         }
         return batch.logins.isEmpty && skipped == 0 ? .failure(.empty) : .success((format, batch))
+    }
+
+    /// The website a login is for.
+    private static func website(_ text: String) -> URL? {
+        let text = text.trimmingCharacters(in: .whitespaces)
+        guard let url = bareAddress(text) ?? URL(string: text), Origin(url) != nil else { return nil }
+        return url
+    }
+
+    /// "twitter.com", "nas.local:5000/login" or "192.168.1.1" with the scheme the address bar opens it with; nil for
+    /// anything else.
+    private static func bareAddress(_ text: String) -> URL? {
+        let host = text.prefix { !":/?#".contains($0) }.lowercased()
+        let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+        guard labels.allSatisfy({ label in
+            !label.isEmpty && label.allSatisfy { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" }
+        }) else { return nil }
+        if CommandRanker.opensOverHTTP(host) { return URL(string: "http://" + text) }
+        guard labels.count > 1, let last = labels.last, CommandRanker.isTopLevelDomain(String(last)) else { return nil }
+        return URL(string: "https://" + text)
+    }
+
+    /// Bitwarden puts all of a login's addresses in one cell, with commas between. A path can hold a comma too: there it
+    /// parts two addresses only before one that stands on its own.
+    private static func addresses(in cell: String) -> [String] {
+        var found: [String] = []
+        for piece in cell.components(separatedBy: ",") {
+            let start = piece.trimmingCharacters(in: .whitespaces)
+            let inPath = found.last?.split(separator: "://", maxSplits: 1).last?.contains { "/?#".contains($0) } == true
+            if inPath, bareAddress(start) == nil, !start.contains(#/^[\w+.-]+:///#) {
+                found[found.count - 1] += "," + piece
+            } else {
+                found.append(piece)
+            }
+        }
+        return found
     }
 
     /// Header of Zigzag's own password export (`PasswordExport`).

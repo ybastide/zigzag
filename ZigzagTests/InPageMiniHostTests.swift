@@ -221,6 +221,20 @@ struct InPageMiniHostTests {
         }
     }
 
+    /// The browser's own command bar opens over the page, not behind the Mini, which comes back as it goes.
+    @Test func theMiniMakesWayForTheCommandBar() async throws {
+        try await inWindowAsync { browser, tab in
+            let mini = MiniWindowController.open(fromPage: nil, configuration: nil, opener: tab, in: browser, by: .page, dockedIn: browser)
+            browser.inPageMini.debugAdopt(mini, from: tab)
+            browser.commandBar.show(mode: .editCurrent)
+            #expect(browser.commandBar.isVisible && mini.isCoveredInDock)
+            browser.commandBar.dismiss()
+            for _ in 0..<100 where mini.isCoveredInDock { try await Task.sleep(for: .milliseconds(20)) }
+            #expect(!mini.isCoveredInDock && !mini.tab.isClosed && mini.isDockedInPage)
+            mini.closeInPage(animated: false)
+        }
+    }
+
     @Test func thePeekWaitsForTheSidebarToTuckAway() async throws {
         try await inWindowAsync { browser, tab in
             let mini = MiniWindowController.open(fromPage: nil, configuration: nil, opener: tab,
@@ -1056,19 +1070,20 @@ struct InPageMiniHostTests {
             #expect(try fold(unseen) == 0)
             #expect(await until { !unseen.isDockedInPage })
 
-            // Partway: held there, so a busy Mac can't miss it.
+            // Partway: its slide held halfway, as a busy Mac can miss the moment. The width it's going to is whole already.
             let mini = try open()
             let mask = try #require(mini.root.layer?.mask), full = mini.root.bounds.width
-            mask.speed = 0
-            // It starts once the page is laid out.
-            for _ in 0..<1000 where mask.animation(forKey: "pageSlideIn") == nil { try await Task.sleep(for: .milliseconds(2)) }
+            let held = CABasicAnimation(keyPath: "bounds.size.width")
+            held.fromValue = full / 2
+            held.toValue = full / 2
+            held.duration = 60
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            mask.add(held, forKey: "pageSlideIn")
+            mask.bounds.size.width = full
+            CATransaction.commit()
             CATransaction.flush()
-            let slide = try #require(mask.animation(forKey: "pageSlideIn"))
-            mask.timeOffset = slide.beginTime + slide.duration * 0.3
-            CATransaction.flush()
-            let shown = try #require(mask.presentation()).bounds.width
-            try #require(shown >= 1 && shown < full * 0.9, "\(shown) of \(full)")
-            #expect(try fold(mini) == shown)
+            #expect(abs(try fold(mini) - full / 2) < 1)
             #expect(await until { !mini.isDockedInPage })
             #expect(tab.host === browser)
         }
@@ -1395,6 +1410,63 @@ struct InPageMiniHostTests {
         }
     }
 
+    private func esc(_ flags: NSEvent.ModifierFlags = [], at time: TimeInterval = 0) throws -> NSEvent {
+        try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: time, windowNumber: 0, context: nil,
+                                      characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53))
+    }
+
+    /// Esc with ⇧, ⌥ or ⌃ is the page's.
+    @Test func escWithAModifierIsThePages() throws {
+        let mini = MiniWindowController.open(url: try #require(URL(string: "about:blank")))
+        defer { mini.window?.close() }
+        mini.window?.makeFirstResponder(mini.tab.webView)
+        for (i, flags) in [NSEvent.ModifierFlags.shift, .option, .control].enumerated() {
+            #expect(!mini.noteEscape(try esc(flags, at: 100 + Double(i) * 0.1)))
+        }
+        #expect(!mini.tab.isClosed)
+        #expect(mini.noteEscape(try esc(at: 200)))
+    }
+
+    /// In a call, Esc once or twice goes to the page and never ends it; without one it closes the Mini as before.
+    @Test func escDoesNotEndACallInItsOwnWindow() async throws {
+        let mini = MiniWindowController.open(url: try #require(URL(string: "about:blank")))
+        defer { mini.window?.close() }
+        try #require(mini.window).alphaValue = 0
+        mini.window?.makeFirstResponder(mini.tab.webView)
+        mini.tab.debugShowCapture(microphone: .active)
+        #expect(!mini.noteEscape(try esc(at: 100)))
+        #expect(!mini.noteEscape(try esc(at: 100.2)))
+        // The page left it alone.
+        mini.cancelOperation(nil)
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(!mini.tab.isClosed)
+        mini.tab.debugShowCapture()
+        #expect(mini.noteEscape(try esc(at: 200)))
+        #expect(await until { mini.tab.isClosed })
+    }
+
+    /// ⌘W with the command bar open puts the bar away first, in the Mini's window and in one with a Mini over its page.
+    @Test func commandWPutsTheCommandBarAwayBeforeTheMini() throws {
+        let alone = MiniWindowController.open(url: try #require(URL(string: "about:blank")))
+        defer { alone.window?.close() }
+        alone.openLocation(nil)
+        try #require(alone.debugCommandBar.isVisible)
+        alone.closeTab(nil)
+        #expect(!alone.debugCommandBar.isVisible && !alone.tab.isClosed)
+
+        try inWindow { browser, tab in
+            let mini = MiniWindowController.open(fromPage: nil, configuration: nil, opener: tab, in: browser, by: .page, dockedIn: browser)
+            browser.inPageMini.debugAdopt(mini, from: tab)
+            try #require(mini.window).alphaValue = 0
+            browser.commandBar.show(mode: .editCurrent)
+            try #require(browser.commandBar.isVisible)
+            browser.closeTab(nil)
+            #expect(!browser.commandBar.isVisible && !mini.tab.isClosed)
+            browser.closeTab(nil)
+            #expect(mini.tab.isClosed && !tab.isClosed)
+        }
+    }
+
     @Test func escClosesTheDockedMini() async throws {
         try await inWindowAsync { browser, tab in
             let mini = MiniWindowController.open(fromPage: nil, configuration: nil, opener: tab,
@@ -1583,6 +1655,26 @@ extension InPageMiniHostTests {
             #expect(window.firstResponder === web)
             #expect(window.acceptsMouseMovedEvents)
             if NSApp.isActive { #expect(window.isKeyWindow) }
+        }
+    }
+
+    /// Full screen that didn't start, or didn't end, brings a link's preview back as it does a docked Mini.
+    @Test func aFailedFullScreenTransitionBringsTheLinkPreviewBack() throws {
+        try inWindow { browser, tab in
+            let page = try #require(tab.webView)
+            let host = LinkPreviewHost(page: page, anchor: NSRect(x: 30, y: 100, width: 60, height: 20))
+            let mini = MiniWindowController.openLinkPopup(URL(string: "about:blank")!, from: tab, in: browser, host: host)
+            defer { mini.window?.close() }
+            let window = try #require(browser.window)
+            #expect(browser.linkPreview === host)
+            NotificationCenter.default.post(name: NSWindow.willEnterFullScreenNotification, object: window)
+            #expect(mini.isWaitingForParentFullScreen)
+            browser.windowDidFailToEnterFullScreen(window)
+            #expect(!mini.isWaitingForParentFullScreen)
+            NotificationCenter.default.post(name: NSWindow.willExitFullScreenNotification, object: window)
+            #expect(mini.isWaitingForParentFullScreen)
+            browser.windowDidFailToExitFullScreen(window)
+            #expect(!mini.isWaitingForParentFullScreen)
         }
     }
 
@@ -2046,5 +2138,53 @@ extension InPageMiniHostTests {
         defer { if !mini.tab.isClosed { mini.window?.close() } }
         #expect(mini.isPrivate)
         #expect(mini.tab.webView?.configuration.websiteDataStore === manager.privateStore)
+    }
+}
+
+extension InPageMiniHostTests {
+    /// Look Up on a link to a file saves nothing: the preview goes, and the page the link is on offers the file.
+    @Test(arguments: LinkPreviewPresentation.allCases.filter { $0 != .off })
+    func lookingUpAFileSavesNothingUntilAsked(_ mode: LinkPreviewPresentation) async throws {
+        let name = "looked-\(UUID().uuidString.prefix(8)).zip"
+        let server = try LocalPageServer { _, path in
+            guard path.hasSuffix(".zip") else { return .html("<title>source</title><p>Page</p>") }
+            return LocalPageServer.Reply(headers: ["Content-Type": "application/zip", "Content-Disposition": "attachment"], body: Data("zip".utf8))
+        }
+        defer { server.stop() }
+        let site = try await server.start(), file = site.appendingPathComponent(name)
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("LookUp-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let asks = DownloadManager.asksWhereToSave
+        DownloadManager.folder = folder
+        DownloadManager.asksWhereToSave = false
+        func rows() -> [DownloadItem] { DownloadManager.shared.items.filter { $0.sourceURL?.lastPathComponent == name } }
+        defer {
+            rows().forEach { DownloadManager.shared.remove($0) }
+            DownloadManager.asksWhereToSave = asks
+            DownloadManager.folder = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0]
+            try? FileManager.default.removeItem(at: folder)
+        }
+        try await inWindowAsync(pageAt: site.absoluteString) { browser, tab in
+            let page = try #require(tab.webView)
+            #expect(await until { page.title == "source" && !page.isLoading })
+            let mini: MiniWindowController
+            if mode == .popover {
+                mini = MiniWindowController.openLinkPopup(file, from: tab, in: browser, host: LinkPreviewHost(page: page, anchor: .zero))
+            } else {
+                mini = MiniWindowController.open(fromPage: file, configuration: nil, opener: tab, in: browser,
+                                                 dockedIn: mode == .inPageMini ? browser : nil)
+                mini.previewActivation = mode.activation()
+            }
+            func toast() -> ToastView? { browser.root.overlay.subviews.compactMap { $0 as? ToastView }.first { !$0.dismissing } }
+            #expect(await until { toast()?.label.stringValue == "This link downloads a file" })
+            #expect(await until { !MiniWindowController.all.contains { $0 === mini } })
+            #expect(rows().isEmpty, "a look saves nothing")
+            // Its button takes a press once the notice has been up a moment.
+            try await Task.sleep(for: .milliseconds(700))
+            let button = try #require(toast()).actionButton
+            button.onClick?(NSEvent())
+            #expect(await until { rows().contains { $0.state == .finished } })
+            #expect(rows().count == 1 && page.title == "source")
+        }
     }
 }

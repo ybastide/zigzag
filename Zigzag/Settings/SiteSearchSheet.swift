@@ -139,7 +139,9 @@ enum SiteSearchSheet {
                 let now = typed()
                 switch site {
                 case .new: SiteSearches.save(now)
-                case .custom: SiteSearches.save(now)
+                case .custom(let custom):
+                    // Saving it whole is refused while another site has its shortcut.
+                    if unchanged() { SiteSearches.setEnabled(toggle.isOn, custom: custom.id) } else { SiteSearches.save(now) }
                 case .learned(let learned):
                     if !unchanged() { SiteSearches.editLearned(learned.domain, name: now.name, keyword: now.keyword, template: now.template, isEnabled: now.isEnabled) }
                     SiteSearches.setEnabled(toggle.isOn, learned: learned.domain)
@@ -192,7 +194,7 @@ final class AddressField: NSView, FormSheetSizing {
     }
 
     required init?(coder: NSCoder) { fatalError() }
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
 
     func show(_ found: SiteSearches.Detected?) {
         detected = found
@@ -220,7 +222,7 @@ final class AddressField: NSView, FormSheetSizing {
         let pillWidth = pill.intrinsicContentSize.width
         let afterWidth = min(after.inkWidth + Label.inset * 2, max(0, width * 0.3))
         let beforeWidth = min(before.inkWidth + Label.inset * 2, max(0, width - pillWidth - afterWidth - Tokens.Space.x1 * 2 + Label.inset * 2))
-        let textY = y + round((Pill.height - before.lineHeight) / 2)
+        let textY = y + before.centeredY(in: Pill.height)
         before.frame = NSRect(x: -Label.inset, y: textY, width: beforeWidth, height: before.lineHeight)
         pill.frame = NSRect(x: before.frame.maxX - Label.inset + Tokens.Space.x1, y: y, width: pillWidth, height: Pill.height)
         after.frame = NSRect(x: pill.frame.maxX + Tokens.Space.x1 - Label.inset, y: textY, width: afterWidth, height: after.lineHeight)
@@ -241,7 +243,7 @@ final class AddressField: NSView, FormSheetSizing {
         }
 
         required init?(coder: NSCoder) { fatalError() }
-        override var isFlipped: Bool { true }
+        nonisolated override var isFlipped: Bool { true }
         override var intrinsicContentSize: NSSize { NSSize(width: ceil(label.inkWidth) + Tokens.Space.x2 * 2, height: Pill.height) }
 
         override func layout() {
@@ -285,7 +287,7 @@ final class SearchExample: NSView, FormSheetSizing {
     }
 
     required init?(coder: NSCoder) { fatalError() }
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
     func height(for width: CGFloat) -> CGFloat { Self.height }
     override var wantsUpdateLayer: Bool { true }
     override func updateLayer() { layer?.backgroundColor = cgColor(Tokens.Color.fieldFill) }

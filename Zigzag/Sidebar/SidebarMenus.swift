@@ -211,7 +211,7 @@ enum SidebarMenus {
         }
         // What goes, last, as in a single row's menu.
         var close: [NSMenuItem] = []
-        let pages = controller.markedPinPages(pins).compactMap(manager.bookmarkTab(for:))
+        let pages = controller.markedPinPages(controller.markedPinRowsAndFolders(items)).compactMap(manager.bookmarkTab(for:))
         if !pages.isEmpty {
             close.append(Item(pages.count == 1 ? String(localized: "Unload Page", comment: "Menu item")
                               : String(localized: "Unload \(pages.count) Pages", comment: "Menu item for several picked pinned pages"), symbol: Symbol.close) {
@@ -225,8 +225,9 @@ enum SidebarMenus {
                 controller.closeManyWithUndoToast(controller.markedTabs(items))
             }, of: #selector(BrowserWindowController.closeTab(_:))))
         }
-        if !pins.isEmpty, !isPrivate {
-            close.append(Item(Self.removePinsTitle(controller.markedPinPages(pins).count), symbol: Symbol.remove) { controller.removePinnedWithUndo(pins) })
+        let removable = controller.removablePins(items)
+        if !removable.isEmpty {
+            close.append(Item(Self.removePinsTitle(controller.markedPinPages(removable).count), symbol: Symbol.remove) { controller.removePinnedWithUndo(removable) })
         }
         return menu([page, organize, close])
     }
@@ -418,8 +419,8 @@ enum SidebarMenus {
                 return [keyed(item, to == words.across ? #selector(C.toggleBookmark(_:)) : to == .favorites ? #selector(C.addToFavorites(_:)) : nil)]
             case .bookmark:
                 // Bookmarks: the library, apart from the sidebar, keeps its own copy (#630).
-                guard let address = manager.address(of: page) else { return [] }
-                return [keyed(Item(C.bookmarkPageTitle, symbol: Symbol.bookmark) { controller.bookmark(address.url, title: address.title) }, #selector(C.bookmarkPage(_:)))]
+                guard let address = manager.address(of: page), let url = BookmarkAddress.bookmarked(address.url) else { return [] }
+                return [keyed(Item(C.bookmarkPageTitle, symbol: Symbol.bookmark) { controller.bookmark(url, title: address.title) }, #selector(C.bookmarkPage(_:)))]
             case .group:
                 return live.map { groupItems(for: $0, controller: controller) } ?? []
             case .pickedToTabs:
@@ -482,7 +483,7 @@ enum SidebarMenus {
         if folder.live != nil { return liveFolderMenu(for: folder, controller: controller) }
         // First item, as in Safari's bookmark folders.
         var open: [NSMenuItem] = []
-        if !Library.shared.allBookmarkIDs(inFolder: folder.id).isEmpty {
+        if !controller.pagesListed(inFolder: folder.id).isEmpty {
             open.append(Item(String(localized: "Open All in Tabs", comment: "Item in a folder's context menu in the sidebar: opens every page in the folder and the folders inside it as new tabs."), symbol: Symbol.openAll) { controller.openAllInTabs(folder.id) })
         }
         var view = [Item(folder.isOpen ? String(localized: "Close Folder", comment: "Item in a folder's context menu in the sidebar.") : String(localized: "Open Folder", comment: "Item in a folder's context menu in the sidebar."), symbol: folder.isOpen ? Symbol.collapse : Symbol.expand) { controller.listSetFolderOpen(folder.id, !folder.isOpen) }]
@@ -566,7 +567,7 @@ enum SidebarMenus {
         }]
         var organize = [Item(String(localized: "Ungroup", comment: "Item in a group of tabs' context menu in the sidebar. The group goes; its tabs stay where they are."), symbol: Symbol.ungroup) { controller.ungroupWithUndo(group.id) }]
         if Library.shared.yourSpaces.count > 1, let space = controller.tabManager.tabs(inGroup: group.id).first?.spaceID {
-            organize.append(moveToSpace(from: space) { controller.listMoveGroup(group.id, to: Int.max, in: $0.id) })
+            organize.append(moveToSpace(from: space) { controller.moveGroupToSpace(group.id, to: $0.id) })
         }
         let edit = [Item(String(localized: "Rename", comment: "Item in a group of tabs' context menu in the sidebar."), symbol: Symbol.edit) { controller.sidebar.list.renameGroup(group.id) }]
         let close = [Item(String(localized: "Close Group", comment: "Item in a group of tabs' context menu in the sidebar: closes all its tabs, with Undo."), symbol: Symbol.close) { controller.closeGroupWithUndo(group.id) }]
@@ -774,17 +775,20 @@ enum SpaceEditor {
         controller.openSpaceEditor(spaceID, anchor: controller.sidebar.list.headerView)
     }
 
-    /// Deletes right away: ⌘Z brings the space back with its tabs, so there's nothing to confirm. The toast says what
-    /// went and offers the same Undo, for whoever doesn't know ⌘Z reaches this far.
+    /// Deletes right away: ⌘Z brings the space back with its tabs, so there's nothing to confirm; only a page with
+    /// changes it may lose asks. The toast says what went and offers the same Undo, for whoever doesn't know ⌘Z
+    /// reaches this far.
     static func confirmDelete(spaceID: UUID, in controller: BrowserWindowController) {
         guard let name = Library.shared.space(spaceID)?.name else { return }
-        controller.removeSpaceWithUndo(spaceID)
-        guard Library.shared.space(spaceID) == nil else { return }
-        // Undo brings back this space, never whatever else was done since.
-        Toast.show(String(localized: "Deleted “\(name)”", comment: "Toast after a space is deleted. The name is the space's."), symbol: "trash", action: (String(localized: "Undo", comment: "Button in a toast: undoes what the toast says happened."), { [weak controller] in
-            guard let undo = controller?.sidebarUndo, undo.canUndo, undo.undoActionName == String(localized: "Delete Space", comment: "Undo action name, shown in Edit › Undo.") else { return }
-            undo.undo()
-        }), duration: Toast.undoDuration, in: controller)
+        controller.removeSpaceWithUndo(spaceID) { [weak controller] in
+            if let controller { showDeleted(name, in: controller) }
+        }
+    }
+
+    private static func showDeleted(_ name: String, in controller: BrowserWindowController) {
+        Toast.show(String(localized: "Deleted “\(name)”", comment: "Toast after a space is deleted. The name is the space's."), symbol: "trash",
+                   action: controller.undoButton(for: String(localized: "Delete Space", comment: "Undo action name, shown in Edit › Undo.")) { $0.sayLibraryChanged() },
+                   duration: Toast.undoDuration, in: controller)
     }
 }
 
@@ -807,7 +811,15 @@ final class RenamePanel: FloatingPanelView, NSTextFieldDelegate {
     private let field = FilledField(placeholder: String(localized: "Name", comment: "Placeholder of the field that renames a favorite."))
     private let save = PillButton(title: String(localized: "Rename", comment: "Button that saves a favorite's new name."), style: .prominent)
     private var done: ((String) -> Void)?
+    /// The name it opened with: left as it was, nothing is renamed.
+    private var nameBefore = ""
     private var monitor: Any?
+    private(set) static weak var current: RenamePanel?
+
+    /// Puts away the one in this window, renaming nothing, as a click outside it does.
+    static func close(in window: NSWindow?) {
+        if let current, current.window === window { current.close(commit: false) }
+    }
 
     static func show(title: String, in controller: BrowserWindowController, done: @escaping (String) -> Void) {
         controller.closeFloatingPanels()
@@ -817,12 +829,14 @@ final class RenamePanel: FloatingPanelView, NSTextFieldDelegate {
         let panel = RenamePanel(frame: NSRect(x: 0, y: 0, width: width, height: Tokens.Metric.controlHeight + Tokens.Space.x3 * 2))
         panel.done = done
         panel.field.stringValue = title
+        panel.nameBefore = panel.name
         panel.field.field.delegate = panel
         panel.refreshSave()
         // Where the command bar opens, the other place you type a name.
         panel.frame.origin = NSPoint(x: round(card.midX - width / 2), y: card.minY + max(Tokens.Space.x12, floor(card.height * 0.18)))
         controller.root.overlay.addSubview(panel)
         panel.present()
+        current = panel
         controller.window?.makeFirstResponder(panel.field.field)
         panel.field.field.currentEditor()?.selectAll(nil)
         panel.monitor = TouchPress.addMonitor(matching: [.keyDown, .leftMouseDown]) { [weak panel] event in
@@ -863,10 +877,12 @@ final class RenamePanel: FloatingPanelView, NSTextFieldDelegate {
 
     private func close(commit: Bool) {
         if commit, name.isEmpty { return }
+        if Self.current === self { Self.current = nil }
         if let monitor { TouchPress.removeMonitor(monitor) }
         monitor = nil
-        if commit { done?(name) }
+        if commit, name != nameBefore { done?(name) }
         done = nil
+        giveKeyboardBack()
         dismiss()
     }
 }
@@ -889,6 +905,11 @@ extension BrowserWindowController {
         items.compactMap { item in if case .bookmark(let id) = item { id } else { nil } }
     }
 
+    /// The picked pinned rows that can be removed: a live folder's pages are its feed's, and a private window removes none.
+    func removablePins(_ items: [SidebarItem]) -> [UUID] {
+        tabManager.isPrivate ? [] : markedPinRows(items).filter { !Library.shared.isLivePage($0) }
+    }
+
     /// The folder of each picked folder row.
     func markedFolderRows(_ items: [SidebarItem]) -> [UUID] {
         items.compactMap { item in if case .folder(let id) = item { id } else { nil } }
@@ -897,6 +918,14 @@ extension BrowserWindowController {
     /// Every pinned page in these rows, all of a pinned split or group.
     func markedPinPages(_ pins: [UUID]) -> [UUID] {
         pins.flatMap { id in Library.shared.pinnedSplit(containing: id).map(\.ids) ?? [id] }
+    }
+
+    /// The picked pinned rows and the ones on show in a picked folder, which carries them, in list order.
+    func markedPinRowsAndFolders(_ items: [SidebarItem]) -> [UUID] {
+        let pins = markedPinRows(items)
+        let inside = Set(markedFolderRows(items).flatMap { Library.shared.allBookmarkIDs(inFolder: $0) }).subtracting(pins)
+        let shown = markedPinRows(sidebar.list.itemOrder()).filter(inside.contains)
+        return shown.isEmpty ? pins : markedPinRows(sidebarOrdered(items + shown.map { .bookmark($0) }))
     }
 
     func unpinMarked(_ pins: [UUID]) {
@@ -981,26 +1010,25 @@ extension BrowserWindowController {
         guard let name = Library.shared.space(spaceID)?.name else { return }
         let tabs = markedTabRows(items)
         let pins = markedPinRows(items)
-        let open = tabs + pins.compactMap { tabManager.bookmarkTab(for: $0) }
+        let open = markedTabs(items) + tabManager.loadedKept(markedPinPages(pins))
         confirmProfileCrossing(open, to: spaceID) { [weak self] in self?.moveMarkedNow(items, tabs: tabs, pins: pins, to: spaceID, name: name) }
     }
 
     private func moveMarkedNow(_ items: [SidebarItem], tabs: [Tab], pins: [UUID], to spaceID: UUID, name: String) {
         pageChange(String(localized: "Move to Space", comment: "Undo action name, shown in Edit › Undo.")) { [tabManager] in
-            Library.shared.together {
-                for tab in tabs.reversed() { tabManager.moveTabToSpace(tab, spaceID: spaceID, at: 0) }
-                var at = 0
-                for id in pins {
-                    Library.shared.moveBookmark(id, to: at, in: spaceID)
-                    at += Library.shared.pinnedSplit(containing: id)?.ids.count ?? 1
+            // The library's change inside, so the pinned pages have gone too when the next tab is chosen.
+            tabManager.leaveTogether {
+                Library.shared.together {
+                    for tab in tabs.reversed() { tabManager.moveTabToSpace(tab, spaceID: spaceID, at: 0) }
+                    var at = 0
+                    for id in pins {
+                        Library.shared.moveBookmark(id, to: at, in: spaceID)
+                        at += Library.shared.pinnedSplit(containing: id)?.ids.count ?? 1
+                    }
                 }
             }
         }
-        Toast.show(String(localized: "Moved \(items.count) to \(name)", comment: "Toast after moving several picked sidebar rows to another space"),
-                   symbol: "arrow.right.square", action: (String(localized: "Undo", comment: "Toast button"), { [weak self] in
-            guard let undo = self?.sidebarUndo, undo.canUndo, undo.undoActionName == String(localized: "Move to Space", comment: "Undo action name, shown in Edit › Undo.") else { return }
-            undo.undo()
-        }), duration: Toast.undoDuration, in: self)
+        toastMoved(items, to: spaceID, name: name)
     }
 
     /// Takes pinned pages out of the sidebar, open ones closing first. ⌘Z (or Undo on the toast) puts them back. Open
@@ -1021,24 +1049,25 @@ extension BrowserWindowController {
         }
         let what = ids.count == 1 ? String(localized: "Removed 1 pinned page", comment: "Toast")
             : String(localized: "Removed \(ids.count) pinned pages", comment: "Toast after removing several pinned pages")
-        Toast.show(what, symbol: "pin.slash", action: (String(localized: "Undo", comment: "Toast button"), { [weak self] in
-            guard let undo = self?.sidebarUndo, undo.canUndo, undo.undoActionName == String(localized: "Remove Pinned Pages", comment: "Undo action name, shown in Edit › Undo.") else { return }
-            undo.undo()
-        }), duration: Toast.undoDuration, in: self)
+        Toast.show(what, symbol: "pin.slash",
+                   action: undoButton(for: String(localized: "Remove Pinned Pages", comment: "Undo action name, shown in Edit › Undo.")) { $0.sayLibraryChanged() },
+                   duration: Toast.undoDuration, in: self)
     }
 
     /// ⌘W on picked rows: what it does to one row, to all of them. Tabs close, with the count and Undo; pinned
-    /// pages unload and stay pinned.
+    /// pages, a picked folder's too, unload and stay pinned.
     func closeMarked(_ items: [SidebarItem]) {
         let tabs = markedTabs(items)
-        let pages = markedPinPages(markedPinRows(items)).compactMap(tabManager.bookmarkTab(for:))
+        let pages = markedPinPages(markedPinRowsAndFolders(items)).compactMap(tabManager.bookmarkTab(for:))
+        // Folders and pinned pages with nothing open.
+        if tabs.isEmpty, pages.isEmpty { AlertSound.beep(); return }
         if tabs.isEmpty { closeManyWithUndo(pages); return }
         closeManyWithUndo(pages + tabs) { [weak self] in self?.showClosedToast(tabs.count) }
     }
 
     /// What ⌘W closes with these rows picked, for the File menu to say: their tabs and open pinned pages.
     func closingCount(_ items: [SidebarItem]) -> Int {
-        markedTabRows(items).count + markedPinRows(items).filter { id in markedPinPages([id]).contains { tabManager.bookmarkTab(for: $0) != nil } }.count
+        markedTabRows(items).count + markedPinRowsAndFolders(items).filter { id in markedPinPages([id]).contains { tabManager.bookmarkTab(for: $0) != nil } }.count
     }
 
     // MARK: Groups of tabs (#209)
@@ -1077,7 +1106,7 @@ extension BrowserWindowController {
 
     /// ⌫ on picked rows: their tabs close and their pinned pages come out of the sidebar, as one ⌘Z.
     func listRemove(_ items: [SidebarItem]) {
-        let pins = tabManager.isPrivate ? [] : markedPinRows(items)
+        let pins = removablePins(items)
         let tabs = markedTabs(items)
         // Asked before the first step, so both come in one event and one ⌘Z.
         askToLeave(markedPinPages(pins).compactMap(tabManager.bookmarkTab(for:)) + tabs) { [weak self] in

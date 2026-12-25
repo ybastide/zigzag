@@ -54,6 +54,52 @@ struct AddressTests {
         #expect(CommandRanker.destination(from: "go to example.com") == nil)
     }
 
+    /// A full address may have spaces past its site: they're encoded and the search is one row down. Words after a site,
+    /// several links and several lines are searched.
+    @Test func aFullAddressMayHaveSpacesInIt() {
+        let plan = "https://files.example.com/Shared Documents/Plan.pdf"
+        for (text, address) in [
+            (plan, "https://files.example.com/Shared%20Documents/Plan.pdf"),
+            ("file:///Users/me/My File.pdf", "file:///Users/me/My%20File.pdf"),
+            ("https://example.com?q=two words", "https://example.com?q=two%20words"),
+            // Encoded in part already, or not at all.
+            ("https://example.com/caf%C3%A9 menu.pdf", "https://example.com/caf%C3%A9%20menu.pdf"),
+            ("https://example.com/Our Café.pdf", "https://example.com/Our%20Caf%C3%A9.pdf"),
+            ("https://example.com/caf%C3%A9 menü.pdf", "https://example.com/caf%C3%A9%20men%C3%BC.pdf"),
+            ("https://example.com/a%20b [1] 100%.pdf#b c#d", "https://example.com/a%20b%20%5B1%5D%20100%25.pdf#b%20c%23d")
+        ] {
+            let destination = CommandRanker.destination(from: text)
+            #expect(destination?.url.absoluteString == address && destination?.mayBeWords == true, "\(text)")
+            #expect(CommandRanker.destination(fromSelection: text) == nil, "\(text)")
+        }
+        for text in ["https://example.com is down", "https://example.com/ is down", "https://example.com/a https://example.com/b",
+                     "https://example.com/a b\nc", "see https://example.com/a b", "example.com/a b", "about:blank b"] {
+            #expect(CommandRanker.destination(from: text) == nil, "\(text)")
+        }
+        #expect(SuggestionFetcher.url(for: plan, engine: .duckDuckGo, isOn: true) == nil)
+    }
+
+    /// A server's short name opens over http with a port or a slash right after it, the search one row down; a word, a
+    /// ratio or a time is searched.
+    @Test func aServersShortNameTakesAPortOrASlash() {
+        for text in ["nas:5000", "raspberrypi:3000/admin?tab=1", "my-nas2:80", "router/"] {
+            #expect(CommandRanker.destination(from: text) == CommandRanker.Destination(url: URL(string: "http://" + text)!, mayBeWords: true), "\(text)")
+            #expect(CommandRanker.destination(fromSelection: text) == nil, "\(text)")
+        }
+        for text in ["nas", "nas:", "nas:0", "nas:65536", "and/or", "tcp/ip", "router//", "16:9", "10:30", "john:3:16", "python:3.11", "std::vector",
+                     "-v:3", "me@nas:5000"] {
+            #expect(CommandRanker.destination(from: text) == nil, "\(text)")
+        }
+        func rows(_ text: String) -> [CommandResult.Kind] {
+            CommandRanker.results(for: text, manager: nil, profile: Profiles.shared.default, suggestions: [], history: [],
+                                  editingCurrent: false, historyOnly: false).map(\.kind)
+        }
+        #expect(Array(rows("nas:5000").prefix(2)) == [.open(URL(string: "http://nas:5000")!), .search("nas:5000")])
+        #expect(!rows("localhost:3000").contains(.search("localhost:3000")))
+        // It stays on this Mac while it's typed, as any address does.
+        #expect(SuggestionFetcher.url(for: "nas:5000", engine: .duckDuckGo, isOn: true) == nil)
+    }
+
     /// The selection counts only while WebKit's menu is for it; a click that selects a word has no Open (#234).
     @Test func theMenuIsForTheSelectionReadAsTheClickStarted() {
         #expect(BrowserWebView.lookUpTitle("Look Up “example.com”", names: "example.com"))
@@ -174,6 +220,49 @@ struct AddressTests {
         address.setPins([pin("a", badge: "8"), pin("b")], animated: false)
         #expect((button?.subviews.compactMap { $0 as? BadgeView }.first) === badge)
         #expect(badge?.text == "8")
+    }
+
+    /// A pinned extension's popup opens under its own button wherever the address is, the sidebar shown, folded or
+    /// hidden; with no address on screen, at the page's corner, never out of the window. A bar there for a page's
+    /// tools alone has no address.
+    @Test func popupsOpenWhereTheAddressIs() throws {
+        let place = BrowserRootView.addressBarPlace
+        defer { BrowserRootView.addressBarPlace = place }
+        let space = Library.shared.spaces[0].id, manager = TabManager(spaceID: space)
+        defer { manager.invalidate() }
+        let tab = Tab(url: URL(string: "https://example.com/anchors")!, title: "A", spaceID: space)
+        manager.adopt([tab], in: space)
+        manager.select(tab)
+        let controller = BrowserWindowController(tabManager: manager, frame: NSRect(x: -6000, y: 200, width: 1200, height: 700))
+        defer { controller.window?.close() }
+        let root = controller.root, address = controller.sidebar.address
+        for above in [false, true] {
+            BrowserRootView.addressBarPlace = above ? .always : .off
+            controller.placeAddress()
+            for tools in above ? [false] : [false, true] {
+                root.topBar.accessory = tools ? PageTools() : nil
+                root.showsTopBar = above || tools
+                for form in [BrowserRootView.SidebarForm.full, .folded, .hidden] {
+                    let what = "above \(above) tools \(tools) \(form)"
+                    root.setSidebarForm(form, animated: false)
+                    root.debugFinishTravel()
+                    root.layoutSubtreeIfNeeded()
+                    address.setSaved(false, canSave: true)
+                    address.setPins([pin("a"), pin("b")], animated: false)
+                    address.layoutSubtreeIfNeeded()
+                    let shown = above || form == .full
+                    let popup = controller.popupAnchor(forPin: "b"), panel = controller.addressAnchor
+                    #expect((popup.view === address) == shown, "\(what)")
+                    if shown { #expect(popup.rect == address.pinButton(for: "b")?.frame, "\(what)") }
+                    #expect((panel.view === root.overlay) == !shown, "\(what)")
+                    for anchor in [popup, panel] {
+                        #expect(root.bounds.contains(anchor.view.convert(anchor.rect, to: root)), "\(what)")
+                    }
+                    let bar = try #require(controller.commandBarAnchor(asked: nil), "\(what)")
+                    #expect(root.bounds.contains(bar.convert(bar.bounds, to: root)), "\(what)")
+                }
+            }
+        }
     }
 
     @Test func aPinListedTwiceIsOneButton() {
@@ -638,4 +727,10 @@ struct AddressTests {
         #expect(CommandRanker.url(from: "localhostfoo") == nil)
         #expect(CommandRanker.url(from: "hello world") == nil)
     }
+}
+
+/// Tools the bar gives a place to, as the developer bar's are.
+private final class PageTools: NSView, TopBarAccessory {
+    var isOnPage = false
+    func width(fitting room: CGFloat) -> CGFloat { min(room, 80) }
 }

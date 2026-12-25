@@ -1660,6 +1660,12 @@
         "value": "Ajoutez ⌘, ⌥ ou ⌃"
       }
     },
+    "Can’t be used here": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "Non utilisable ici"
+      }
+    },
     "Added %@": {
       "stringUnit": {
         "state": "translated",
@@ -5970,10 +5976,16 @@
         "value": "Son certificat n’est pas approuvé. Vous avez choisi de le consulter quand même, jusqu’à ce que vous quittiez Zigzag."
       }
     },
-    "Its extensions and everything they hold, including any wallets, are deleted, along with its sign-ins and history. Make sure you have your recovery phrases. This can’t be undone.": {
+    "Its extensions and everything they hold, including any wallets, are deleted, along with its sign-ins, history and bookmarks. Make sure you have your recovery phrases. This can’t be undone.": {
       "stringUnit": {
         "state": "translated",
-        "value": "Ses extensions et tout ce qu’elles contiennent, y compris les portefeuilles, sont supprimés, ainsi que ses connexions et son historique. Assurez-vous de disposer de vos phrases de récupération. Cette action est irréversible."
+        "value": "Ses extensions et tout ce qu’elles contiennent, y compris les portefeuilles, sont supprimés, ainsi que ses connexions, son historique et ses signets. Assurez-vous de disposer de vos phrases de récupération. Cette action est irréversible."
+      }
+    },
+    "Its extensions and everything they hold, including any wallets, are deleted, along with its sign-ins, history and bookmarks. Make sure you have your recovery phrases. This can’t be undone.": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "Ses extensions et tout ce qu’elles contiennent, y compris les portefeuilles, sont supprimés, ainsi que ses connexions, son historique et ses signets. Assurez-vous de disposer de vos phrases de récupération. Cette action est irréversible."
       }
     },
     "Its files changed and now ask for more. Until you allow it, it runs without it.": {
@@ -6024,10 +6036,16 @@
         "value": "Ses réglages et ses données sur ce Mac sont également supprimés. Vous pourrez l’ajouter à nouveau depuis le Chrome Web Store."
       }
     },
-    "Its sign-ins, history, favorites and extensions are deleted, with everything the extensions hold, wallets included.": {
+    "Its sign-ins, history, bookmarks, favorites and extensions are deleted, with everything the extensions hold, wallets included.": {
       "stringUnit": {
         "state": "translated",
-        "value": "Ses connexions, son historique, ses favoris et ses extensions sont supprimés, avec tout ce que contiennent les extensions, portefeuilles compris."
+        "value": "Ses connexions, son historique, ses signets, ses favoris et ses extensions sont supprimés, avec tout ce que contiennent les extensions, portefeuilles compris."
+      }
+    },
+    "Its sign-ins, history, favorites, bookmarks and extensions are deleted, with everything the extensions hold, wallets included.": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "Ses connexions, son historique, ses favoris, ses signets et ses extensions sont supprimés, avec tout ce que contiennent les extensions, portefeuilles compris."
       }
     },
     "Its spaces go with it. Zigzag makes a new AI Apps profile the next time AI apps run in the background.": {
@@ -6048,10 +6066,22 @@
         "value": "Ses espaces, onglets épinglés et favoris sont ajoutés aux vôtres dans tous les cas. Ses réglages et ses réglages de site peuvent remplacer ceux d’ici."
       }
     },
+    "Its spaces, pinned tabs, favorites and bookmarks are added to yours either way. Its settings and site settings can replace the ones here.": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "Ses espaces, onglets épinglés, favoris et signets sont ajoutés aux vôtres dans tous les cas. Ses réglages et ses réglages de site peuvent remplacer ceux d’ici."
+      }
+    },
     "Its spaces, pinned tabs and favorites are added to yours. Nothing here is removed.": {
       "stringUnit": {
         "state": "translated",
         "value": "Ses espaces, onglets épinglés et favoris sont ajoutés aux vôtres. Rien n’est supprimé ici."
+      }
+    },
+    "Its spaces, pinned tabs, favorites and bookmarks are added to yours. Nothing here is removed.": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "Ses espaces, onglets épinglés, favoris et signets sont ajoutés aux vôtres. Rien n’est supprimé ici."
       }
     },
     "Its tabs and pinned tabs close. This can’t be undone.": {
@@ -11092,6 +11122,12 @@
         "value": "Espaces, onglets épinglés, favoris et réglages. Restaurez-la depuis la fenêtre Importer."
       }
     },
+    "Spaces, pinned tabs, favorites, bookmarks and settings. Restore it from the Import window.": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "Espaces, onglets épinglés, favoris, signets et réglages. Restaurez-la depuis la fenêtre Importer."
+      }
+    },
     "Speech": {
       "stringUnit": {
         "state": "translated",
@@ -13574,10 +13610,22 @@
         "value": "Vos espaces sous forme de dossiers d’onglets épinglés, avec vos favoris. N’importe quel navigateur peut l’importer."
       }
     },
+    "Your spaces as folders of pinned tabs, with your favorites. Any browser can import it. Bookmarks export from the Bookmarks menu.": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "Vos espaces sous forme de dossiers d’onglets épinglés, avec vos favoris. N’importe quel navigateur peut l’importer. Les signets s’exportent depuis le menu Signets."
+      }
+    },
     "Your spaces, tabs, favorites and history go back to how they were before the last update, and Zigzag restarts. Logins and passwords aren’t affected.": {
       "stringUnit": {
         "state": "translated",
         "value": "Vos espaces, onglets, favoris et historique reviennent à leur état d’avant la dernière mise à jour, et Zigzag redémarre. Les identifiants et les mots de passe ne sont pas concernés."
+      }
+    },
+    "Your spaces, tabs, favorites and history go back to how they were before the last update, and Zigzag restarts. Bookmarks missing since then are added back. Logins and passwords aren’t affected.": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "Vos espaces, onglets, favoris et historique reviennent à leur état d’avant la dernière mise à jour, et Zigzag redémarre. Les signets qui manquent depuis sont remis. Les identifiants et les mots de passe ne sont pas concernés."
       }
     },
     "Your tabs and spaces are saved, and History › Reopen Last Session brings them back.": {
@@ -13656,6 +13704,12 @@
       "stringUnit": {
         "state": "translated",
         "value": "Vous êtes hors ligne"
+      }
+    },
+    "You’re offline.": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "Vous êtes hors ligne."
       }
     },
     "You’re signed in to your sites here too. You can bring more over anytime from Settings.": {

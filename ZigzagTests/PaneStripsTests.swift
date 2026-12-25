@@ -34,6 +34,23 @@ struct PaneStripsTests {
         try body(controller, cards)
     }
 
+    /// The tab overview's card of a split in a private window is dark, as the window is, on a Mac in light mode too.
+    @Test func aPrivateSplitsCardInTheOverviewIsDark() throws {
+        let manager = TabManager(spaceID: Library.shared.spaces[0].id, isPrivate: true)
+        defer { manager.invalidate() }
+        let first = manager.newTab(url: URL(string: "about:blank"), select: true)
+        let second = manager.newTab(url: URL(string: "about:blank"), select: false)
+        let controller = BrowserWindowController(tabManager: manager, frame: NSRect(x: -6000, y: 200, width: 900, height: 600))
+        defer { controller.window?.close() }
+        manager.makeSplit(first, with: second)
+        controller.root.layoutSubtreeIfNeeded()
+        let shape = try #require(manager.split(for: first)?.shape)
+        let card = try #require(controller.root.restingPicture(of: first, split: ([first, second], shape), focused: first, order: [first, second]))
+        let dark = SwipePageView.ground(nil, in: try #require(NSAppearance(named: .darkAqua)))
+        #expect(card.panes.count == 2)
+        for pane in card.panes { #expect(CALayer.sameColor(pane.ground, dark), "\(String(describing: pane.ground))") }
+    }
+
     private func settle(_ controller: BrowserWindowController) {
         controller.root.layoutSubtreeIfNeeded()
         controller.root.paneCards.forEach { $0.layoutSubtreeIfNeeded() }
@@ -67,6 +84,21 @@ struct PaneStripsTests {
                 #expect(abs(card.pageTop - card.band - PaneHeaderView.height) < 0.5)
                 #expect(card.debugStripAlpha > 0.3)
             }
+        }
+    }
+
+    /// A site's question, a notice, the find bar and a toast all start under the strip.
+    @Test func whatFloatsOverAPageStartsUnderItsStrip() throws {
+        try inSplit { controller, cards in
+            #expect(controller.promptTopRoom(for: nil) == PaneHeaderView.height)
+            #expect(controller.findBarHeaderHeight == PaneHeaderView.height)
+            let page = controller.root.cardFrame
+            #expect(Toast.area(in: controller).minY - page.minY == PaneHeaderView.height)
+            // Lifted into the bar above the page, it leaves the page's top free.
+            cards.forEach { $0.liftsHeader = true }
+            defer { cards.forEach { $0.liftsHeader = false } }
+            #expect(controller.promptTopRoom(for: nil) == 0)
+            #expect(controller.findBarHeaderHeight == 0)
         }
     }
 
@@ -124,16 +156,16 @@ struct PaneStripsTests {
         }
     }
 
-    /// With no bar and the sidebar hidden, ⌘L edits the address in the strip of the pane you're in, which comes out
-    /// for it and goes once the bar closes (#733).
-    @Test func openLocationWithNoOtherAddressEditsThePanesStrip() throws {
+    /// With no bar and the sidebar hidden, or folded to its icons, ⌘L edits the address in the strip of the pane you're
+    /// in, which comes out for it and goes once the bar closes (#733).
+    @Test(arguments: [false, true]) func openLocationWithNoOtherAddressEditsThePanesStrip(folded: Bool) throws {
         let place = BrowserRootView.addressBarPlace
         defer { BrowserRootView.addressBarPlace = place }
         try inSplit { controller, cards in
             BrowserRootView.addressBarPlace = .off
             controller.placeAddress()
             PaneStrips.shown = false
-            controller.root.setSidebarVisible(false, animated: false)
+            if folded { controller.root.setSidebarForm(.folded, animated: false) } else { controller.root.setSidebarVisible(false, animated: false) }
             settle(controller)
             let card = try #require(cards.first { $0.isFocusedPane })
             controller.openLocation(nil)
@@ -146,6 +178,34 @@ struct PaneStripsTests {
     }
 
     /// Unsplit, a page has no strip to keep away.
+    /// The strip that comes over the page comes over all of it: Reader and Settings too, on its own backing.
+    @Test func theBarComesOverReaderAndSettings() throws {
+        try inSplit { controller, cards in
+            func order(_ view: NSView, in card: PageCardView) -> Int? { card.header.superview?.subviews.firstIndex(of: view) }
+            let shown = try #require(controller.tabManager.selectedTab)
+            let settings = try #require(controller.tabManager.panes(of: shown).last)
+            settings.ensureWebView()
+            settings.load(SettingsPage.url)
+            controller.root.layoutSubtreeIfNeeded()
+            let view = try #require(settings.settingsView), pane = try #require(cards.first { $0.webView === settings.webView })
+            #expect(view.isDescendant(of: pane) && view.superview !== pane.header.superview)
+
+            let article = NSView(), reader = try #require(cards.first { $0 !== pane })
+            PaneStrips.shown = false
+            settle(controller)
+            reader.setOverlay(article)
+            #expect(view.superview === pane.header.superview && abs(view.frame.height - pane.bounds.height + pane.band) < 0.5)
+            for (card, page) in [(pane, view as NSView), (reader, article)] {
+                let at = try #require(order(page, in: card))
+                #expect(at < (order(card.debugStripBacking, in: card) ?? -1) && at < (order(card.header, in: card) ?? -1))
+            }
+            PaneStrips.shown = true
+            settle(controller)
+            #expect(view.superview !== pane.header.superview && view.isDescendant(of: pane))
+            reader.setOverlay(nil)
+        }
+    }
+
     @Test func aSinglePageHasNothingFloating() throws {
         try inSplit { controller, cards in
             PaneStrips.shown = false

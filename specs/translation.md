@@ -32,6 +32,8 @@
 - Another toast is up, like Undo after closing tabs → it stays, and the offer comes once it has gone, if you're still on the page.
   Test: PageTranslatorTests.anOfferWaitsUntilAnotherToastHasGone
   Test: PageTranslatorTests.closingTabsOntoAnotherPageOffersItAfterUndo
+- Click a download, or a link you then stop, while the page is being translated → the translation goes on to its end.
+  Test: PageTranslatorTests.aLinkThatHasNotAnsweredDoesntEndATranslation
 - Leave the tab and come back → it's not offered or translated again, also after Show Original, until another page or a reload is in it.
   Test: PageTranslatorTests.aPageLoadedInTheBackgroundIsOfferedWhenYouGoToIt
   Test: PageTranslatorTests.aPageLoadedInTheBackgroundIsTranslatedWhenYouGoToIt
@@ -46,6 +48,12 @@
   Test: PageTranslatorTests.aLongPageIsTranslatedAllTheWayDownWhatsOnScreenFirst
 
 ## While a page is translated
+- Reader on a translated page → the article in translation, its title too. Translate or Show Original with Reader up → the article follows, at the place you're reading.
+  Test: PageTranslatorTests.readerShowsATranslatedPageTranslated
+  Test: PageTranslatorTests.theArticleInReaderIsTranslatedWithItsPage
+  Test: PageTranslatorTests.theTitleInReaderIsTheTranslatedHeading
+- A formula (MathML) on a page → it stays as it is, as code does, and so do the styles inside a drawing (SVG); a drawing's labels are translated.
+  Test: PageTranslatorTests.formulasAndADrawingsStylesAreLeftAlone
 - Another page arrives in the tab while the one before is still being read → it isn't taken as translated; it's translated or offered on its own.
   Test: PageTranslatorTests.aPageArrivingWhileOneIsReadIsntTakenAsTranslated
 - Another toast comes up meanwhile, like Undo → progress leaves it up, and "Translating…" shows again once it has gone. The translate button shows the page is still being translated. A translation you ask for shows at once.

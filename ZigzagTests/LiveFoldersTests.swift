@@ -8,7 +8,8 @@ import Testing
 @MainActor
 struct LiveFoldersTests {
     nonisolated final class Server: URLProtocol, @unchecked Sendable {
-        struct Answer { var status = 200; var headers: [String: String] = [:]; var body = Data() }
+        /// `error`: the request fails with it instead.
+        struct Answer { var status = 200; var headers: [String: String] = [:]; var body = Data(); var error: URLError.Code? }
         private static let lock = NSLock()
         nonisolated(unsafe) private static var answers: [String: Answer] = [:]
         nonisolated(unsafe) private static var heard: [URLRequest] = []
@@ -29,7 +30,10 @@ struct LiveFoldersTests {
                 Self.heard.append(request)
                 return Self.answers[url.absoluteString]
             } ?? Answer(status: 404)
-            let response = HTTPURLResponse(url: url, statusCode: answer.status, httpVersion: "HTTP/1.1", headerFields: answer.headers)!
+            if let error = answer.error { client?.urlProtocol(self, didFailWithError: URLError(error)); return }
+            // The tag the last answer had: not modified.
+            let unchanged = answer.headers["ETag"].map { $0 == request.value(forHTTPHeaderField: "If-None-Match") } ?? false
+            let response = HTTPURLResponse(url: url, statusCode: unchanged ? 304 : answer.status, httpVersion: "HTTP/1.1", headerFields: answer.headers)!
             // A redirect asks again with every header it came with, as the worst server-side loader would.
             if (300..<400).contains(answer.status), let to = answer.headers["Location"].flatMap(URL.init(string:)) {
                 var next = request
@@ -38,7 +42,7 @@ struct LiveFoldersTests {
                 return
             }
             client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-            var sent = 0
+            var sent = unchanged ? answer.body.count : 0
             while sent < answer.body.count {
                 let end = min(sent + 256_000, answer.body.count)
                 client?.urlProtocol(self, didLoad: answer.body.subdata(in: sent..<end))
@@ -172,6 +176,33 @@ struct LiveFoldersTests {
         }
     }
 
+    /// Its count raised, the folder is fetched whole, as a 304 would leave it with the pages it had; set back to a
+    /// count it had before, too.
+    @Test func aRaisedCountFillsTheFolderAtOnce() async throws {
+        let feed = URL(string: "https://example.com/count.xml")!
+        try await withFolder(.feed(feed, found: feed), limit: 10) { live, folder, _ in
+            Server.answer(feed.absoluteString, .init(headers: ["ETag": "\"c\""], body: Self.rss((1...60).map { ("\($0)", "P\($0)") })))
+            @MainActor func shown() -> Int { Library.shared.allBookmarkIDs(inFolder: folder.id).count }
+            @MainActor func edit(_ limit: Int) { Library.shared.updateLiveFolder(folder.id, name: "Feed", namedByFeed: false, source: .feed(feed, found: feed), limit: limit) }
+            await live.refresh(folder.id)
+            #expect(shown() == 10)
+            edit(50)
+            await live.refresh(folder.id)
+            #expect(shown() == 50)
+            // Nothing new at the same count: only what changed is asked for.
+            await live.refresh(folder.id)
+            #expect(Server.requests.last?.value(forHTTPHeaderField: "If-None-Match") == "\"c\"")
+            #expect(shown() == 50)
+            // Lowered while offline, then raised again.
+            edit(10)
+            #expect(shown() == 10)
+            live.apply(.offline, to: folder.id)
+            edit(50)
+            await live.refresh(folder.id)
+            #expect(shown() == 50)
+        }
+    }
+
     @Test func aFailureIsSaidInTheMenuAndTriedLaterAndLater() async throws {
         let feed = URL(string: "https://example.com/broken.xml")!
         try await withFolder(.feed(feed, found: feed)) { live, folder, _ in
@@ -227,6 +258,28 @@ struct LiveFoldersTests {
 
             Server.answer("https://example.com/plain", .init(body: Data("<html><head></head><body>No feed</body></html>".utf8)))
             #expect(await live.lookUp(URL(string: "https://example.com/plain")!) == .problem(.noFeedOnPage))
+        }
+    }
+
+    /// macOS refuses plain http outside the local network: the feed is asked for over https, its address kept as typed.
+    @Test func aFeedGivenAsHTTPIsReadOverHTTPS() async throws {
+        let feed = URL(string: "http://example.com:80/plain.xml")!
+        try await withFolder(.feed(feed)) { live, folder, _ in
+            Server.answer(feed.absoluteString, .init(error: .appTransportSecurityRequiresSecureConnection))
+            Server.answer("https://example.com/plain.xml", .init(error: .cannotConnectToHost))
+            #expect(await live.lookUp(feed) == .problem(.unreachable))
+            Server.answer("https://example.com/plain.xml", .init(body: Self.rss([("1", "One")])))
+            await live.refresh(folder.id)
+            #expect(titles(folder.id) == ["One"])
+            #expect(Library.shared.folder(folder.id)?.live?.source == .feed(feed, found: feed))
+            // An https page whose feed link is http.
+            Server.answer("https://example.com/old-blog", .init(headers: ["Content-Type": "text/html"], body: Data("<html><head><link rel=\"alternate\" type=\"application/rss+xml\" href=\"http://example.com:80/plain.xml\"></head></html>".utf8)))
+            #expect(await live.lookUp(URL(string: "https://example.com/old-blog")!) == .found(feed: feed, title: "Example"))
+            // One that answers over http, as a server on this Mac does, is read as it is.
+            let local = URL(string: "http://localhost:4000/feed.xml")!
+            Server.answer(local.absoluteString, .init(body: Self.rss([("1", "One")], title: "Local")))
+            #expect(await live.lookUp(local) == .found(feed: local, title: "Local"))
+            #expect(Server.requests.last?.url == local)
         }
     }
 
@@ -488,7 +541,118 @@ struct LiveFoldersTests {
         #expect(GitHubToken.token() == nil)
     }
 
-    /// Offline isn't the feed's fault: no failure counted, tried again soon.
+    /// Its source changed on another Mac while its fetches were failing here: due at once, asked for in full, and
+    /// nothing of the old feed's in its menu. A source that only had its feed found is still the same one.
+    @Test func aSourceChangedElsewhereStartsOver() async throws {
+        let old = URL(string: "https://example.com/moved.xml")!, new = URL(string: "https://example.com/here.xml")!
+        try await withFolder(.feed(old), limit: 10) { live, folder, _ in
+            let clock = Date(timeIntervalSince1970: 5_000_000)
+            live.now = { clock }
+            @MainActor func edit(_ source: LiveSource) { Library.shared.updateLiveFolder(folder.id, name: "Feed", namedByFeed: false, source: source, limit: 10) }
+            Server.answer(old.absoluteString, .init(headers: ["ETag": "\"old\"", "Last-Modified": "Mon, 02 Nov 2026 08:46:40 GMT"], body: Self.rss([("1", "Old")])))
+            await live.refresh(folder.id)
+            #expect(live.state(folder.id).checked == clock)
+            Server.answer(old.absoluteString, .init(status: 500))
+            await live.refresh(folder.id)
+            #expect(live.state(folder.id).problem == .status(500))
+            edit(.feed(new, found: new))
+            #expect(live.state(folder.id) == .init())
+            Server.answer(new.absoluteString, .init(body: Self.rss([("1", "New")])))
+            live.refreshDue()
+            for _ in 0..<500 where titles(folder.id).isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+            #expect(titles(folder.id) == ["New"])
+            let asked = try #require(Server.requests.last { $0.url == new })
+            #expect(asked.value(forHTTPHeaderField: "If-None-Match") == nil && asked.value(forHTTPHeaderField: "If-Modified-Since") == nil)
+            #expect(live.unreadCount(folder.id) == 1)
+        }
+    }
+
+    /// Changed on another Mac and changed back before it was fetched here, the source's pages went all the same: it's
+    /// due, and asked for in full. The same during a fetch, and when only the feed found at its address went, where
+    /// the pages that were read still are.
+    @Test func aSourceChangedAndBackIsFetchedInFull() async throws {
+        let feed = URL(string: "https://example.com/back.xml")!, other = URL(string: "https://example.com/elsewhere.xml")!
+        try await withFolder(.feed(feed), limit: 10) { live, folder, _ in
+            let clock = Date(timeIntervalSince1970: 7_000_000)
+            live.now = { clock }
+            @MainActor func edit(_ source: LiveSource) { Library.shared.updateLiveFolder(folder.id, name: "Feed", namedByFeed: false, source: source, limit: 10) }
+            @MainActor func filled() async throws {
+                for _ in 0..<500 where titles(folder.id).isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+                #expect(titles(folder.id) == ["Two", "One"])
+            }
+            Server.answer(feed.absoluteString, .init(headers: ["ETag": "\"b\""], body: Self.rss([("2", "Two"), ("1", "One")])))
+            await live.refresh(folder.id)
+            live.markAllRead(folder.id)
+            edit(.feed(other))
+            edit(.feed(feed, found: feed))
+            #expect(titles(folder.id).isEmpty && live.state(folder.id) == .init())
+            live.refreshDue()
+            try await filled()
+            #expect(Server.requests.last?.value(forHTTPHeaderField: "If-None-Match") == nil)
+            #expect(live.unreadCount(folder.id) == 2)
+
+            live.markAllRead(folder.id)
+            edit(.feed(feed))
+            #expect(titles(folder.id).isEmpty)
+            live.refreshDue()
+            try await filled()
+            #expect(live.unreadCount(folder.id) == 0)
+
+            let gate = DispatchSemaphore(value: 0)
+            Server.gate = gate
+            defer { Server.gate = nil }
+            let fetch = Task { await live.refresh(folder.id) }
+            for _ in 0..<1000 where !live.isRefreshing(folder.id) { await Task.yield() }
+            #expect(live.isRefreshing(folder.id))
+            edit(.feed(other))
+            edit(.feed(feed, found: feed))
+            gate.signal()
+            gate.signal()
+            await fetch.value
+            try await filled()
+        }
+    }
+
+    /// Back without its pages (deleted on another Mac, then undone there), a folder isn't left empty by a feed that
+    /// says nothing changed.
+    @Test func aFolderBackWithoutItsPagesIsFetchedInFull() async throws {
+        let feed = URL(string: "https://example.com/again.xml")!
+        try await withFolder(.feed(feed, found: feed)) { live, folder, _ in
+            let empty = Library.shared.snapshot
+            Server.answer(feed.absoluteString, .init(headers: ["ETag": "\"a\""], body: Self.rss([("1", "One")])))
+            await live.refresh(folder.id)
+            #expect(titles(folder.id) == ["One"])
+            Library.shared.restore(empty)
+            #expect(titles(folder.id).isEmpty)
+            await live.refresh(folder.id)
+            #expect(titles(folder.id) == ["One"])
+        }
+    }
+
+    /// Edited while it's being fetched, the folder is fetched again for what it's set to now, not at its next time.
+    @Test func anEditDuringAFetchIsFetchedRightAfter() async throws {
+        let old = URL(string: "https://example.com/before.xml")!, new = URL(string: "https://example.com/after.xml")!
+        try await withFolder(.feed(old, found: old), limit: 10) { live, folder, _ in
+            Server.answer(old.absoluteString, .init(body: Self.rss([("1", "Old")])))
+            Server.answer(new.absoluteString, .init(body: Self.rss((1...30).map { ("\($0)", "New \($0)") })))
+            let gate = DispatchSemaphore(value: 0)
+            Server.gate = gate
+            defer { Server.gate = nil }
+            let fetch = Task { await live.refresh(folder.id) }
+            for _ in 0..<1000 where !live.isRefreshing(folder.id) { await Task.yield() }
+            #expect(live.isRefreshing(folder.id))
+            Library.shared.updateLiveFolder(folder.id, name: "Feed", namedByFeed: false, source: .feed(new, found: new), limit: 25)
+            live.reset(folder.id)
+            live.refreshNow(folder.id)
+            gate.signal()
+            gate.signal()
+            await fetch.value
+            #expect(titles(folder.id) == (1...25).map { "New \($0)" })
+            #expect(live.state(folder.id).checked != nil && !live.isRefreshing(folder.id))
+        }
+    }
+
+    /// Offline isn't the feed's fault: no failure counted, its menu says why, and it's tried again soon.
     @Test func offlineCountsNoFailure() {
         let before = Library.shared.snapshot
         defer { Library.shared.restore(before) }
@@ -503,6 +667,73 @@ struct LiveFoldersTests {
         #expect(live.state(folder.id).failures == 0)
         #expect(live.state(folder.id).problem == nil)
         #expect(live.state(folder.id).next == clock.addingTimeInterval(LiveSchedule.firstRetry))
+        #expect(live.failure(folder.id) == "You’re offline.")
+        live.apply(.failed(.notAFeed, retryAfter: nil), to: folder.id)
+        #expect(live.failure(folder.id) == LiveProblem.notAFeed.message)
+        live.apply(.unchanged, to: folder.id)
+        #expect(live.failure(folder.id) == nil)
+    }
+
+    /// What a fetch without a connection left is fetched as the network returns. A server that drops the connection
+    /// has failed as any other does.
+    @Test func whatOfflineHeldUpIsFetchedOnceBackOnline() async throws {
+        let feed = URL(string: "https://example.com/offline.xml")!
+        try await withFolder(.feed(feed, found: feed)) { live, folder, _ in
+            let clock = Date(timeIntervalSince1970: 6_000_000)
+            live.now = { clock }
+            Server.answer(feed.absoluteString, .init(error: .notConnectedToInternet))
+            await live.refresh(folder.id)
+            #expect(live.state(folder.id).failures == 0 && live.failure(folder.id) != nil)
+            live.networkChanged(online: false)
+            Server.answer(feed.absoluteString, .init(body: Self.rss([("1", "One")])))
+            live.networkChanged(online: true)
+            for _ in 0..<500 where titles(folder.id).isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+            #expect(titles(folder.id) == ["One"])
+            #expect(live.failure(folder.id) == nil)
+
+            Server.answer(feed.absoluteString, .init(error: .networkConnectionLost))
+            await live.refresh(folder.id)
+            await live.refresh(folder.id)
+            #expect(live.state(folder.id).problem == .unreachable)
+            #expect(live.state(folder.id).next == clock.addingTimeInterval(2 * LiveSchedule.firstRetry))
+        }
+    }
+
+    /// Due with the Mac offline, a folder isn't asked for, and its menu says why; not before it's due.
+    @Test func aFolderDueWhileOfflineSaysSo() async throws {
+        let feed = URL(string: "https://example.com/due.xml")!
+        try await withFolder(.feed(feed, found: feed)) { live, folder, _ in
+            let clock = Date(timeIntervalSince1970: 8_000_000)
+            live.now = { clock }
+            Server.answer(feed.absoluteString, .init(body: Self.rss([("1", "One")])))
+            await live.refresh(folder.id)
+            live.networkChanged(online: false)
+            #expect(live.failure(folder.id) == nil)
+            live.now = { clock.addingTimeInterval(LiveSchedule.interval) }
+            #expect(live.failure(folder.id) == "You’re offline.")
+            Server.answer(feed.absoluteString, .init(body: Self.rss([("2", "Two"), ("1", "One")])))
+            live.networkChanged(online: true)
+            for _ in 0..<500 where titles(folder.id).count < 2 { try await Task.sleep(for: .milliseconds(10)) }
+            #expect(titles(folder.id) == ["Two", "One"])
+            #expect(live.failure(folder.id) == nil)
+        }
+    }
+
+    /// A connection that dropped because the Mac's own did is no failure of the site's either.
+    @Test func aConnectionLostWithTheMacsOwnIsOffline() async throws {
+        let feed = URL(string: "https://example.com/cut-off.xml")!
+        try await withFolder(.feed(feed, found: feed)) { live, folder, _ in
+            live.networkChanged(online: false)
+            Server.answer(feed.absoluteString, .init(error: .networkConnectionLost))
+            await live.refresh(folder.id)
+            #expect(live.state(folder.id).failures == 0 && live.state(folder.id).problem == nil)
+            #expect(live.failure(folder.id) == "You’re offline.")
+            Server.answer(feed.absoluteString, .init(body: Self.rss([("1", "One")])))
+            live.networkChanged(online: true)
+            for _ in 0..<500 where titles(folder.id).isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+            #expect(titles(folder.id) == ["One"])
+            #expect(live.failure(folder.id) == nil)
+        }
     }
 
     /// Taken out by hand, a page is gone, and a later fetch that still has it doesn't bring it back.
@@ -530,6 +761,21 @@ struct LiveFoldersTests {
         live.reset(folder.id)
         fetched(["a", "b"])
         #expect(keys() == ["a", "b"])
+    }
+
+    /// Its source fetched again in full because only the feed found at its address went, a page taken out stays out.
+    @Test func aDismissedPageStaysOutAsTheFeedIsFoundAgain() async throws {
+        let feed = URL(string: "https://example.com/dismissed.xml")!
+        try await withFolder(.feed(feed), limit: 10) { live, folder, _ in
+            Server.answer(feed.absoluteString, .init(body: Self.rss([("2", "Two"), ("1", "One")])))
+            await live.refresh(folder.id)
+            let two = try #require(Library.shared.folder(folder.id)?.live?.items.first { $0.title == "Two" })
+            live.dismiss(bookmark: two.bookmarkID)
+            #expect(titles(folder.id) == ["One"])
+            Library.shared.updateLiveFolder(folder.id, name: "Feed", namedByFeed: false, source: .feed(feed), limit: 10)
+            await live.refresh(folder.id)
+            #expect(titles(folder.id) == ["One"])
+        }
     }
 
     // MARK: The folder's pages
@@ -600,6 +846,10 @@ struct LiveFoldersTests {
         #expect(Library.shared.folderID(containing: mine.id) == nil)
         Library.shared.setFolder(of: mine.id, to: folder.id)
         #expect(Library.shared.folderID(containing: mine.id) == nil)
+        let drop = SidebarDrop(section: .bookmarks, index: 1, folder: folder.id, place: .onto(.folder(folder.id)))
+        Library.shared.movePinned(.bookmark(mine.id), to: drop, in: space)
+        #expect(Library.shared.folderID(containing: mine.id) == nil)
+        #expect(Library.shared.bookmark(mine.id) != nil)
         let inner = try #require(Library.shared.addFolder(named: "Inner", with: [], in: space, parent: folder.id))
         #expect(Library.shared.folder(inner.id)?.parentID == nil)
         #expect(titles(folder.id) == ["A", "B", "C"])
@@ -666,6 +916,26 @@ struct LiveFoldersTests {
         #expect(saved.problem == .notAFeed && saved.failures == 1)
         #expect(abs((saved.next ?? .distantPast).timeIntervalSince(kept.next ?? .distantFuture)) < 0.01)
         #expect(again.unreadCount(made.id) == 1)
+        // As an older Zigzag wrote it, with no source: it's taken for the folder's own.
+        try Data("[\"\(made.id.uuidString)\", {\"unread\": [\"a\"], \"seen\": [\"a\"], \"validators\": {\"etag\": \"e\"}, \"failures\": 0}]".utf8).write(to: file)
+        let older = LiveFolders(file: file, library: .shared, fetcher: Self.fetcher())
+        #expect(older.state(made.id).seen == ["a"] && older.unreadCount(made.id) == 1)
+    }
+
+    /// A folder deleted for good is forgotten at the next launch, but not when the library couldn't be read: put back,
+    /// its live folders know what you've read (#1057).
+    @Test func goneFoldersAreForgottenOnlyWhenTheLibraryWasRead() async throws {
+        try await withFolder(.feed(URL(string: "https://example.com/f")!)) { live, folder, space in
+            live.apply(.entries([LiveFeed.Entry(key: "a", url: URL(string: "https://example.com/a")!, title: "A")], title: nil, feed: nil,
+                                validators: .init()), to: folder.id)
+            live.forgetGoneFolders(libraryWasRead: true)
+            #expect(live.states[folder.id] != nil)
+            Library.shared.removeSpace(space)
+            live.forgetGoneFolders(libraryWasRead: false)
+            #expect(live.states[folder.id]?.unread == ["a"])
+            live.forgetGoneFolders(libraryWasRead: true)
+            #expect(live.states[folder.id] == nil)
+        }
     }
 
     /// Opening a live folder's page from the sidebar takes its dot off.
