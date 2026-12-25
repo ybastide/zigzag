@@ -3022,6 +3022,25 @@ struct SidebarIconsTests {
         #expect(!root.isSidebarFloatingVisible)
     }
 
+    /// With keyboard navigation on, AppKit focuses the first tile as a window opens: one that opens folded stays folded,
+    /// until someone tabs to a tile.
+    @Test func openingFoldedWithKeyboardNavigationOnStaysFolded() throws {
+        let access = InteractiveView.debugKeyboardAccess
+        InteractiveView.debugKeyboardAccess = true
+        defer { InteractiveView.debugKeyboardAccess = access }
+        let (controller, _, _, close) = try foldedWindow(["A", "B", "C"])
+        defer { close() }
+        let root = controller.root, window = try #require(controller.window)
+        root.debugEdgePointer(NSPoint(x: 700, y: 300))
+        defer { root.debugEdgePointer(nil) }
+        try #require(window.firstResponder is SidebarRowView, "focused as it opened: \(String(describing: window.firstResponder))")
+        settle(controller)
+        #expect(!root.isSidebarFloatingVisible && !controller.sidebar.isWidened)
+        window.selectNextKeyView(nil)
+        try #require(window.firstResponder is SidebarRowView, "\(String(describing: window.firstResponder))")
+        #expect(root.isSidebarFloatingVisible, "tabbed to")
+    }
+
     /// The Mini player keeps clear of the whole sidebar out over the column, not of the column's width alone.
     @Test func theMiniPlayerKeepsClearOfTheWholeSlideOut() throws {
         let (controller, _, tabs, close) = try foldedWindow(["A", "B"])

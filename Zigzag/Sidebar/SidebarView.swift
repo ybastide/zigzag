@@ -2295,7 +2295,8 @@ final class SidebarView: NSView {
     /// Keyboard focus onto a tile (#1010): the column widens at once, the focus staying on the tile, now a row.
     /// Leaving the sidebar with the focus lets it go back (`BrowserRootView.SidebarHold`).
     private func tileFocused(_ item: SidebarItem, _ tile: NSView, _ focused: Bool) {
-        guard focused, isFolded, !isWidened, foldedRestBlocked?() != true else { return }
+        // AppKit focuses the first tile it finds as a window opens, before it shows: no one asked for that one.
+        guard focused, window?.isVisible == true, isFolded, !isWidened, foldedRestBlocked?() != true else { return }
         onFocusUnfold?()
         hideFoldedLabel()
         onRest?()

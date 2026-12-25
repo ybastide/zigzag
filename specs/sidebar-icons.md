@@ -302,6 +302,8 @@ the update card, the tab numbers) treats the column as without it.
 - Keyboard focus onto a tile → it widens at once, the focus on the same item; the focus leaving the sidebar lets it
   go back.
   Test: SidebarIconsTests.keyboardFocusOnATileBringsItOut
+- Keyboard navigation on, a window opens folded → it stays folded: AppKit's first focus, on a tile, isn't someone's.
+  Test: SidebarIconsTests.openingFoldedWithKeyboardNavigationOnStaysFolded
 - Folding, unfolding or hiding while it's widened → it goes with nothing left over the page, and the new form shows.
   Test: SidebarIconsTests.theSlideOutGoesAsTheFormChangesAndVoiceOverReadsTheTile
 - Rename (in a menu, or a new folder from the space key's menu) → it widens and the name is typed in the item's row,
