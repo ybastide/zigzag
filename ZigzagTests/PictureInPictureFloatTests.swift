@@ -79,6 +79,20 @@ import Testing
         return own.compactMap { $0[kCGWindowAlpha as String] as? Double }.max() ?? 0
     }
 
+    @Test func aWindowOffEveryScreenKeepsOnePointOnTheSharpest() throws {
+        let main = NSRect(x: 0, y: 0, width: 1512, height: 982), second = NSRect(x: -2560, y: -200, width: 2560, height: 1440)
+        let screens: [(frame: NSRect, scale: CGFloat)] = [(second, 1), (main, 2)]
+        for origin in [NSPoint(x: -6000, y: 100), NSPoint(x: 6000, y: 100), NSPoint(x: 200, y: -6000), NSPoint(x: 200, y: 6000)] {
+            let place = try #require(StayBehind.edgePlace(for: NSRect(origin: origin, size: NSSize(width: 1100, height: 700)), screens: screens))
+            #expect(place.size == NSSize(width: 1100, height: 700))
+            let shared = place.intersection(main)
+            #expect(min(shared.width, shared.height) == 1, "\(origin): \(place)")
+            #expect(!place.intersects(second), "\(origin): \(place)")
+        }
+        #expect(StayBehind.edgePlace(for: NSRect(x: 100, y: 100, width: 300, height: 200), screens: screens) == nil)
+        #expect(StayBehind.edgePlace(for: NSRect(x: -900, y: 100, width: 300, height: 200), screens: screens) == nil)
+    }
+
     @Test(.enabled(if: !StayBehind.showsWindows, "ZZ_SHOW_TEST_WINDOWS=1 shows test windows on purpose"))
     func aRevealedWindowStaysClearUnlessAsked() async throws {
         let window = NSWindow(contentRect: NSRect(x: 120, y: 120, width: 300, height: 200), styleMask: [.titled], backing: .buffered, defer: true)
