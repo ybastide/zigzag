@@ -15,6 +15,17 @@ enum StayBehind {
         orderFrontUnderTheFrontApp()
     }
 
+    /// Tests run in light, with keyboard navigation off, as on a new Mac, whatever this one is set to: one that switches
+    /// to dark at night would fail tests only then. A test that wants either sets it itself (`NSApp.appearance`,
+    /// `InteractiveView.debugKeyboardAccess`).
+    static func useStandardSettings() {
+        NSApp.appearance = NSAppearance(named: .aqua)
+        let off: @convention(block) (NSApplication) -> Bool = { _ in false }
+        if let method = class_getInstanceMethod(NSApplication.self, #selector(getter: NSApplication.isFullKeyboardAccessEnabled)) {
+            method_setImplementation(method, imp_implementationWithBlock(off))
+        }
+    }
+
     /// Times the test host asked the system for Picture in Picture, which it never shows (`keepPictureInPictureOff`).
     private(set) static var pictureInPictureAsked = 0
 
@@ -43,8 +54,11 @@ enum StayBehind {
         nonisolated(unsafe) var original: Constrain?
         let block: @convention(block) (NSWindow, NSRect, NSScreen?) -> NSRect = { window, frame, screen in
             MainActor.assumeIsolated {
-                edgePlace(for: frame, screens: NSScreen.screens.map { ($0.frame, $0.backingScaleFactor) })
-                    ?? original?(window, selector, frame, screen) ?? frame
+                if let place = edgePlace(for: frame, screens: NSScreen.screens.map { ($0.frame, $0.backingScaleFactor) }) { return place }
+                // With Stage Manager on, AppKit would also move it across, clear of the strip.
+                var placed = original?(window, selector, frame, screen) ?? frame
+                placed.origin.x = frame.minX
+                return placed
             }
         }
         original = replace(selector, with: block).map { unsafeBitCast($0, to: Constrain.self) }

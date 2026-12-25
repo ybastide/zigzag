@@ -1056,10 +1056,11 @@ struct InPageMiniHostTests {
             #expect(try fold(unseen) == 0)
             #expect(await until { !unseen.isDockedInPage })
 
-            // Partway. A busy Mac can miss the moment, so it's tried a few times.
+            // Partway, slowed down. A busy Mac can still miss the moment, so it's tried a few times.
             var caught = false
             for _ in 0..<10 where !caught {
                 let mini = try open()
+                mini.root.layer?.mask?.speed = 0.25
                 let full = mini.root.bounds.width
                 var shown: CGFloat = 0
                 while let mask = mini.root.layer?.mask, shown < 1 {

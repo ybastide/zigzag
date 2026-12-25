@@ -1274,10 +1274,12 @@ struct MiniPlayerDockTests {
             try await wait("its sound reaches the tab") { tab.isPlayingAudio }
             var inFlight = 0
             for round in 0..<50 {
+                // Left before its sound reaches the tab, its page is asked again and the card comes later, if at all.
+                try await wait("its sound reaches the tab again (\(round))") { tab.isPlayingAudio }
                 let asked = player.debugStillsAsked, used = player.debugStillsUsed, dropped = player.debugStillsDropped
                 manager.select(other)
                 try await wait("a still is asked for (\(round))", seconds: 2) { player.debugStillsAsked > asked || !player.holds(tab) }
-                guard player.debugStillsAsked > asked else { continue }
+                guard player.debugStillsAsked > asked else { manager.select(tab); continue }
                 inFlight += 1
                 // Gone while WebKit is still making it.
                 if round.isMultiple(of: 2) { manager.select(tab) } else { player.close(); manager.select(tab) }
@@ -1673,15 +1675,17 @@ struct MiniPlayerDockTests {
             starts.append(player.debugStartCPU)
             // The main thread's wait for a CPU until it showed: time a busy Mac took, not the player.
             let kept = shown.map { _ in took - (ownAtShown - ownAtLeft) } ?? 0
-            // Within a tenth of a second, unless the switch itself held the main thread (a page with a video in a
-            // layer of its own holds it as it leaves the window's page area, longer on a busy Mac), or the Mac kept
-            // the main thread waiting for a CPU. The median of the rounds below has no excuse.
+            // Within a tenth of a second, the switch's own time apart, unless the main thread was held otherwise (a page
+            // with a video in a layer of its own holds it as it leaves the window's page area, longer on a busy Mac), or
+            // the Mac kept it waiting for a CPU. The median of the rounds below has no excuse.
             let detail = "\(how); the switch took \(Int(switched * 1000)) ms, the main thread was held \(Int(held * 1000)) ms at most, kept waiting for a CPU \(Int(kept * 1000)) ms"
             if took >= 0.1 { print("MiniPlayerDockTests first leave \(what): on screen after \(Int(took * 1000)) ms, \(detail)") }
             // Only a hold from outside the player excuses it: its own work as it starts is taken off.
-            #expect(took < 0.1 || held - player.debugStartTime > 0.05 || kept > 0.05, "\(what): the card showed after \(Int(took * 1000)) ms (\(detail), the player's own start \(Int(player.debugStartTime * 1000)) ms)")
-            // The player's own start in the main thread's own time; its wall time only as a hang guard.
-            #expect(player.debugStartCPU < 0.03, "\(what): the player held the switch \(Int(player.debugStartCPU * 1000)) ms of the main thread")
+            let switching = max(0, switched - player.debugStartTime)
+            #expect(took - switching < 0.1 || held - player.debugStartTime > 0.05 || kept > 0.05, "\(what): the card showed after \(Int(took * 1000)) ms (\(detail), the player's own start \(Int(player.debugStartTime * 1000)) ms)")
+            // The player's own start in the main thread's own time; its wall time only as a hang guard. The first one
+            // also sets up what the next reuse.
+            #expect(player.debugStartCPU < (round == 0 ? 0.045 : 0.03), "\(what): the player held the switch \(Int(player.debugStartCPU * 1000)) ms of the main thread")
             #expect(player.debugStartTime < 0.25, "\(what): the player held the switch \(Int(player.debugStartTime * 1000)) ms")
             #expect(player.isDocked == docked && player.card?.isDocked == docked && cardShows(player), "\(what)")
             #expect(player.card?.debugStill != nil || player.debugShowsLive || player.card?.debugPlaceholderShows == true, "\(what): the card showed with nothing in it")

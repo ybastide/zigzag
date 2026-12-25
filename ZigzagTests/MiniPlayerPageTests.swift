@@ -202,7 +202,13 @@ struct MiniPlayerPageTests {
             try await Task.sleep(for: .milliseconds(wait))
             return webView.value(forKey: key) as? Bool ?? false
         }
-        #expect(try await webView.evaluateJavaScript("ctx.state") as? String == "running")
+        // The Mac's sound output can take a moment to start.
+        var state: String?
+        for _ in 0..<100 where state != "running" {
+            state = try await webView.evaluateJavaScript("ctx.state") as? String
+            if state != "running" { try await Task.sleep(for: .milliseconds(50)) }
+        }
+        try #require(state == "running")
         #expect(try await !playing(after: 1500))
         _ = try await webView.evaluateJavaScript("s.offset.value = 0.000001; 1")
         // WebKit hears it within a second or two, later while the Mac is busy.
