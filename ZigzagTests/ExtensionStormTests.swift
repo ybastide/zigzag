@@ -1,6 +1,7 @@
 import Foundation
 import JavaScriptCore
 import Testing
+import WebKit
 @testable import Zigzag
 
 /// ConnectGuard, which throttles content scripts reconnecting in a loop, on a fake clock against a stand-in `chrome.runtime`.
@@ -302,5 +303,53 @@ struct ExtensionStormTests {
         let url = URL(string: "https://secret.example.com/page")
         #expect(ExtensionStorms.loggedSite(url, isPrivate: true) == "a private page")
         #expect(ExtensionStorms.loggedSite(url, isPrivate: false) == "secret.example.com")
+    }
+}
+
+/// An extension's background, up in a profile's own host, isn't left at the priority macOS gives background work.
+/// Skipped where WebKit doesn't say what it claims: asking there raises.
+@MainActor
+@Suite(.enabled(if: WKWebView.instancesRespond(to: NSSelectorFromString("_processAssertionTypeForTesting"))
+    && WKWebExtensionContext.instancesRespond(to: NSSelectorFromString("_backgroundWebView"))))
+struct ExtensionBackgroundTests {
+    private func withBackground(_ background: String, files: [String: String], _ body: (WKWebView) async throws -> Void) async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("background-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let manifest = #"{"manifest_version":3,"name":"Background","version":"1.0","background":\#(background)}"#
+        for (name, text) in files.merging(["manifest.json": manifest], uniquingKeysWith: { first, _ in first }) {
+            try Data(text.utf8).write(to: folder.appendingPathComponent(name))
+        }
+        let context = WKWebExtensionContext(for: try await WKWebExtension(resourceBaseURL: folder))
+        let profile = Profile(id: UUID())
+        defer { try? FileManager.default.removeItem(at: profile.folder) }
+        while !profile.extensions.finishedLoading { await Task.yield() }
+        try profile.extensions.debugAdopt(context)
+        defer { profile.extensions.unload(context.uniqueIdentifier) }
+        try await context.loadBackgroundContent()
+        try await body(try #require(context.value(forKey: "_backgroundWebView") as? WKWebView))
+    }
+
+    /// The claim WebKit holds on the background's process, once what it took for loading is let go.
+    private func claim(on background: WKWebView) async throws -> String? {
+        try await Task.sleep(for: .seconds(4))
+        #expect((WebKitPrivateAPI.webProcessIdentifier(of: background) ?? 0) > 0)
+        return background.value(forKey: "_processAssertionTypeForTesting") as? String
+    }
+
+    @Test func aWorkerKeepsTheForeground() async throws {
+        try await withBackground(#"{"service_worker":"background.js"}"#, files: ["background.js": "chrome.runtime.onMessage.addListener(() => {});"]) { background in
+            let claim = try await claim(on: background)
+            #expect(claim == "foreground")
+        }
+    }
+
+    @Test func aBackgroundPageLoadsAndKeepsTheForeground() async throws {
+        try await withBackground(#"{"scripts":["background.js"],"persistent":false}"#, files: ["background.js": "globalThis.ran = 'ran';"]) { background in
+            let ran = try await background.evaluateJavaScript("globalThis.ran") as? String
+            #expect(ran == "ran")
+            let claim = try await claim(on: background)
+            #expect(claim == "foreground")
+        }
     }
 }

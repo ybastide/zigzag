@@ -1826,6 +1826,14 @@ struct ExtensionUse {
 
 @available(macOS 15.4, *)
 extension ExtensionHost: WKWebExtensionControllerDelegate {
+    /// WebKit made an extension's background view, and claims the foreground for its process right after this returns.
+    /// With no process yet, that claim is lost and macOS runs the background at its lowest priority.
+    @objc(_webExtensionController:didCreateBackgroundWebView:forExtensionContext:)
+    func webExtensionController(_ controller: WKWebExtensionController, didCreateBackgroundWebView webView: WKWebView, forExtensionContext extensionContext: WKWebExtensionContext) {
+        // A script starts the process at once.
+        webView.evaluateJavaScript("0", completionHandler: nil)
+    }
+
     func webExtensionController(_ controller: WKWebExtensionController, openWindowsFor extensionContext: WKWebExtensionContext) -> [any WKWebExtensionWindow] {
         // The focused window first, as extensions expect; sign-in popups count too.
         // A browser window shows spaces of several profiles, so every profile's extensions have it, each seeing
