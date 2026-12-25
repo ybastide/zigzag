@@ -8,6 +8,7 @@ enum StayBehind {
     static func start() {
         guard ZigzagApplication.staysBehind else { return }
         if AppDelegate.isHostingTests {
+            keepWindowsOffScreen()
             keepWindowsClear()
             keepPictureInPictureOff()
         }
@@ -35,6 +36,32 @@ enum StayBehind {
         }
     }
 
+    /// A window a test puts off every screen keeps one point on the sharpest one, so it has that screen's scale and
+    /// draws frames. AppKit would bring it back onto the nearest screen, which can be a second display at another scale.
+    private static func keepWindowsOffScreen() {
+        let selector = #selector(NSWindow.constrainFrameRect(_:to:))
+        nonisolated(unsafe) var original: Constrain?
+        let block: @convention(block) (NSWindow, NSRect, NSScreen?) -> NSRect = { window, frame, screen in
+            MainActor.assumeIsolated {
+                edgePlace(for: frame, screens: NSScreen.screens.map { ($0.frame, $0.backingScaleFactor) })
+                    ?? original?(window, selector, frame, screen) ?? frame
+            }
+        }
+        original = replace(selector, with: block).map { unsafeBitCast($0, to: Constrain.self) }
+    }
+
+    /// `frame` with one point on the sharpest of `screens` and none on another; nil when it's on one already.
+    static func edgePlace(for frame: NSRect, screens: [(frame: NSRect, scale: CGFloat)]) -> NSRect? {
+        guard !screens.contains(where: { $0.frame.intersects(frame) }),
+              let sharpest = screens.max(by: { $0.scale < $1.scale })?.frame else { return nil }
+        let y = min(max(frame.minY, sharpest.minY), sharpest.maxY - 1), x = min(max(frame.minX, sharpest.minX), sharpest.maxX - 1)
+        let left = NSPoint(x: sharpest.minX - frame.width + 1, y: y), right = NSPoint(x: sharpest.maxX - 1, y: y)
+        let places = (frame.minX < sharpest.minX ? [left, right] : [right, left])
+            + [NSPoint(x: x, y: sharpest.minY - frame.height + 1), NSPoint(x: x, y: sharpest.maxY - 1)]
+        return places.lazy.map { NSRect(origin: $0, size: frame.size) }
+            .first { place in !screens.contains { $0.frame != sharpest && $0.frame.intersects(place) } }
+    }
+
     /// Orders a window in, clear (`keepWindowsClear`).
     private static var orderingIn: ((NSWindow, () -> Void) -> Void)?
 
@@ -46,6 +73,7 @@ enum StayBehind {
     private(set) static weak var madeKey: NSWindow?
 
     private typealias Plain = @convention(c) (NSWindow, Selector) -> Void
+    private typealias Constrain = @convention(c) (NSWindow, Selector, NSRect, NSScreen?) -> NSRect
     private typealias Order = @convention(c) (NSWindow, Selector, NSWindow.OrderingMode, Int) -> Void
     private typealias AddChild = @convention(c) (NSWindow, Selector, NSWindow, NSWindow.OrderingMode) -> Void
     private typealias SetAlpha = @convention(c) (NSWindow, Selector, CGFloat) -> Void

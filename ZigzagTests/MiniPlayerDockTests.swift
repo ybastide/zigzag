@@ -940,6 +940,8 @@ struct MiniPlayerDockTests {
             let controller = session.controller, root = controller.root
             let card = try #require(player.card)
             let window = try #require(root.window)
+            // The card keeps to the screen, so its window has to be on one.
+            window.setFrameOrigin(try #require(NSScreen.screens.first).visibleFrame.origin)
             controller.toggleBrowserSidebar(nil)
             root.layoutSubtreeIfNeeded()
             #expect(!root.chromeSidebarShown)
@@ -984,6 +986,8 @@ struct MiniPlayerDockTests {
             let controller = session.controller, root = controller.root
             let card = try #require(player.card)
             let window = try #require(root.window)
+            // The card keeps to the screen, so its window has to be on one.
+            window.setFrameOrigin(try #require(NSScreen.screens.first).visibleFrame.origin)
             controller.toggleBrowserSidebar(nil)
             root.layoutSubtreeIfNeeded()
             MiniPlayer.place = .corner(.bottomLeft)

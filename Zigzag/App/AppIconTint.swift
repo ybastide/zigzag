@@ -15,8 +15,10 @@ final class AppIconTint {
         }
     }
 
-    /// The icon's own hue: every colored pixel of the asset is this navy.
-    static let iconHue = Brand.navyHue
+    /// The icon's own two colors, as scripts/make_icon.swift draws them.
+    static let iconPlate = Tokens.Color.hex(0x1F4D3A)
+    static let iconRibbon = Tokens.Color.hex(0xF1E9D2)
+    static let iconHue = Double(iconPlate.usingColorSpace(.sRGB)?.hueComponent ?? 0)
 
     #if DEBUG
     /// For tests: hears each icon set instead of the real Dock (nil is the normal icon).
@@ -79,7 +81,7 @@ final class AppIconTint {
         return (owner as? SpaceTinted)?.tintSpace
     }
 
-    /// The hue for a space in whole degrees; nil for one that shows the brand navy.
+    /// The hue for a space in whole degrees; nil for one that shows the normal icon.
     static func hue(of space: SpaceInfo?) -> Int? {
         guard let hue = Brand.Theme.of(space).hue else { return nil }
         let degrees = Int((hue * 360).rounded()) % 360
@@ -144,7 +146,7 @@ final class AppIconTint {
         return image
     }
 
-    /// The color the icon's navy plate becomes: the space's accent, lifted for golds and oranges, which at the accent's
+    /// The color the icon's plate becomes: the space's accent, lifted for golds and oranges, which at the accent's
     /// own lightness read as olive and brown.
     static func plate(hue: Double) -> NSColor {
         let degrees = hue * 360
@@ -152,12 +154,12 @@ final class AppIconTint {
         return SpaceColor.shade(hue: hue, luminance: Brand.accentLuminance.light + 0.2 * warm, chroma: 0.16)
     }
 
-    /// The app icon in `hue`, at the Dock's largest size: its navy plate becomes `plate(hue:)`, its shadows and
-    /// highlights move with it in OKLab, and the pale ribbon keeps its lightness.
+    /// The app icon in `hue`, at the Dock's largest size: its plate becomes `plate(hue:)`, its shadows and
+    /// highlights move with it in OKLab, and the pale ribbon keeps its color.
     static func render(hue: Double, pixels: Int = 512) -> NSImage? {
         guard let icon = NSImage(named: NSImage.applicationIconName),
-              let navy = Brand.navy.usingColorSpace(.sRGB), let ribbon = Brand.ribbon.usingColorSpace(.sRGB),
-              let target = plate(hue: hue).usingColorSpace(.sRGB),
+              let plate = iconPlate.usingColorSpace(.sRGB), let ribbon = iconRibbon.usingColorSpace(.sRGB),
+              let target = Self.plate(hue: hue).usingColorSpace(.sRGB),
               let context = CGContext(data: nil, width: pixels, height: pixels, bitsPerComponent: 8, bytesPerRow: pixels * 4,
                                       space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
               let data = context.data else { return nil }
@@ -166,18 +168,18 @@ final class AppIconTint {
         NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
         icon.draw(in: NSRect(x: 0, y: 0, width: pixels, height: pixels))
         NSGraphicsContext.restoreGraphicsState()
-        let from = IconLab(navy), to = IconLab(target), light = IconLab(ribbon).l
+        let from = IconLab(plate), to = IconLab(target), light = IconLab(ribbon).l
         let turn = to.hue - from.hue, chromaScale = to.chroma / max(from.chroma, 0.001)
         let bytes = data.bindMemory(to: UInt8.self, capacity: pixels * pixels * 4)
         for i in stride(from: 0, to: pixels * pixels * 4, by: 4) {
             let a = Double(bytes[i + 3])
             guard a > 0 else { continue }
             var lab = IconLab(r: Double(bytes[i]) / a, g: Double(bytes[i + 1]) / a, b: Double(bytes[i + 2]) / a)
-            // 1 at the plate's navy and darker, 0 at the ribbon's pale.
+            // 1 at the plate's color and darker, 0 at the ribbon's pale.
             let weight = min(1, max(0, (light - lab.l) / (light - from.l)))
-            let chroma = lab.chroma * (1 + (chromaScale - 1) * weight)
-            let h = lab.hue + turn
-            lab = IconLab(l: lab.l + (to.l - from.l) * weight, a: chroma * cos(h), b: chroma * sin(h))
+            let chroma = lab.chroma * chromaScale, h = lab.hue + turn
+            lab = IconLab(l: lab.l + (to.l - from.l) * weight, a: lab.a + (chroma * cos(h) - lab.a) * weight,
+                          b: lab.b + (chroma * sin(h) - lab.b) * weight)
             let (r, g, b) = lab.rgb
             bytes[i] = UInt8((min(1, max(0, r)) * a).rounded())
             bytes[i + 1] = UInt8((min(1, max(0, g)) * a).rounded())

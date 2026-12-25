@@ -178,7 +178,7 @@ struct SpaceSwipeShots {
         return try #require(Library.shared.space(space.id))
     }
 
-    @Test(arguments: 0..<14)
+    @Test(.enabled(if: CGPreflightScreenCaptureAccess(), "Takes pictures with screencapture: needs Screen Recording"), arguments: 0..<14)
     func aSwipeIsOneSurface(_ index: Int) throws {
         guard !Tokens.Motion.reduceMotion else { return }
         let favored = index >= Self.cases.count
@@ -359,7 +359,7 @@ struct SpaceSwipeShots {
     /// Back and forth over halfway, nothing in the sidebar's row of buttons or its bottom bar jumps: each frame differs
     /// from the one before by no more than the fingers' step brings, and the same place looks the same either way
     /// (#649). The address slides with its space, as the rows do, so it's not among them.
-    @Test(arguments: [6, 7])
+    @Test(.enabled(if: CGPreflightScreenCaptureAccess(), "Takes pictures with screencapture: needs Screen Recording"), arguments: [6, 7])
     func crossingHalfwayNeverJumps(_ index: Int) throws {
         guard !Tokens.Motion.reduceMotion else { return }
         let (label, a, b) = Self.cases[index]
@@ -2014,7 +2014,7 @@ struct SpaceSwipeHandOver {
         }
     }
 
-    @Test(arguments: ProcessInfo.processInfo.environment["ZZ_ONE"].flatMap(Int.init).map { [$0] } ?? Array(0..<4))
+    @Test(.enabled(if: CGPreflightScreenCaptureAccess(), "Takes pictures with screencapture: needs Screen Recording"), arguments: ProcessInfo.processInfo.environment["ZZ_ONE"].flatMap(Int.init).map { [$0] } ?? Array(0..<4))
     func lettingGoHandsOverWithNoStep(_ index: Int) async throws {
         guard !Tokens.Motion.reduceMotion else { return }
         let test = Self.cases[index]
