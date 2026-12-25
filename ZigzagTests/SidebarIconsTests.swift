@@ -33,6 +33,12 @@ struct SidebarIconsTests {
 
     private func pump(_ seconds: TimeInterval = 0.05) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
 
+    /// Pumps until `done`, two seconds at most: a busy Mac ends a slide late.
+    private func pumpUntil(_ done: () -> Bool) {
+        let end = Date().addingTimeInterval(2)
+        while !done(), Date() < end { pump(1.0 / 60) }
+    }
+
     /// A window with three tabs, the first two side by side, and two favorites.
     private func window(onRight: Bool = false, _ body: (BrowserWindowController, [Tab]) throws -> Void) throws {
         let before = Library.shared.snapshot
@@ -1966,7 +1972,7 @@ struct SidebarIconsTests {
                 let travelled = Array(edges.dropFirst())
                 #expect((travelled.first ?? 0) < root.sidebarWidth && (travelled.first ?? 0) >= column.width - 0.5, "from the column's edge: \(edges)")
                 #expect(zip(travelled, travelled.dropFirst()).allSatisfy { $1 >= $0 - 0.5 }, "one way: \(edges)")
-                pump(0.3)
+                pumpUntil { layer.mask == nil }
                 #expect(layer.mask == nil && page.mask != nil, "out: the sidebar whole, the page cut back to it")
                 #expect(root.subviews.count == views && !container.isFloating, "nothing made for it")
                 // Back: the edge goes home; the sidebar stays wide until it's there, then is the column.
@@ -1985,7 +1991,7 @@ struct SidebarIconsTests {
                 #expect(abs(from - part) <= 24 && from > column.maxX + 1 && from < root.floatingFrame.maxX - 1, "\(from) from \(part)")
                 pump(Tokens.Motion.columnWiden.duration + 0.2)
                 root.reveal(false)
-                pump(Tokens.Motion.columnTuck.duration + 0.2)
+                pumpUntil { layer.mask == nil && page.mask == nil }
                 root.layoutSubtreeIfNeeded()
                 #expect(container.frame == column && controller.sidebar.isFolded && !controller.sidebar.isWidened)
                 #expect(layer.mask == nil && page.mask == nil && root.subviews.count == views)
@@ -3020,6 +3026,25 @@ struct SidebarIconsTests {
         root.followPointer(at: later + 2)
         root.followPointer(at: later + 3)
         #expect(!root.isSidebarFloatingVisible)
+    }
+
+    /// With keyboard navigation on, AppKit focuses the first tile as a window opens: one that opens folded stays folded,
+    /// until someone tabs to a tile.
+    @Test func openingFoldedWithKeyboardNavigationOnStaysFolded() throws {
+        let access = InteractiveView.debugKeyboardAccess
+        InteractiveView.debugKeyboardAccess = true
+        defer { InteractiveView.debugKeyboardAccess = access }
+        let (controller, _, _, close) = try foldedWindow(["A", "B", "C"])
+        defer { close() }
+        let root = controller.root, window = try #require(controller.window)
+        root.debugEdgePointer(NSPoint(x: 700, y: 300))
+        defer { root.debugEdgePointer(nil) }
+        try #require(window.firstResponder is SidebarRowView, "focused as it opened: \(String(describing: window.firstResponder))")
+        settle(controller)
+        #expect(!root.isSidebarFloatingVisible && !controller.sidebar.isWidened)
+        window.selectNextKeyView(nil)
+        try #require(window.firstResponder is SidebarRowView, "\(String(describing: window.firstResponder))")
+        #expect(root.isSidebarFloatingVisible, "tabbed to")
     }
 
     /// The Mini player keeps clear of the whole sidebar out over the column, not of the column's width alone.

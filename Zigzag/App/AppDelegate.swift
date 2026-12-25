@@ -113,6 +113,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if Self.isHostingTests {
             TestStores.removeLeftovers()
             TestHostSound.install()
+            StayBehind.useStandardSettings()
         }
         #endif
         guard !Self.isHostingTests else { return }
