@@ -3233,27 +3233,27 @@
 				LastUpgradeCheck = 1600;
 				TargetAttributes = {
 					19FD92FF5E7C2232EBC622F1 = {
-						DevelopmentTeam = 432GL3WKY2;
+						DevelopmentTeam = Q8YV24TK5X;
 						ProvisioningStyle = Automatic;
 					};
 					1C41F196FFE2F1238082669C = {
-						DevelopmentTeam = 432GL3WKY2;
+						DevelopmentTeam = Q8YV24TK5X;
 						ProvisioningStyle = Automatic;
 					};
 					3D3A95133F5DF0D4AC291409 = {
-						DevelopmentTeam = 432GL3WKY2;
+						DevelopmentTeam = Q8YV24TK5X;
 						ProvisioningStyle = Automatic;
 					};
 					7B20DF79A55EC333E369CB03 = {
-						DevelopmentTeam = 432GL3WKY2;
+						DevelopmentTeam = Q8YV24TK5X;
 						ProvisioningStyle = Automatic;
 					};
 					ADB65228F05506D22DD1987E = {
-						DevelopmentTeam = 432GL3WKY2;
+						DevelopmentTeam = Q8YV24TK5X;
 						ProvisioningStyle = Automatic;
 					};
 					D49C8D1BA44BF4566994E248 = {
-						DevelopmentTeam = 432GL3WKY2;
+						DevelopmentTeam = Q8YV24TK5X;
 						ProvisioningStyle = Automatic;
 					};
 				};
@@ -4432,7 +4432,7 @@
 				CURRENT_PROJECT_VERSION = 228;
 				DEAD_CODE_STRIPPING = YES;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
-				DEVELOPMENT_TEAM = 432GL3WKY2;
+				DEVELOPMENT_TEAM = Q8YV24TK5X;
 				ENABLE_HARDENED_RUNTIME = YES;
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -4573,7 +4573,7 @@
 				CURRENT_PROJECT_VERSION = 228;
 				DEAD_CODE_STRIPPING = YES;
 				DEBUG_INFORMATION_FORMAT = dwarf;
-				DEVELOPMENT_TEAM = 432GL3WKY2;
+				DEVELOPMENT_TEAM = Q8YV24TK5X;
 				ENABLE_HARDENED_RUNTIME = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;

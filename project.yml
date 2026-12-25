@@ -26,7 +26,7 @@ settings:
     ENABLE_HARDENED_RUNTIME: YES
     DEAD_CODE_STRIPPING: YES
     CODE_SIGN_STYLE: Manual
-    DEVELOPMENT_TEAM: 432GL3WKY2
+    DEVELOPMENT_TEAM: Q8YV24TK5X
     # Every word Zigzag says is in Resources/Localizable.xcstrings (and the permission prompts in InfoPlist.xcstrings):
     # the compiler lists each String(localized:) it finds, so the catalog can be kept in step with the code.
     SWIFT_EMIT_LOC_STRINGS: YES
