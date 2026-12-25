@@ -80,7 +80,7 @@ struct AppIconTintTests {
         #expect(AppIconTint.hue(of: SpaceInfo(name: "Fern", color: .fern)) != nil)
     }
 
-    @Test func theIconsNavyBecomesTheSpacesAccent() throws {
+    @Test func theIconsPlateBecomesTheSpacesAccent() throws {
         for degrees in [20, 45, 140, 330] {
             let image = try #require(AppIconTint.render(hue: Double(degrees) / 360))
             let plate = try #require(AppIconTint.plate(hue: Double(degrees) / 360).usingColorSpace(.sRGB))
@@ -90,6 +90,17 @@ struct AppIconTintTests {
         let original = try #require(NSImage(named: NSImage.applicationIconName))
         let own = try meanHue(original)
         #expect(distance(own, AppIconTint.iconHue * 360) < 20, "\(own)")
+    }
+
+    @Test func theRibbonKeepsItsColor() throws {
+        let ribbon = try #require(AppIconTint.iconRibbon.usingColorSpace(.sRGB))
+        for degrees in [20, 140, 270, 330] {
+            let image = try #require(AppIconTint.render(hue: Double(degrees) / 360))
+            let rep = NSBitmapImageRep(cgImage: try #require(image.cgImage(forProposedRect: nil, context: nil, hints: nil)))
+            let middle = try #require(rep.colorAt(x: rep.pixelsWide / 2, y: rep.pixelsHigh / 2)?.usingColorSpace(.sRGB))
+            #expect(abs(middle.saturationComponent - ribbon.saturationComponent) < 0.1, "\(degrees): \(middle)")
+            #expect(distance(Double(middle.hueComponent) * 360, Double(ribbon.hueComponent) * 360) < 25, "\(degrees): \(middle)")
+        }
     }
 
     @Test func goldsAndOrangesAreLiftedOutOfOliveAndBrown() throws {
