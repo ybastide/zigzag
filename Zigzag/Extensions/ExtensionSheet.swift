@@ -363,8 +363,11 @@ extension ExtensionSheet {
             cancel: String(localized: "Cancel", comment: "Button that closes a sheet without doing anything."))
         guard prepared.fromFile else { return content }
         var lines: [String] = []
-        // The Chrome Web Store has nothing to do with a Firefox package.
-        if prepared.kind != .firefox {
+        // The Chrome Web Store has nothing to do with a Firefox package, and Mozilla's signature isn't checked.
+        if prepared.kind == .firefox {
+            lines.append(String(localized: "This file’s origin can’t be verified. Add it only if you trust where it came from.",
+                                comment: "In the sheet before adding a Firefox extension from an .xpi file."))
+        } else {
             content.subtitle = String(localized: "Chrome extension from a file, version \(prepared.version)",
                                       comment: "Under the title of the sheet that asks before adding a Chrome extension from a .crx file.")
             lines.append(prepared.isStoreSigned

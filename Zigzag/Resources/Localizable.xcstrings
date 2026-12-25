@@ -71172,6 +71172,89 @@
         }
       }
     },
+    "This file’s origin can’t be verified. Add it only if you trust where it came from." : {
+      "comment" : "In the sheet before adding a Firefox extension from an .xpi file.",
+      "localizations" : {
+        "de" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Die Herkunft dieser Datei lässt sich nicht überprüfen. Füge sie nur hinzu, wenn du ihrer Herkunft vertraust."
+          }
+        },
+        "es" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No se puede verificar el origen de este archivo. Añádelo solo si confías en su origen."
+          }
+        },
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "L’origine de ce fichier ne peut pas être vérifiée. Ne l’ajoutez que si vous faites confiance à sa provenance."
+          }
+        },
+        "it" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "L’origine di questo file non può essere verificata. Aggiungilo solo se ti fidi della sua provenienza."
+          }
+        },
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このファイルの入手元は確認できません。入手元が信頼できる場合にのみ追加してください。"
+          }
+        },
+        "ko" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "이 파일의 출처를 확인할 수 없습니다. 출처를 신뢰할 수 있을 때만 추가하세요."
+          }
+        },
+        "nl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "De herkomst van dit bestand kan niet worden geverifieerd. Voeg het alleen toe als je de herkomst vertrouwt."
+          }
+        },
+        "pl" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Nie można zweryfikować pochodzenia tego pliku. Dodaj go tylko, jeśli ufasz jego źródłu."
+          }
+        },
+        "pt-BR" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Não é possível verificar a origem deste arquivo. Adicione-o só se você confiar na origem dele."
+          }
+        },
+        "ru" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Происхождение этого файла невозможно проверить. Добавляйте его, только если доверяете источнику."
+          }
+        },
+        "tr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Bu dosyanın kaynağı doğrulanamıyor. Yalnızca nereden geldiğine güveniyorsanız ekleyin."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法验证这个文件的来源。只有在信任它的来源时才添加。"
+          }
+        },
+        "zh-Hant" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "無法驗證這個檔案的來源。只有在信任它的來源時才加入。"
+          }
+        }
+      }
+    },
     "It replaces the version installed now: %@ → %@." : {
       "comment" : "In the sheet before adding a .crx file of an extension already installed. The placeholders are the installed version and the file's, like “2.1 → 1.9”.",
       "localizations" : {

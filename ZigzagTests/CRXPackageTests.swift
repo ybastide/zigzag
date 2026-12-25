@@ -325,10 +325,11 @@ struct CRXFileInstallTests {
         guard case .success(let picked) = await ExtensionStore.prepareInstallXPI(at: url) else {
             Issue.record("the .xpi didn't prepare"); return
         }
-        // Its sheet says what it is, and nothing about the Chrome Web Store.
+        // Its sheet says what it is and to trust where it came from, and nothing about the Chrome Web Store.
+        let warning = "This file’s origin can’t be verified. Add it only if you trust where it came from."
         let sheet = ExtensionSheet.content(for: picked, installedVersion: nil)
-        #expect(sheet.subtitle == "Firefox extension, version 1.0" && sheet.note == nil && !sheet.returnConfirms)
-        #expect(ExtensionSheet.content(for: picked, installedVersion: "0.9").note == "It replaces the version installed now: 0.9 → 1.0.")
+        #expect(sheet.subtitle == "Firefox extension, version 1.0" && sheet.note == warning && !sheet.returnConfirms)
+        #expect(ExtensionSheet.content(for: picked, installedVersion: "0.9").note == warning + " It replaces the version installed now: 0.9 → 1.0.")
         _ = await ExtensionStore.finishInstall(picked, in: work.profile)
         #expect(ExtensionStore.staysOnThisMac(picked.id))
         #expect(SettingsView.packageKindDetail(picked.id) == ["Firefox"])

@@ -34,7 +34,7 @@
   Test: CRXFileInstallTests.aCRXFileInstallsUnderItsKeysIDAndIsntUpdatedFromTheStore
 - A .crx's sheet → says it isn't from the Chrome Web Store (or, signed by the store, that Zigzag won't update it from there) above the usual permission list; Add is never the default, Return does nothing, Escape cancels.
   Test: CRXFileInstallTests.aCRXFileInstallsUnderItsKeysIDAndIsntUpdatedFromTheStore
-- A picked .xpi's sheet → says it's a Firefox extension and nothing about the Chrome Web Store; Add isn't the default there either.
+- A picked .xpi's sheet → says it's a Firefox extension whose origin can't be verified, to add only if you trust where it came from, and nothing about the Chrome Web Store; Add isn't the default there either.
   Test: CRXFileInstallTests.aFileInstallStaysOnThisMacForSync
 - A damaged or changed .crx, an old CRX2 one, or a file that isn't a package → not installed, and a notice says which.
   Test: CRXFileInstallTests.aBrokenOrTamperedCRXFileIsRefusedAndSaysWhy
