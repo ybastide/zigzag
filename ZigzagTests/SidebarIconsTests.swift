@@ -3523,6 +3523,8 @@ struct SidebarIconsTests {
                 defer { root.debugEdgePointer(nil) }
                 let mark = try #require(favorite ? Library.shared.favorites(in: Library.shared.profileID(ofSpace: space)).last : pin)
                 let tile = try #require((favorite ? sidebar.favorites : sidebar.pinnedTiles).tile(for: mark.id) as? FavoriteTile)
+                // Focus counts only in a window that shows.
+                controller.window?.orderFront(nil)
                 try #require(sidebar.isFolded && !root.isSidebarFloatingVisible)
                 tile.keyboardFocusChanged?(true)
                 #expect(root.isSidebarFloatingVisible, "at once")
