@@ -122,7 +122,7 @@
           // writing it calls this again.
           const parts = text.data.split(removed.name);
           if (parts.length > 1 && parts.some((part) => part.includes('Chrome'))) {
-            text.data = parts.map((part) => part.replace(/Chrome/g, 'Zigzag')).join(removed.name);
+            text.data = parts.map((part) => part.replace(/Chrome/g, 'Lacet')).join(removed.name);
           }
         }
       }
