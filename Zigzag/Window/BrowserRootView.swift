@@ -110,26 +110,48 @@ final class SidebarContainer: NSView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
 
     private var backdrop: CALayer?
     private let dropRing = CALayer()
 
     // MARK: Dropping links and files
 
-    /// The links and files a drag from another app carries, the ones Zigzag opens: shared with the page area.
+    /// The links and files a drag carries, from another app or out of a page, the ones Zigzag opens: shared with the
+    /// page area.
     static func droppedURLs(_ info: NSDraggingInfo) -> [URL] {
         let board = info.draggingPasteboard
-        // A tab being moved inside Zigzag is its own kind of drag, handled by the list.
-        if let source = info.draggingSource as? NSView, source.window?.windowController is BrowserWindowController { return [] }
+        let page = info.draggingSource as? WKWebView
+        // A download or a capture dragged out of a browser window is a file for another app.
+        if page == nil, let source = info.draggingSource as? NSView, source.window?.windowController is BrowserWindowController { return [] }
+        // A page can name any address in its drag: a file only when it's a file itself.
+        let takesFiles = page.map { $0.url?.isFileURL == true } ?? true
         if let urls = board.readObjects(forClasses: [NSURL.self], options: nil) as? [URL], !urls.isEmpty {
-            return urls.filter { ["http", "https", "file"].contains($0.scheme?.lowercased() ?? "") }
+            return urls.filter { url in
+                let scheme = url.scheme?.lowercased() ?? ""
+                return ["http", "https"].contains(scheme) || (scheme == "file" && takesFiles)
+            }
         }
-        if let text = board.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines),
-           let url = URL(string: text), ["http", "https"].contains(url.scheme?.lowercased() ?? ""), url.host() != nil {
+        return droppedLinks(in: board.string(forType: .string) ?? "")
+    }
+
+    /// The links in dropped text: a list of them, one a line; an address with spaces in its path; or the link the text
+    /// begins with.
+    static func droppedLinks(in text: String) -> [URL] {
+        if let links = LinkList.links(in: text) { return links.map { $0.url } }
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        func link(_ url: URL?) -> [URL] {
+            guard let url, ["http", "https"].contains(url.scheme?.lowercased() ?? ""), url.host() != nil else { return [] }
             return [url]
         }
-        return []
+        guard let first = text.split(whereSeparator: \.isWhitespace).first else { return [] }
+        // Past the space there's more of a path or a file's ending: one address, as the command bar takes it.
+        if first.endIndex < text.endIndex, !text.contains(where: \.isNewline),
+           text[first.endIndex...].range(of: #"/|\.[A-Za-z0-9]{1,5}$"#, options: .regularExpression) != nil,
+           let whole = CommandRanker.destination(from: text) {
+            return link(whole.url)
+        }
+        return link(URL(string: String(first)))
     }
 
     private func showDropRing(_ on: Bool) { Self.showDropRing(dropRing, on, around: bounds.insetBy(dx: 4, dy: 4), in: self) }
@@ -139,7 +161,7 @@ final class SidebarContainer: NSView {
         Tokens.Motion.withoutAnimation {
             ring.frame = frame
             ring.cornerRadius = Tokens.Radius.card
-            ring.borderColor = view.cgColor(Tokens.Color.accent)
+            ring.borderColor = view.cgColor(Brand.Theme.for(view).accent)
         }
         // In and out from wherever it is, so it fades away too instead of vanishing.
         let fade = CABasicAnimation(keyPath: "opacity")
@@ -725,7 +747,8 @@ final class BrowserRootView: SpaceFrameView {
     func restingPicture(of tab: Tab, split: (panes: [Tab], shape: TileShape)?, focused: Tab?, order: [Tab], drawsStrips: Bool = true) -> PagePicture.Resting? {
         let area = cardFrame
         guard area.width > 0, area.height > 0 else { return nil }
-        let look = Library.shared.space(tab.spaceID)?.windowAppearance ?? effectiveAppearance
+        // A private window is dark whatever its space is.
+        let look = (tab.isPrivate ? nil : Library.shared.space(tab.spaceID)?.windowAppearance) ?? effectiveAppearance
         func local(_ r: NSRect) -> CGRect { r.offsetBy(dx: -area.minX, dy: -area.minY) }
         let panes = restingPanes(split, focused: focused)
         guard !panes.isEmpty else {
@@ -1422,6 +1445,7 @@ final class BrowserRootView: SpaceFrameView {
         paneCards.prefix(after).forEach { leavingCards.remove(ObjectIdentifier($0)) }
         // A new group starts with every bar there.
         barOffset = 0
+        barBounce = 0
         paneBarOffsets = Array(repeating: 0, count: after)
         // Like the sidebar, a split moves the window's layout: it animates from the keyboard too.
         // Under a space swipe's picture the panes take their places at once: one still on its way to its half would
@@ -1489,6 +1513,12 @@ final class BrowserRootView: SpaceFrameView {
         return area.insetBy(dx: dx, dy: dy)
     }
 
+    /// Whether `page` is in a pane under the one enlarged over it.
+    func isUnderZoom(_ page: NSView) -> Bool {
+        guard let zoomedPane else { return false }
+        return paneCards.indices.contains { $0 != zoomedPane && page.isDescendant(of: paneCards[$0]) }
+    }
+
     /// Enlarges the pane at `index` over the rest (nil: puts it back), growing out of its place and settling back
     /// into it; with Reduce Motion, a crossfade.
     func setZoomedPane(_ index: Int?, animated: Bool) {
@@ -1496,6 +1526,7 @@ final class BrowserRootView: SpaceFrameView {
         guard index != zoomedPane else { return }
         let old = zoomedPane
         zoomedPane = index
+        SharedQuestion.pageMoved()
         let cards = paneCards
         if let index {
             if zoomScrim.superview !== self { addSubview(zoomScrim) }
@@ -1588,11 +1619,20 @@ final class BrowserRootView: SpaceFrameView {
     var autohidesBar = false {
         didSet {
             guard autohidesBar != oldValue else { return }
-            if !autohidesBar { setBarOffset(0, animated: false) }
+            if !autohidesBar { setBarOffset(0, animated: false); barBounce = 0 }
         }
     }
     /// How far Autohide has moved the bar up with the page: 0 there, `maxBarOffset` away (#359).
     private(set) var barOffset: CGFloat = 0
+    /// How far below its place the bar is, going down with a page pulled past its top (#1059). Only it and the
+    /// Bookmarks Bar move: the page's own pull is what it goes with.
+    var barBounce: CGFloat = 0 {
+        didSet {
+            guard barBounce != oldValue else { return }
+            placeTopBar()
+            if bookmarksBarShown { placeBookmarksBar() }
+        }
+    }
     /// In a split, each pane's own offset, in the panes' order.
     private(set) var paneBarOffsets: [CGFloat] = []
     var autohidePaneCount: Int { max(1, tiles?.regions.count ?? 1) }
@@ -1607,7 +1647,7 @@ final class BrowserRootView: SpaceFrameView {
         return maxBarOffset > 0 && barOffset >= maxBarOffset - 0.5
     }
     /// The top of the bar as it is drawn now: its usual top less how far it has travelled out.
-    var barTop: CGFloat { topBarFrame.minY - barOffset }
+    var barTop: CGFloat { topBarFrame.minY - barOffset + barBounce }
     /// The bar is on screen: there, even if Autohide has begun to take it out.
     var barOnScreen: Bool { chromeBarShown && !barPutAway }
     var showsTopBar = false {
@@ -1689,8 +1729,8 @@ final class BrowserRootView: SpaceFrameView {
     /// bar) and the bar above it.
     private let tileHandles = PassthroughView()
     /// The middle, shown while a divider comes near it: letting go snaps the line there (#316).
-    private let snapGuideColumn = TileSnapGuide(color: Tokens.Color.accent)
-    private let snapGuideRow = TileSnapGuide(color: Tokens.Color.accent)
+    private let snapGuideColumn = TileSnapGuide()
+    private let snapGuideRow = TileSnapGuide()
     /// Glow on the sidebar edge while a question waits that this window can't show.
     private let attentionEdge = AttentionEdge()
     /// The sidebar toggle in the title bar while the sidebar is hidden and touch is in use (`TouchSidebarGrabber`).
@@ -1701,6 +1741,8 @@ final class BrowserRootView: SpaceFrameView {
     /// An extension's side panel, docked right of the page while open.
     let sidePanel = ExtensionSidePanelView()
     private(set) var showsSidePanel = false
+    /// While the page glides back over the room a side panel had.
+    private var sidePanelCloses = false
 
     /// The panel is in its place, or gone, at once; the page glides to make room for it or take it back.
     func setSidePanelShown(_ shown: Bool) {
@@ -1712,8 +1754,13 @@ final class BrowserRootView: SpaceFrameView {
             sidePanel.layoutSubtreeIfNeeded()
         }
         guard changes else { return }
+        sidePanelCloses = !shown
         needsLayout = true
-        Tokens.Motion.animate(Tokens.Motion.snappy, evenFromKeyboard: true, moves: true) { self.layoutSubtreeIfNeeded() }
+        Tokens.Motion.animate(Tokens.Motion.snappy, evenFromKeyboard: true, moves: true, { self.layoutSubtreeIfNeeded() }, completion: { [weak self] in
+            guard let self, self.sidePanelCloses, !self.showsSidePanel else { return }
+            self.sidePanelCloses = false
+            self.refreshGlassFrame()
+        })
     }
 
     /// The sidebar docked along the window's edge, whole or folded to its column of icons (#737).
@@ -1799,12 +1846,16 @@ final class BrowserRootView: SpaceFrameView {
     var onSidebarWidthChange: ((CGFloat) -> Void)?
     /// The width when a drag on the sidebar's edge began, kept if the drag closes it.
     private var widthBeforeDrag: CGFloat = Tokens.Metric.sidebarMinWidth
+    /// The form when it began: one it ends closed in becomes the closed form, not one it only passed.
+    private var formBeforeDrag: SidebarForm?
     /// Through the whole drag, closed or not, so it can be dragged back out.
     private var isDraggingSidebarEdge = false
 
     /// Let go of the sidebar's edge, or found let go of (`followPointer`).
     private func endEdgeDrag() {
         isDraggingSidebarEdge = false
+        if let formBeforeDrag, sidebarForm != .full, sidebarForm != formBeforeDrag { Self.closedForm = sidebarForm }
+        formBeforeDrag = nil
         saveSidebarWidth()
         needsLayout = true
         onSidebarWidthChange?(sidebarWidth)
@@ -1813,6 +1864,7 @@ final class BrowserRootView: SpaceFrameView {
     private var trackingArea: NSTrackingArea?
     private var borderlessToken: NSObjectProtocol?
     private var shortFloatingToken: NSObjectProtocol?
+    private var sidebarSizeToken: NSObjectProtocol?
     /// Testing: keeps the floating sidebar open.
     var holdReveal = false
     /// Also keeps it open: a panel that came out of it (the site panel, downloads, the space editor) is still showing.
@@ -1951,6 +2003,10 @@ final class BrowserRootView: SpaceFrameView {
         shortFloatingToken = NotificationCenter.default.addObserver(forName: Self.shortFloatingChanged, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.needsLayout = true }
         }
+        // Settings › Sidebar › Sidebar size: folded, the column takes its new width and the page starts there.
+        sidebarSizeToken = NotificationCenter.default.addObserver(forName: Tokens.Sidebar.sizeChanged, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.needsLayout = true }
+        }
         for name in [NSMenu.didBeginTrackingNotification, NSMenu.didEndTrackingNotification] {
             menuTrackingTokens.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { [weak self] note in
                 nonisolated(unsafe) let menu = note.object as? NSMenu
@@ -1964,7 +2020,9 @@ final class BrowserRootView: SpaceFrameView {
         resizeHandle.willPress = { [weak self] in self?.layoutSubtreeIfNeeded() }
         resizeHandle.onBegin = { [weak self] in
             guard let self else { return }
-            self.widthBeforeDrag = self.sidebarWidth
+            // The width you chose, which a narrow window may be showing less of.
+            self.widthBeforeDrag = self.preferredSidebarWidth
+            self.formBeforeDrag = self.sidebarForm
             self.isDraggingSidebarEdge = true
         }
         resizeHandle.onDrag = { [weak self] point, _ in
@@ -1986,7 +2044,7 @@ final class BrowserRootView: SpaceFrameView {
             let form = Self.dragForm(at: x)
             if form != .full {
                 if self.sidebarForm == .full { self.sidebarWidth = self.widthBeforeDrag }
-                self.chooseSidebarForm(form, animated: true)
+                self.setSidebarForm(form, animated: true)
                 return
             }
             if self.sidebarForm != .full {
@@ -2474,7 +2532,7 @@ final class BrowserRootView: SpaceFrameView {
         grabberLightsMaxX = lightsMinX.map { $0 + sidebar.trafficLightsWidth }
         grabber.onRight = sidebarOnRight
         // Light or dark as the page's top is, so it reads as that page's title bar.
-        grabber.appearance = PageBar.inkAppearance(on: pageColor).flatMap(NSAppearance.init(named:))
+        grabber.appearance = PageBar.ink(on: pageColor, in: effectiveAppearance)
     }
 
     /// Shows or hides the grabber as `TouchSidebarGrabber.shows` says: in the top strip, or with the lights while
@@ -2565,8 +2623,14 @@ final class BrowserRootView: SpaceFrameView {
 
     private let pageDropRing = CALayer()
 
+    /// What a drag brings to the page area: a link let go beside the page it came out of stays there.
+    private func droppedURLs(_ sender: NSDraggingInfo) -> [URL] {
+        if let page = sender.draggingSource as? WKWebView, page.window === window { return [] }
+        return SidebarContainer.droppedURLs(sender)
+    }
+
     override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
-        guard !SidebarContainer.droppedURLs(sender).isEmpty else { return [] }
+        guard !droppedURLs(sender).isEmpty else { return [] }
         SidebarContainer.showDropRing(pageDropRing, true, around: cardFrame.insetBy(dx: 4, dy: 4), in: self)
         return .copy
     }
@@ -2577,7 +2641,7 @@ final class BrowserRootView: SpaceFrameView {
 
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
         SidebarContainer.showDropRing(pageDropRing, false, around: cardFrame.insetBy(dx: 4, dy: 4), in: self)
-        return SidebarContainer.open(SidebarContainer.droppedURLs(sender), in: window)
+        return SidebarContainer.open(droppedURLs(sender), in: window)
     }
 
     override var mouseDownCanMoveWindow: Bool { true }
@@ -2668,6 +2732,7 @@ final class BrowserRootView: SpaceFrameView {
     private var topBarPlacementFrame: NSRect {
         var frame = topBarFrame
         if barOffset > 0 { frame.origin.y -= barOffset }
+        frame.origin.y += barBounce
         return frame
     }
 
@@ -2740,7 +2805,7 @@ final class BrowserRootView: SpaceFrameView {
     /// column of what leads the row above, and its » ending where that row's last button does. The column is the
     /// one the bar above the page would have, whether it's there or not, so turning it on moves the chips down only.
     private func placeBookmarksBar() {
-        let frame = bookmarksBarFrame
+        let frame = bookmarksBarFrame.offsetBy(dx: 0, dy: barBounce)
         bookmarksBar.frame = frame
         let underBar = showsTopBar && !isImmersive
         bookmarksBar.rowCenter = underBar ? BookmarksBarView.chipHeight / 2 : BookmarksBarView.heightAlone / 2
@@ -2756,13 +2821,21 @@ final class BrowserRootView: SpaceFrameView {
         if underBar, topBar.trafficLightsWidth > 0 || lightsLead {
             bookmarksBar.iconStart = lightsX - frame.minX
         } else if underBar, let mid = topBar.leadingControlMidX {
-            bookmarksBar.iconStart = topBarFrame.minX + mid - icon / 2 - frame.minX
+            bookmarksBar.iconStart = topBar.frame.minX + mid - icon / 2 - frame.minX
         } else if lightsLead {
             bookmarksBar.iconStart = lightsX - frame.minX
         } else {
             bookmarksBar.iconStart = insets.leading + button / 2 - icon / 2
         }
-        bookmarksBar.trailingInset = underBar ? max(0, topBar.trailingInset - (topBarFrame.maxX - frame.maxX)) : insets.trailing
+        bookmarksBar.trailingInset = underBar ? max(0, topBar.trailingInset - (topBar.frame.maxX - frame.maxX)) : insets.trailing
+    }
+
+    /// The bookmarks go with the page under them as the sidebar comes, goes or changes sides, from where they were
+    /// (`BookmarksBarView.places`).
+    private func slideBookmarks(from old: [ObjectIdentifier: NSRect], curve: Tokens.Motion.Curve) {
+        guard bookmarksBarShown else { return }
+        Tokens.Motion.withoutAnimation { placeBookmarksBar() }
+        bookmarksBar.slide(from: old, curve: curve)
     }
 
     /// The Bookmarks Bar's row: across the page's width, from the window's top (or the bar's foot) to the page.
@@ -2884,14 +2957,17 @@ final class BrowserRootView: SpaceFrameView {
     }
     private func barColor(over pageColor: NSColor?) -> NSColor? {
         if let pageColor, pageColor.alphaComponent > 0.01 { return pageColor }
-        return topBarInset > 0 ? Tokens.Color.cardBackground : nil
+        // For the look it's in now, so a change from light to dark is a change of color to what draws on it.
+        return topBarInset > 0 ? Tokens.Color.cardBackground.resolved(in: effectiveAppearance) : nil
     }
 
     /// The bar's color for its ink and fills, and its own ground while it comes down over a page in The Whole Screen:
     /// the page's own color where it has a solid one, as Zigzag Mini's bar (`PageBar`), else the card's.
     private func refreshBarPaint() {
+        topBar.look = effectiveAppearance
+        bookmarksBar.look = effectiveAppearance
         if isImmersive {
-            let ground = pageColor.flatMap { $0.alphaComponent > 0.99 ? $0 : nil } ?? Tokens.Color.cardBackground
+            let ground = pageColor.flatMap { $0.alphaComponent > 0.99 ? $0 : nil } ?? Tokens.Color.cardBackground.resolved(in: effectiveAppearance)
             topBar.pageColor = ground
             topBar.ground = ground
         } else {
@@ -3170,11 +3246,13 @@ final class BrowserRootView: SpaceFrameView {
             let rect = NSRect(x: area.minX + column * area.width - thickness / 2, y: area.minY + inset,
                               width: thickness, height: max(0, area.height - inset * 2))
             snapGuideColumn.frame = tileHandles.convert(rect, from: self)
+            snapGuideColumn.color = Brand.Theme.for(self).accent
         }
         if let row {
             let rect = NSRect(x: area.minX + inset, y: area.minY + row * area.height - thickness / 2,
                               width: max(0, area.width - inset * 2), height: thickness)
             snapGuideRow.frame = tileHandles.convert(rect, from: self)
+            snapGuideRow.color = Brand.Theme.for(self).accent
         }
     }
 
@@ -3348,8 +3426,9 @@ final class BrowserRootView: SpaceFrameView {
         if chromeBarShown, !barCoversFrame { return bounds }
         // Liquid Glass reads all behind it: one shape always, or the sidebar's frost shifted as a swipe landed (#736).
         if windowGlass?.isClear == true { return bounds }
-        // A split view's seam between its two pages shows the frame: glass under all of it then.
-        guard chromeSidebarShown, card.isAttached, !card.isHidden,
+        // A split view's seam between its two pages shows the frame, and so does the one beside a side panel: glass
+        // under all of it then.
+        guard chromeSidebarShown, card.isAttached, !card.isHidden, !showsSidePanel, !sidePanelCloses,
               extraCards.allSatisfy({ $0.isHidden || $0.alphaValue == 0 }) else { return bounds }
         return Self.mirrored(NSRect(x: 0, y: 0, width: min(bounds.width, dockedWidth + max(Tokens.Radius.attached, PageCardView.attachedRadius(in: window)) * 2), height: bounds.height),
                              in: bounds, if: sidebarOnRight)
@@ -3400,6 +3479,7 @@ final class BrowserRootView: SpaceFrameView {
         // With the sidebar hidden, the glow goes on the window edge, not at the resize handle, which would sit inside
         // the page.
         attentionEdge.frame = Self.attentionEdgeFrame(in: bounds, onRight: sidebarOnRight)
+        attentionEdge.isOnRight = sidebarOnRight
         let waiting = waitingTabs
         attentionEdge.waiting = waiting.count
         attentionEdge.isHidden = chromeSidebarShown || waiting.isEmpty
@@ -3457,31 +3537,26 @@ final class BrowserRootView: SpaceFrameView {
         if target > 0, !(autohidesBar && barHoldsAddress) { target = 0 }
         guard abs(target - barOffset) > 0.01 else { return }
         let was = barOffset
-        let oldBar = topBar.frame
+        // The Bookmarks Bar's row is under the bar and travels with it.
+        let strips: [NSView] = bookmarksBarShown ? [topBar, bookmarksBar] : [topBar]
+        let oldFrames = strips.map(\.frame)
         let cards = paneCards.filter { !$0.isHidden }
         let oldBands = cards.map(\.band)
         barOffset = target
         needsLayout = true
         layoutSubtreeIfNeeded()
-        let targetBar = topBar.frame
-        let targetBands = cards.map(\.band)
+        let newFrames = strips.map(\.frame)
         refreshGlassFrame()
         refreshGlassOcclusion()
         guard animated, window != nil, !Tokens.Motion.reduceMotion else { return }
         // The bar and the page travel together, so nothing is left behind as a hole.
         let curve = Tokens.Motion.Role.drawer.curve(entering: target < was)
-        Tokens.Motion.withoutAnimation {
-            topBar.frame = oldBar
-            for (card, band) in zip(cards, oldBands) {
-                card.band = band
-                card.needsLayout = true
-                card.layoutSubtreeIfNeeded()
-            }
-        }
+        Tokens.Motion.withoutAnimation { for (strip, frame) in zip(strips, oldFrames) { strip.frame = frame } }
         done = nil
         Tokens.Motion.animate(curve, evenFromKeyboard: true, moves: true, {
-            self.topBar.animator().frame = targetBar
-            for (card, band) in zip(cards, targetBands) { card.moveBand(to: band, with: curve, kept: kept) }
+            // As the page does, from where it's drawn: a scroll on the way moves the two by as much (#1059).
+            for (strip, frame) in zip(strips, newFrames) { Tokens.Motion.glide(strip, to: frame, duration: curve.duration, timing: curve.timing) }
+            for (card, band) in zip(cards, oldBands) { card.slidePage(fromBand: band, with: curve, kept: kept) }
         }, completion: { [weak self] in
             self?.needsLayout = true
             completion?()
@@ -3508,6 +3583,10 @@ final class BrowserRootView: SpaceFrameView {
         if paneCards[index].stripFloats, !paneCards[index].liftsHeader { return 0 }
         return cardsForBar.contains { $0 === paneCards[index] } ? topBarFrame.maxY : PaneHeaderView.height
     }
+
+    /// How far a page has gone up into the room of a bar that's `offset` out. Framed, the bar goes on past the card's
+    /// top and out of the window; the page stays there (`pageArea`, `paneCardLayout`).
+    static func pageRise(barOffset offset: CGFloat) -> CGFloat { min(max(offset, 0), TopBarView.height) }
 
     /// Moves one pane's bar in a split, its page following by the same amount. The other panes keep their bars.
     func setAutohideOffset(_ offset: CGFloat, at index: Int) {
@@ -3545,17 +3624,20 @@ final class BrowserRootView: SpaceFrameView {
         return point.y >= topBarFrame.maxY - offset && point.y < topBarFrame.maxY
     }
 
-    /// Whether the pointer is on one pane's own bar: its strip in the row, or the strip on its card.
+    /// Whether the pointer is on what shows of one pane's own bar, wherever Autohide has it: its strip in the row, or
+    /// the strip on its card.
     func autohideBarContains(_ point: NSPoint, at index: Int) -> Bool {
-        guard tiles != nil else { return topBarFrame.contains(point) }
+        let bar = topBarFrame.offsetBy(dx: 0, dy: -autohideOffset(at: index))
+        guard tiles != nil else { return bar.contains(point) }
         guard paneCards.indices.contains(index) else { return false }
         if cardsForBar.contains(where: { $0 === paneCards[index] }) {
             let pane = tileFrames.indices.contains(index) ? tileFrames[index] : .zero
-            return topBarFrame.contains(point) && point.x >= pane.minX && point.x <= pane.maxX
+            return bar.contains(point) && point.x >= pane.minX && point.x <= pane.maxX
         }
         let header = paneCards[index].header
         guard header.superview != nil else { return false }
-        return header.convert(header.bounds, to: self).contains(point)
+        // What has slid past the card's top is out of sight.
+        return header.convert(header.bounds, to: self).intersection(paneCards[index].frame).contains(point)
     }
 
     private func layoutTopBar() {
@@ -3577,7 +3659,7 @@ final class BrowserRootView: SpaceFrameView {
         let bar = topBarSlideFrame ?? topBarPlacementFrame
         topBar.frame = bar
         // Mid-slide the controls sit where the bar will be; moved by Autohide, they go with the bar.
-        topBar.rowTop = barOffset > 0 ? 0 : topBarFrame.minY - bar.minY
+        topBar.rowTop = barOffset > 0 || barBounce > 0 ? 0 : topBarFrame.minY - bar.minY
         (topBar.leadingInset, topBar.trailingInset) = TopBarView.insets(bar: bar, page: pageAreaFrame, window: bounds, onCard: addressEndsOnCard,
                                                                         toolsLead: paintsTopBar && !topBar.holdsAddress)
         // Center the site pill over the page, as in split panes.
@@ -3782,7 +3864,7 @@ final class BrowserRootView: SpaceFrameView {
             refreshGlassOcclusion()
             return
         }
-        let oldBar = topBar.frame, oldControls = topBar.controlPositions
+        let oldBar = topBar.frame, oldControls = topBar.controlPositions, oldBookmarks = bookmarksBar.places
         topBarSlides += 1
         let slide = topBarSlides
         let curve = folds ? Tokens.Motion.edgeTuck : Tokens.Motion.edgeSlide
@@ -3797,6 +3879,7 @@ final class BrowserRootView: SpaceFrameView {
         refreshGlassFrame()
         refreshGlassOcclusion()
         if topBarSlideFrame != nil { topBar.slideControls(from: oldControls, curve: curve) }
+        slideBookmarks(from: oldBookmarks, curve: curve)
         Tokens.Motion.animate(curve, evenFromKeyboard: true, moves: true, {
             if self.topBarSlideFrame == nil, self.barOnScreen { self.topBar.animator().frame = self.topBarFrame }
             let frames = self.tileFrames
@@ -3804,6 +3887,7 @@ final class BrowserRootView: SpaceFrameView {
             self.emptyHint.animator().frame = Self.markFrame(in: frames[0])
             self.placeEmptySearch(over: frames[0], gliding: true)
             for i in frames.indices.dropFirst() { self.paneCards[i].animator().frame = self.cardViewFrame(frames[i], at: i) }
+            if self.showsSidePanel { self.sidePanel.animator().frame = self.sidePanelFrame }
         }, completion: {
             if self.topBarSlideFrame != nil, self.topBarSlides == slide { self.topBarSlideFrame = nil }
             self.needsLayout = true
@@ -3813,7 +3897,7 @@ final class BrowserRootView: SpaceFrameView {
     /// The column slides out past the window's edge as the page's edge goes to it, or in as the page makes room.
     private func slideColumn(in shows: Bool, animated: Bool) {
         let oldSidebar = sidebarContainer.frame
-        let oldBar = topBar.frame, oldControls = topBar.controlPositions
+        let oldBar = topBar.frame, oldControls = topBar.controlPositions, oldBookmarks = bookmarksBar.places
         topBarSlides += 1
         let slide = topBarSlides
         sidebarVisible = shows
@@ -3854,6 +3938,7 @@ final class BrowserRootView: SpaceFrameView {
         if shows { refreshGlassFrame() }
         refreshGlassOcclusion()
         if topBarSlideFrame != nil { topBar.slideControls(from: oldControls, curve: curve) }
+        slideBookmarks(from: oldBookmarks, curve: curve)
         Tokens.Motion.animate(curve, evenFromKeyboard: true, moves: true, {
             if self.topBarSlideFrame == nil, self.barOnScreen { self.topBar.animator().frame = self.topBarFrame }
             let frames = self.tileFrames
@@ -3861,6 +3946,7 @@ final class BrowserRootView: SpaceFrameView {
             self.emptyHint.animator().frame = Self.markFrame(in: frames[0])
             self.placeEmptySearch(over: frames[0], gliding: true)
             for i in frames.indices.dropFirst() { self.paneCards[i].animator().frame = self.cardViewFrame(frames[i], at: i) }
+            if self.showsSidePanel { self.sidePanel.animator().frame = self.sidePanelFrame }
         }, completion: {
             // Not if another slide took over meanwhile: that one ends it.
             guard self.topBarSlides == slide else { return }
@@ -3894,7 +3980,7 @@ final class BrowserRootView: SpaceFrameView {
         // An Autohide bar comes back with the sidebar, so the lights have their line while it slides (#359).
         if barOffset > 0 || paneBarOffsets.contains(where: { $0 > 0.01 }) { setBarPutAway(false, animated: false) }
         let oldSidebar = sidebarContainer.frame
-        let oldBar = topBar.frame, oldControls = topBar.controlPositions
+        let oldBar = topBar.frame, oldControls = topBar.controlPositions, oldBookmarks = bookmarksBar.places
         topBarSlides += 1
         let slide = topBarSlides
         sidebarVisible = visible
@@ -3935,6 +4021,7 @@ final class BrowserRootView: SpaceFrameView {
         refreshGlassOcclusion()
         // The bar's controls and the page move as one: nothing in the bar jumps to its new place.
         if topBarSlideFrame != nil { topBar.slideControls(from: oldControls, curve: curve) }
+        slideBookmarks(from: oldBookmarks, curve: curve)
         Tokens.Motion.animate(curve, evenFromKeyboard: true, moves: true, {
             if self.topBarSlideFrame == nil, self.barOnScreen { self.topBar.animator().frame = self.topBarFrame }
             let frames = self.tileFrames
@@ -3942,6 +4029,7 @@ final class BrowserRootView: SpaceFrameView {
             self.emptyHint.animator().frame = Self.markFrame(in: frames[0])
             self.placeEmptySearch(over: frames[0], gliding: true)
             for i in frames.indices.dropFirst() { self.paneCards[i].animator().frame = self.cardViewFrame(frames[i], at: i) }
+            if self.showsSidePanel { self.sidePanel.animator().frame = self.sidePanelFrame }
         }, completion: {
             self.leavesDocked = false
             // Not if another slide took over meanwhile: that one ends it.
@@ -3957,8 +4045,8 @@ final class BrowserRootView: SpaceFrameView {
         guard onRight != sidebarOnRight else { return }
         if sidebarRevealed { reveal(false) }
         let oldSidebar = sidebarContainer.frame
-        let oldCards = paneCards.map(\.frame), oldHint = emptyHint.frame, oldSearch = emptySearch.places
-        let oldBar = topBar.frame, oldControls = topBar.controlPositions
+        let oldCards = paneCards.map(\.frame), oldHint = emptyHint.frame, oldSearch = emptySearch.places, oldPanel = sidePanel.frame
+        let oldBar = topBar.frame, oldControls = topBar.controlPositions, oldBookmarks = bookmarksBar.places
         topBarSlides += 1
         let slide = topBarSlides
         sidebarOnRight = onRight
@@ -3976,16 +4064,19 @@ final class BrowserRootView: SpaceFrameView {
             placeTopBar()
             topBar.slideControls(from: oldControls, curve: curve)
         }
-        let cards = paneCards, frames = cards.map(\.frame), hint = emptyHint.frame, search = emptySearch.places
+        slideBookmarks(from: oldBookmarks, curve: curve)
+        let cards = paneCards, frames = cards.map(\.frame), hint = emptyHint.frame, search = emptySearch.places, panel = sidePanel.frame
         Tokens.Motion.withoutAnimation {
             for (card, old) in zip(cards, oldCards) where !card.isHidden && !old.isEmpty { card.frame = old }
             emptyHint.frame = oldHint
             emptySearch.put(oldSearch)
+            if showsSidePanel { sidePanel.frame = oldPanel }
         }
         Tokens.Motion.animate(curve, evenFromKeyboard: true, moves: true, {
             for (card, frame) in zip(cards, frames) where !card.isHidden { card.animator().frame = frame }
             self.emptyHint.animator().frame = hint
             self.emptySearch.put(search, gliding: true)
+            if self.showsSidePanel { self.sidePanel.animator().frame = panel }
         }, completion: {
             if self.topBarSlideFrame != nil, self.topBarSlides == slide { self.topBarSlideFrame = nil }
             self.needsLayout = true
@@ -4194,6 +4285,7 @@ final class BrowserRootView: SpaceFrameView {
         pointerObservers.forEach(NotificationCenter.default.removeObserver)
         if let borderlessToken { NotificationCenter.default.removeObserver(borderlessToken) }
         if let shortFloatingToken { NotificationCenter.default.removeObserver(shortFloatingToken) }
+        if let sidebarSizeToken { NotificationCenter.default.removeObserver(sidebarSizeToken) }
         menuTrackingTokens.forEach(NotificationCenter.default.removeObserver)
         if let touchListener { TouchPress.stopListening(touchListener) }
         grabberHideWork?.cancel()
@@ -4787,7 +4879,7 @@ struct SidebarEdgeReveal: Equatable {
 
 /// A full-size layer for floating UI that lets clicks fall through where it has nothing.
 final class PassthroughView: NSView {
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
 
     override func hitTest(_ point: NSPoint) -> NSView? {
         let hit = super.hitTest(point)
@@ -4857,7 +4949,7 @@ final class SplitDropHint: NSView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
     /// Where a pane dragged by its strip would go now (`PaneMove`), in this view's terms; nil while it would stay.
@@ -4887,8 +4979,9 @@ final class SplitDropHint: NSView {
             return
         }
         let target = Self.zoneFrame(for: frame)
-        zone.color = Tokens.Color.accent.withAlphaComponent(0.16)
-        zone.edgeColor = Tokens.Color.accent.withAlphaComponent(Tokens.Color.dropEdgeAlpha)
+        let accent = Brand.Theme.for(self).accent
+        zone.color = accent.withAlphaComponent(0.16)
+        zone.edgeColor = accent.withAlphaComponent(Tokens.Color.dropEdgeAlpha)
         label.stringValue = title ?? ""
         let arriving = !isShowing
         isShowing = true
@@ -4986,10 +5079,9 @@ final class SplitDropHint: NSView {
     private func layoutCard() {
         let p = Self.padding
         if incoming == nil {
-            let h = label.lineHeight
             label.alignment = .center
-            label.frame = NSRect(x: Tokens.Space.x4 - Label.inset, y: (card.bounds.height - h) / 2,
-                                 width: max(0, card.bounds.width - Tokens.Space.x4 * 2 + Label.inset * 2), height: h)
+            label.frame = NSRect(x: Tokens.Space.x4 - Label.inset, y: label.centeredY(in: card.bounds.height),
+                                 width: max(0, card.bounds.width - Tokens.Space.x4 * 2 + Label.inset * 2), height: label.lineHeight)
             return
         }
         label.alignment = .left
@@ -5083,7 +5175,7 @@ final class EmptySpaceMark: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
-    override var isFlipped: Bool { false }
+    nonisolated override var isFlipped: Bool { false }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); needsDisplay = true }
     override func layout() { super.layout(); needsDisplay = true }
@@ -5170,7 +5262,7 @@ final class WidenedEdgeView: NSView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
     /// There or not. Coming or going while this shows it fades, so a page opened there takes over with no flash.
@@ -5334,7 +5426,7 @@ final class SwipePageView: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
     override func layout() {
@@ -5632,7 +5724,7 @@ struct SwipePane: Equatable {
 /// A split's page in a swipe's picture: the card's ground, the pane's own strip as its card has it (`PageCardView`),
 /// and the page's picture under it, where the page is.
 final class SwipePaneView: NSView {
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
     /// Where the page is on the card; `page`, its picture, fills it.
     let pageView = NSView()
     let page = CALayer()

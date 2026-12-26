@@ -334,14 +334,20 @@ final class PillButton: InteractiveView {
     /// Says what just happened in place of the title for a moment ("Cleared"), then goes back.
     /// Keeps its look while it says it: clicks in the meantime do nothing, rather than the button graying out.
     func flash(_ text: String, for seconds: TimeInterval = 1.6) {
-        let original = title, action = onClick
+        // Said again before it went back: only the words and the time are new.
+        if beforeFlash == nil { beforeFlash = (title, onClick) }
         title = text
         onClick = { _ in }
-        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self] in
-            self?.title = original
-            self?.onClick = action
+        flashEnd.cancel()
+        flashEnd.schedule(after: seconds) { [weak self] in
+            guard let self, let before = beforeFlash else { return }
+            beforeFlash = nil
+            title = before.title
+            onClick = before.onClick
         }
     }
+    private var beforeFlash: (title: String, onClick: ((NSEvent) -> Void)?)?
+    private let flashEnd = Coalescer()
 
     /// The title's font.
     var font: NSFont? {
@@ -498,7 +504,7 @@ final class SplitPillButton: NSView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
 
     private var current: String { choices.indices.contains(selectedIndex) ? choices[selectedIndex] : "" }
 
@@ -637,7 +643,7 @@ final class KeyCap: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
     var width: CGFloat { iconView.isHidden ? max(Tokens.Metric.keyCapHeight + 4, label.inkWidth + Tokens.Space.x2 + 2) : Tokens.Metric.keyCapHeight + 4 }
@@ -784,7 +790,7 @@ final class DialogHeader: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
 
     /// A picture of its own: a favicon, an app's or an extension's icon.
     func setImage(_ image: NSImage?) {
@@ -920,7 +926,7 @@ final class DialogButtons: NSView {
         needsLayout = true
     }
 
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
     static var height: CGFloat { Tokens.Page.controlHeight }
 
     private static func width(_ button: PillButton) -> CGFloat { max(button.fittingWidth, Tokens.Dialog.minButtonWidth) }
@@ -958,6 +964,8 @@ final class DialogButtons: NSView {
 
     /// The answers as they're seen, for Tab: left to right in a row, top to bottom when stacked.
     var onScreenOrder: [PillButton] { isStacked(in: bounds.width) ? stack : lead + shown }
+    /// The one Tab reached: Return is its own.
+    var focused: PillButton? { (leading + trailing).first(where: \.hasKeyboardFocus) }
 
     func height(for width: CGFloat) -> CGFloat {
         let h = rowHeight ?? Self.height

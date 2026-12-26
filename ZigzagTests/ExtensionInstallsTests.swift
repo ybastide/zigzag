@@ -509,10 +509,11 @@ struct ExtensionUpdateGrantsTests {
 
     /// Installs through the store's own two steps, as the install sheet does.
     @discardableResult
-    fileprivate static func install(_ manifest: [String: Any], in profile: Profile) async throws -> String {
-        guard case .success(let prepared) = await ExtensionStore.prepareInstallXPI(data: try XPIArchive.xpi(manifest)) else {
+    fileprivate static func install(_ manifest: [String: Any], files: [String: Data] = [:], fromFile: Bool = false, in profile: Profile) async throws -> String {
+        guard case .success(var prepared) = await ExtensionStore.prepareInstallXPI(data: try XPIArchive.xpi(manifest, files: files)) else {
             throw CocoaError(.fileReadCorruptFile)
         }
+        prepared.fromFile = fromFile
         guard case .success = await ExtensionStore.finishInstall(prepared, in: profile) else { throw CocoaError(.fileWriteUnknown) }
         // No list knows the profile, so the install's own reload doesn't reach it.
         await relaunch(prepared.id, in: profile)
@@ -590,6 +591,28 @@ struct ExtensionUpdateGrantsTests {
         Self.keepsOptional(id, in: work.profile)
     }
 
+    /// A rebuilt file can keep its version: it's allowed what its sheet showed.
+    @Test func aRebuiltFileOfTheSameVersionIsAllowedWhatItAsksForNow() async throws {
+        let work = try await Workspace()
+        defer { work.cleanUp() }
+        let id = try await Self.install(Self.manifest("rebuilt@example.com", "1.0"), fromFile: true, in: work.profile)
+        #expect(!work.profile.installs.approves("history", for: id))
+        try await Self.install(Self.manifest("rebuilt@example.com", "1.0", permissions: ["storage", "history"]), fromFile: true, in: work.profile)
+        #expect(work.profile.installs.approves("history", for: id))
+        #expect(work.profile.installs.state(id)?.grantedPermissions?.contains("history") == true)
+    }
+
+    @Test func aRebuiltFileOfTheSameVersionRunsItsNewFiles() async throws {
+        let work = try await Workspace()
+        defer { work.cleanUp() }
+        let manifest = Self.manifest("files@example.com", "1.0")
+        let id = try await Self.install(manifest, files: ["content.js": Data("old();".utf8)], fromFile: true, in: work.profile)
+        let script = try #require(work.profile.installs.overlayDirectory(for: id)).appendingPathComponent("content.js")
+        #expect(try String(contentsOf: script, encoding: .utf8) == "old();")
+        try await Self.install(manifest, files: ["content.js": Data("new();".utf8)], fromFile: true, in: work.profile)
+        #expect(try String(contentsOf: script, encoding: .utf8) == "new();")
+    }
+
     @Test func whatTheNewVersionNoLongerDeclaresIsDropped() async throws {
         let work = try await Workspace()
         defer { work.cleanUp() }
@@ -617,6 +640,39 @@ struct ExtensionUpdateGrantsTests {
         let underOne = try #require(ExtensionHost.boundedGrants(state, declared: ["storage"], patterns: [one]))
         #expect(underOne.grantedMatchPatterns == ["https://one.example/*"] && underOne.requestedMatchPatterns == nil)
         #expect(underOne.grantedPermissions == ["storage"])
+    }
+
+    /// Permissions WebKit doesn't know and Zigzag answers for: held once allowed, over a relaunch too, until they're
+    /// given up. A listener added before that hears from then on.
+    @Test func anOptionalPermissionZigzagAnswersForIsKeptOnceAllowed() async throws {
+        let work = try await Workspace()
+        defer { work.cleanUp() }
+        var manifest = Self.manifest("optional@example.com", "1.0", optional: ["idle", "history"])
+        manifest["background"] = ["scripts": ["background.js"]]
+        let script = "chrome.idle.onStateChanged.addListener(() => {});"
+        let id = try await Self.install(manifest, files: ["background.js": Data(script.utf8)], in: work.profile)
+        let host = work.profile.extensions
+        try await #require(host.context(for: id)).loadBackgroundContent()
+        for _ in 0..<200 where !host.bridge.debugAsked("idle.onStateChanged", by: id) { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(host.bridge.debugAsked("idle.onStateChanged", by: id))
+        #expect(!host.bridge.isListened("idle.onStateChanged", by: id))
+        #expect(host.heldPermissions(["idle", "history"], by: id).isEmpty)
+
+        // One Chrome grants quietly needs no sheet; history does, and only after a use of the extension.
+        #expect(await host.askForPermissions(["idle"], for: id))
+        #expect(!(await host.askForPermissions(["history"], for: id)))
+        #expect(!(await host.askForPermissions(["bookmarks"], for: id)))
+        #expect(host.heldPermissions(["idle", "history"], by: id) == ["idle"])
+        #expect(host.bridge.isListened("idle.onStateChanged", by: id))
+        await Self.relaunch(id, in: work.profile)
+        #expect(host.heldPermissions(["idle"], by: id) == ["idle"])
+
+        #expect(host.forgetPermissions(["idle"], of: id))
+        #expect(!host.forgetPermissions(["storage"], of: id))
+        #expect(host.heldPermissions(["idle"], by: id).isEmpty)
+        #expect(!host.bridge.isListened("idle.onStateChanged", by: id))
+        await Self.relaunch(id, in: work.profile)
+        #expect(host.heldPermissions(["idle"], by: id).isEmpty)
     }
 
     @Test func uninstallingForgetsEveryGrant() async throws {

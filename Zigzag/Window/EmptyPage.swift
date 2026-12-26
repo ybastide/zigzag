@@ -114,7 +114,7 @@ nonisolated enum SpaceBackground {
         return CGImageSourceCreateThumbnailAtIndex(input, 0, options as CFDictionary)
     }
 
-    /// Whether the picture still exists (⌘Z can restore a name whose file Remove deleted).
+    /// Whether the picture still exists.
     static func isKept(_ name: String, in folder: URL = folder) -> Bool {
         isOwnName(name) && FileManager.default.fileExists(atPath: folder.appendingPathComponent(name).path)
     }
@@ -125,11 +125,17 @@ nonisolated enum SpaceBackground {
         try? FileManager.default.removeItem(at: folder.appendingPathComponent(name))
     }
 
-    /// Deletes stored pictures no space references (deleted spaces whose undo ended with relaunch).
-    static func prune(keeping names: Set<String>, in folder: URL = folder) {
+    /// Deletes stored pictures no space references (removed, replaced, or a deleted space's: their undo ended with
+    /// relaunch). A library set aside beside `library` may be put back, so the pictures it names stay; if it can't be
+    /// read, they all do.
+    static func prune(keeping names: Set<String>, library: URL = Paths.library, in folder: URL = folder) {
+        let prefix = library.deletingPathExtension().lastPathComponent + "."
+        let beside = (try? FileManager.default.contentsOfDirectory(at: library.deletingLastPathComponent(), includingPropertiesForKeys: nil)) ?? []
+        let saved = beside.filter { $0.lastPathComponent.hasPrefix(prefix) && $0.pathExtension == library.pathExtension }.map { try? Data(contentsOf: $0) }
+        guard !saved.contains(nil) else { return }
         let files = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
-        for file in files where !names.contains(file) && isOwnName(file) {
-            try? FileManager.default.removeItem(at: folder.appendingPathComponent(file))
+        for file in files where !names.contains(file) && !saved.contains(where: { $0?.range(of: Data(file.utf8)) != nil }) {
+            remove(file, in: folder)
         }
     }
 
@@ -172,7 +178,7 @@ final class EmptyPageBackdrop: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     override func viewDidChangeEffectiveAppearance() { super.viewDidChangeEffectiveAppearance(); paint() }
 

@@ -1,4 +1,5 @@
 import AppKit
+import PDFKit
 import QuickLookUI
 import Testing
 import WebKit
@@ -287,6 +288,60 @@ struct FileViewerShots {
         #endif
     }
 
+    private static func redraw(_ view: NSView) {
+        view.needsDisplay = true
+        for each in view.subviews { redraw(each) }
+    }
+
+    /// Print…, Export as PDF… and Find take the document you see, never the empty page under it.
+    @Test func aDocumentPrintsAndIsSearchedAsItShows() async throws {
+        let folder = try Self.scratch()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let docx = try #require(try Self.fixtures(in: folder).first { $0.0 == "docx" }?.1)
+        let rtf = folder.appendingPathComponent("Letter.rtf")
+        let words = "Everything is on track for the launch."
+        let text = NSAttributedString(string: words, attributes: [.font: NSFont.systemFont(ofSize: 13)])
+        try text.data(from: NSRange(location: 0, length: text.length), documentAttributes: [.documentType: NSAttributedString.DocumentType.rtf]).write(to: rtf)
+        let before = Library.shared.snapshot
+        defer { Library.shared.restore(before) }
+        let (controller, tab, manager) = try await window(dark: true)
+        defer { controller.window?.close(); manager.invalidate() }
+        let window = try #require(controller.window)
+        func lit(_ action: Selector) -> Bool { controller.validateMenuItem(NSMenuItem(title: "", action: action, keyEquivalent: "")) }
+        for file in [docx, rtf] {
+            let isPage = file == docx
+            tab.load(file)
+            let viewer = try await previewing(in: tab)
+            for _ in 0..<300 where viewer.printedView == nil || viewer.searchedPage?.isLoading == true { try await Task.sleep(for: .milliseconds(50)) }
+            try await Task.sleep(for: .seconds(0.6))
+            #expect(lit(#selector(BrowserWindowController.printPage(_:))), "\(file.lastPathComponent)")
+            #expect(lit(#selector(BrowserWindowController.exportAsPDF(_:))), "\(file.lastPathComponent)")
+            // Rich text is a text view, which the find bar can't search.
+            #expect(lit(#selector(BrowserWindowController.showFindBar(_:))) == isPage)
+            #expect((controller.findableWebView != nil) == isPage)
+            let pdf = folder.appendingPathComponent(file.lastPathComponent + ".pdf")
+            let operation = try #require(PagePrinting.operation(for: tab, info: PagePrinting.savingInfo(to: pdf)))
+            operation.showsPrintPanel = false
+            operation.showsProgressPanel = false
+            var worked: Bool?
+            PagePrinting.run(operation, for: window) { worked = $0 }
+            // WebKit prints on a thread of its own and draws the page's window from there when it needs drawing, asking
+            // the views around the page as it does.
+            for _ in 0..<2000 where worked == nil {
+                Self.redraw(controller.root)
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            #expect(worked == true, "\(file.lastPathComponent)")
+            let saved = (PDFDocument(url: pdf)?.string ?? "").components(separatedBy: .whitespacesAndNewlines).joined(separator: " ")
+            #expect(saved.contains("track for the launch"), "\(file.lastPathComponent): \(saved.prefix(200))")
+            guard isPage else { continue }
+            controller.findBar.show(query: "testers")
+            for _ in 0..<100 where controller.findBar.debugCount.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
+            #expect(controller.findBar.debugCount.contains("12"), "\(controller.findBar.debugCount)")
+            controller.findBar.hide()
+        }
+    }
+
     @Test func aPresentationShowsInQuickLooksOwnProcess() async throws {
         let folder = try Self.scratch()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -304,6 +359,12 @@ struct FileViewerShots {
             pump(1.5)
             // Its own pinch, as any document Quick Look draws apart.
             #expect(!viewer.zooms)
+            // Nothing here to print or search: the items are gray, and never save an empty page.
+            for action in [#selector(BrowserWindowController.printPage(_:)), #selector(BrowserWindowController.exportAsPDF(_:)),
+                           #selector(BrowserWindowController.showFindBar(_:))] {
+                #expect(!controller.validateMenuItem(NSMenuItem(title: "", action: action, keyEquivalent: "")), "\(action)")
+            }
+            #expect(PagePrinting.operation(for: tab, info: PagePrinting.info()) == nil)
             #expect(!viewer.showsMessage)
             try await save(window: window, page: nil, "fileviewer-pptx-\(dark ? "dark" : "light")")
         }

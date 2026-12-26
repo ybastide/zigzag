@@ -58,8 +58,8 @@ enum HistoryPage {
             if url.host() == QuickLookPage.host { QuickLookPage.serve(task, in: webView); return }
             let data: Data
             let type: String
-            if url.host() == "icon", let target = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first?.value.flatMap(URL.init(string:)),
-               let png = HistoryPage.icon(for: target, dark: webView.effectiveAppearance.isDark) {
+            if url.host() == "icon", let asked = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems, let target = asked.first?.value.flatMap(URL.init(string:)),
+               let png = HistoryPage.icon(for: target, dark: asked.contains { $0.name == "dark" }) {
                 data = png
                 type = "image/png"
             } else if url.host() == "history" {
@@ -170,8 +170,10 @@ enum HistoryPage {
             }
             switch action {
             case "page":
-                let before = (body["before"] as? Double).map { Date(timeIntervalSince1970: $0 / 1000) }
-                replyHandler(HistoryPage.sessions(HistoryPage.batch(before: before, in: HistoryPage.profile(of: message.webView).history)), nil)
+                let last = HistoryPage.place(of: body["after"])
+                Task { [history = HistoryPage.profile(of: message.webView).history] in
+                    replyHandler(await HistoryPage.page(after: last, in: history), nil)
+                }
             case "search":
                 let query = (body["query"] as? String) ?? ""
                 // Read and grouped off the main thread, and handed over as one string, so each letter typed shows at
@@ -225,13 +227,24 @@ enum HistoryPage {
         }
     }
 
-    /// The next stretch of history before `before`, ending where a session ends: a batch that stopped halfway
-    /// through an afternoon would show it as two sessions, and removing one would leave the other.
-    private static func batch(before: Date?, limit: Int = 200, in history: HistoryStore) -> [HistoryEntry] {
-        var entries = history.page(before: before, limit: limit)
+    /// Where the page's last row, as `row(_:)` gave it, is in History; nil for none yet.
+    static func place(of row: Any?) -> (when: Double, url: String)? {
+        guard let row = row as? [String: Any], let when = row["time"] as? Double, let url = row["url"] as? String else { return nil }
+        return (when, url)
+    }
+
+    /// The sessions after `last`, or the newest.
+    static func page(after last: (when: Double, url: String)?, in history: HistoryStore) async -> [[String: Any]] {
+        sessions(await batch(after: last, in: history))
+    }
+
+    /// The next stretch of history after `after`, ending where a session ends: a batch that stopped halfway
+    /// through an afternoon would show it as two sessions, and removing one would leave the other. Read off the main thread.
+    static func batch(after: (when: Double, url: String)? = nil, limit: Int = 200, in history: HistoryStore) async -> [HistoryEntry] {
+        var entries = await history.pages(after: after, limit: limit)
         guard entries.count == limit else { return entries }
         while let last = entries.last {
-            let more = history.page(before: last.lastVisit, limit: 50)
+            let more = await history.pages(after: (last.lastVisit.timeIntervalSince1970, last.url.absoluteString), limit: 50)
             var joining = 0
             while joining < more.count, HistoryClusters.continues(joining == 0 ? last : more[joining - 1], with: more[joining]) { joining += 1 }
             entries += more.prefix(joining)
@@ -256,7 +269,8 @@ enum HistoryPage {
         [
             "url": entry.url.absoluteString,
             "title": HistoryStore.shownTitle(entry.title, url: entry.url),
-            "time": entry.lastVisit.timeIntervalSince1970 * 1000,
+            // In seconds, as it's kept: the page asks for what comes after its last row by it, so it's never rounded.
+            "time": entry.lastVisit.timeIntervalSince1970,
         ]
     }
 
@@ -319,10 +333,7 @@ enum HistoryPage {
     /// With Undo right there, as ⌘Z does.
     static func clearedToast(in controller: BrowserWindowController) {
         Toast.show(String(localized: "History cleared", comment: "Toast after History is cleared."), symbol: "clock.arrow.circlepath",
-                   action: (String(localized: "Undo", comment: "Button in the toast after History is cleared."), { [weak controller] in
-            guard let undo = controller?.sidebarUndo, undo.canUndo, undo.undoActionName == clearHistory else { return }
-            undo.undo()
-        }), duration: Toast.undoDuration, in: controller)
+                   action: controller.undoButton(for: clearHistory), duration: Toast.undoDuration, in: controller)
     }
 
     static func controller(for webView: WKWebView?) -> BrowserWindowController? {
@@ -331,7 +342,7 @@ enum HistoryPage {
 
     /// A change to History from this page, undoable with ⌘Z in its window. The page shows it itself.
     private static func change(_ name: String, from webView: WKWebView?, refresh: Bool = false, _ take: @escaping () -> HistoryRemoval) {
-        if let controller = controller(for: webView) { controller.historyChange(name, refresh: refresh, take) } else { BrowserWindowController.historyChange(name, take) }
+        if let controller = controller(for: webView) { controller.historyChange(name, shownBy: refresh ? nil : webView, take) } else { BrowserWindowController.historyChange(name, take) }
     }
 
     // MARK: The right-click menu
@@ -386,16 +397,44 @@ enum HistoryPage {
     }
 
     /// Every open History page shows History as it is now, after a change made elsewhere or undone.
-    static func refreshOpenPages() {
-        for tab in WindowManager.shared.everyOpenTab where isHistory(tab.url) {
+    static func refreshOpenPages(except page: WKWebView? = nil) {
+        for tab in WindowManager.shared.everyOpenTab where isHistory(tab.url) && (page == nil || tab.webView !== page) {
             tab.webView?.evaluateJavaScript("window.zigzagRefresh && window.zigzagRefresh()")
         }
     }
 
     // MARK: The page
 
-    /// The space this page is in, for its accent and the wordmark's color.
+    /// The space this page is in, for its accent and the wordmark's color, as the page is made. Once it's open it's
+    /// given its colors again as its space's or the contrast changes.
     static func theme(for webView: WKWebView) -> Brand.Theme {
+        _ = themeToken
+        colored.setObject(ErrorPage.Colored(ErrorPage.Look(of: webView)), forKey: webView)
+        return themeNow(for: webView)
+    }
+
+    /// The look each page was last styled in.
+    private static let colored = NSMapTable<WKWebView, ErrorPage.Colored>.weakToStrongObjects()
+    private static let themeToken = Brand.themeChanged.observe {
+        // Another space coming in front says so too: only a page whose own space looks different is styled again.
+        for case let webView as WKWebView in colored.keyEnumerator().allObjects
+        where isInternal(webView.url) && colored.object(forKey: webView)?.look != ErrorPage.Look(of: webView) { recolor(webView) }
+    }
+
+    /// Gives a page already open its space's colors as they are now.
+    static func recolor(_ webView: WKWebView, _ done: (() -> Void)? = nil) {
+        colored.setObject(ErrorPage.Colored(ErrorPage.Look(of: webView)), forKey: webView)
+        guard let style = try? JSONEncoder().encode([PageStyle.recolor(theme: themeNow(for: webView))]) else { done?(); return }
+        webView.evaluateJavaScript("""
+        { let e = document.getElementById('zigzag-colors');
+          if (!e) { e = document.createElement('style'); e.id = 'zigzag-colors'; document.head.append(e); }
+          e.textContent = \(String(decoding: style, as: UTF8.self))[0]; }
+        """) { _, _ in done?() }
+    }
+
+    private static func themeNow(for webView: WKWebView) -> Brand.Theme {
+        // A private window's own space isn't the library's.
+        if let tab = (webView as? BrowserWebView)?.owner, !tab.isPrivate, let space = Library.shared.space(tab.spaceID) { return Brand.Theme.of(space) }
         let controller = WindowManager.shared.controller(for: webView.window) ?? WindowManager.shared.keyController
         return controller.map { Brand.Theme.of($0.tabManager.currentSpace) } ?? .brand
     }
@@ -428,6 +467,8 @@ enum HistoryPage {
             "ALL": HTMLEscape.text(String(localized: "All History…", comment: "Item in the Clear History menu on the History page.")),
             "WORDS": words,
             "STYLE": PageStyle.css(theme: theme(for: webView)),
+            "ICON": PageStyle.iconScript,
+            "COUNTED": PageCount.script,
             "TITLE": PageStyle.title(heading),
             "SEARCH": PageStyle.search(id: "query", placeholder: HTMLEscape.attribute(String(localized: "Search history", comment: "Placeholder of the search field on the History page."))),
             "MARK": WordmarkView.svg(class: "mark", label: nil),
@@ -437,7 +478,7 @@ enum HistoryPage {
     }
 
     /// What the page's script says, in Zigzag's language: {n}, {from}, {to} and {query} stand for what it fills in.
-    /// Counts come as the singular and the rest, since the script counts again as pages are removed.
+    /// The pages of a stack or a session come in each plural form, since the script counts again as pages are removed.
     private static var words: String {
         // A number no translation holds, to find where the count goes.
         let many = 1_000_000_007
@@ -447,12 +488,11 @@ enum HistoryPage {
                 .replacingOccurrences(of: String(many), with: "{n}")
         }
         func pages(_ n: Int) -> String { String(localized: "\(n) pages", comment: "Count of pages in a session, or under a site, on the History page.") }
-        let words: [String: String] = [
+        let words: [String: Any] = [
             // The locale the page writes times in, like "en-US" ("2:10 PM") or "zh-Hans" ("14:10").
             "locale": Words.dates.identifier(.bcp47),
             "span": String(localized: "\("{from}") to \("{to}")", comment: "The time a session or a site's pages span on the History page, like “2:10 to 4:45 PM”."),
-            "page": pages(1).replacingOccurrences(of: "1", with: "{n}"),
-            "pages": counted(pages),
+            "pages": PageCount.forms(pages),
             "removePages": counted { n in String(localized: "Remove \(n) Pages from History", comment: "Tooltip of the × on a site's group of pages on the History page. Always two or more.") },
             "showMore": counted { n in String(localized: "Show \(n) More", comment: "Button under a site's first hundred pages on the History page.") },
             "removePage": String(localized: "Remove from History", comment: "Tooltip of the × on a page on the History page."),
@@ -577,7 +617,8 @@ const ask = (body) => window.webkit.messageHandlers.%HANDLER%.postMessage(body);
 // Lacet's words, in its language; fill() puts in what {n}, {from}, {to} or {query} stand for.
 const words = %WORDS%;
 const fill = (text, values) => text.replace(/\{(\w+)\}/g, (m, k) => (k in values ? String(values[k]) : m));
-const pages = (n) => fill(n === 1 ? words.page : words.pages, { n });
+%COUNTED%
+const pages = (n) => counted(words.pages, n);
 const list = document.getElementById('list');
 const empty = document.getElementById('empty');
 const query = document.getElementById('query');
@@ -586,7 +627,7 @@ const bar = document.getElementById('bar');
 let sessions = [], done = false, loading = false, searching = '';
 const batch = 100;
 
-const timeOf = (ms) => new Date(ms).toLocaleTimeString(words.locale, { hour: 'numeric', minute: '2-digit' });
+const timeOf = (seconds) => new Date(seconds * 1000).toLocaleTimeString(words.locale, { hour: 'numeric', minute: '2-digit' });
 // "2:10 to 4:45 PM", or "11:40 AM to 1:05 PM" across noon; items are newest first.
 const span = (items) => {
   const newest = timeOf(items[0].time), oldest = timeOf(items[items.length - 1].time);
@@ -602,11 +643,7 @@ const where = (url) => {
 };
 const hostOf = (url) => { try { return new URL(url).hostname.replace(/^www\./, ''); } catch { return ''; } };
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
-const icon = (url) => {
-  const img = new Image(); img.alt = ''; img.src = 'zigzag://icon/?u=' + encodeURIComponent(url);
-  img.onerror = () => img.replaceWith(el('span', 'dot'));
-  return img;
-};
+%ICON%
 // The × is for the pointer. It sits inside its row, and a control inside another can't be reached with VoiceOver or
 // Tab, so it's left out for them: the row itself takes Delete instead.
 const removeButton = (label, action) => {
@@ -646,7 +683,10 @@ function marked(text) {
 const selected = new Set();
 let anchor = null, focusing = false;
 const rowsNow = () => [...list.querySelectorAll('.row')];
-const currentRow = () => document.activeElement?.closest?.('#list .row') || null;
+// The row that answers the keys while nothing on the page has focus: a stack just clicked, as a click gives it none, or
+// the row that had the keyboard before the list was drawn again.
+let keyed = null;
+const currentRow = () => (document.activeElement === document.body ? rowsNow().find((r) => r.key === keyed && selected.has(r.key)) : document.activeElement?.closest?.('#list .row')) || null;
 function paint() {
   for (const r of rowsNow()) { const on = selected.has(r.key); r.classList.toggle('selected', on); r.setAttribute('aria-selected', on); }
 }
@@ -672,13 +712,14 @@ const chosenRows = () => rowsNow().filter((r) => selected.has(r.key));
 const urlsOf = (rows) => [...new Set(rows.flatMap((r) => r.urls))];
 const keep = (row, key, urls, host) => { row.key = key; row.urls = urls; row.host = host; if (selected.has(key)) row.classList.add('selected'); row.setAttribute('aria-selected', selected.has(key)); };
 
+const pageKey = (url) => 'p ' + url;
 function page(item) {
   const a = el('a', 'row'); a.href = item.url; a.title = item.url;
   a.setAttribute('role', 'option'); a.setAttribute('aria-keyshortcuts', 'Delete');
   const title = el('span', 'title'); title.append(marked(item.title));
   const address = el('span', 'where'); address.append(marked(where(item.url)));
   a.append(icon(item.url), title, address, el('time', null, timeOf(item.time)), removeButton(words.removePage, () => forget([item.url])));
-  keep(a, 'p ' + item.url, [item.url], hostOf(item.url));
+  keep(a, pageKey(item.url), [item.url], hostOf(item.url));
   return a;
 }
 
@@ -725,7 +766,7 @@ function toggle(cluster, box, open = !cluster.open) {
   if (open) opened.add(stackKey(cluster)); else opened.delete(stackKey(cluster));
   const fresh = clusterElement(cluster);
   box.replaceWith(fresh);
-  if (focused) { focusing = true; fresh.firstChild.focus({ preventScroll: true }); focusing = false; }
+  if (focused) { focusing = true; fresh.firstChild.focus({ preventScroll: true }); focusing = false; } else keyed = fresh.firstChild.key;
   return fresh;
 }
 
@@ -760,6 +801,7 @@ function redraw(session) {
 // A search can find hundreds of pages: they're drawn a screenful ahead at a time, as browsing loads them, so a
 // letter typed never waits on rows far below.
 function render() {
+  keyed = currentRow()?.key;
   list.textContent = '';
   for (const s of sessions) s.el = null;
   drawMore();
@@ -827,9 +869,8 @@ async function loadMore() {
   if (done || loading || searching) return;
   loading = true;
   const mine = generation;
-  const last = sessions[sessions.length - 1];
-  const before = last ? last.clusters[last.clusters.length - 1].items.slice(-1)[0].time : null;
-  const more = await ask({ action: 'page', before });
+  const last = sessions[sessions.length - 1]?.clusters.slice(-1)[0].items.slice(-1)[0];
+  const more = await ask({ action: 'page', after: last ? { url: last.url, time: last.time } : null });
   loading = false;
   if (mine !== generation) { if (!searching) loadMore(); return; }
   if (searching) return;
@@ -840,24 +881,28 @@ async function loadMore() {
   // Stacks take little room, so one batch may not fill a tall window: keep going until it does.
   requestAnimationFrame(() => { if (!filled()) loadMore(); else release(); });
 }
+function hold() { holding = true; list.style.minHeight = list.offsetHeight + 'px'; }
 function release() { if (holding) { holding = false; list.style.minHeight = ''; } }
 
 async function reload(inPlace) {
   generation++;
-  holding = !!inPlace;
-  list.style.minHeight = inPlace ? list.offsetHeight + 'px' : '';
-  sessions = []; done = false; list.textContent = '';
+  if (inPlace) hold(); else release();
+  keyed = currentRow()?.key;
+  sessions = []; done = false; shown = ''; list.textContent = '';
   await loadMore();
 }
 // The browser asks after History changed (a clear, a site removed, or ⌘Z bringing pages back): shown again as it is
 // now, where it was, the search kept.
-window.zigzagRefresh = () => { selectAll(false); return query.value.trim() ? search() : reload(true); };
+window.zigzagRefresh = () => { selectAll(false); return query.value.trim() ? search(true) : reload(true); };
 // ⌘F: the search field, its text chosen to type over.
 window.zigzagFocusSearch = () => { query.focus(); query.select(); };
 
-let timer;
+// `shown` is the search the rows drawn answer: '' is all of History. `running` is the last one asked for.
+let timer, shown = '', running = null;
 // Shows what matches the search field now. Typing waits a moment before calling it; Return calls it at once.
-async function search() {
+// `again`: History changed, so the same search is drawn in place, its chosen rows still chosen.
+function search(again) { return running = drawMatches(again); }
+async function drawMatches(again) {
   clearTimeout(timer); timer = null;
   searching = query.value.trim();
   if (searching) {
@@ -866,9 +911,16 @@ async function search() {
     if (mine !== generation || answer == null) return;
     marks = foldWords(searching);
     sessions = JSON.parse(answer); done = true;
-    selected.clear(); anchor = null;
+    const inPlace = again && shown === searching;
+    shown = searching;
+    const kept = new Set(inPlace ? sessions.flatMap((s) => s.clusters.flatMap((c) => c.items.map((i) => pageKey(i.url)))) : []);
+    for (const key of [...selected]) if (!kept.has(key)) selected.delete(key);
+    if (inPlace) hold();
     render();
+    release();
+    if (selected.size) { if (!selected.has(anchor)) anchor = [...selected][0]; return; }
     // The first match is chosen, so Return opens what's lit.
+    anchor = null;
     const first = list.querySelector('.row');
     if (first) { selected.add(first.key); anchor = first.key; paint(); }
   } else { marks = []; clearSelection(); await reload(); }
@@ -882,8 +934,10 @@ query.addEventListener('keydown', async (e) => {
   if (e.isComposing || e.keyCode === 229) return;
   if (e.key === 'Enter') {
     e.preventDefault();
-    // Typed and returned at once: the search hasn't run yet, so run it first, or the top of everything opens.
-    if (timer || query.value.trim() !== searching) await search();
+    // Until the search typed is the one drawn, the top row is another list's: run it, or wait for the one on its way.
+    if (timer || query.value.trim() !== searching) search();
+    await running;
+    if (query.value.trim() !== shown) return;
     const chosen = chosenRows().filter((r) => r.matches('a.row'));
     if (e.metaKey) { const urls = urlsOf(chosenRows()); if (urls.length) ask({ action: 'open', urls }); return; }
     const target = chosen[0] || list.querySelector('a.row');

@@ -22,23 +22,65 @@ nonisolated final class LocalPageServer: @unchecked Sendable {
         var length = Length.told
         /// Sends the body in pieces of `bytes`, `every` so many seconds: a slow download.
         var pace: (bytes: Int, every: Double)?
+        /// Sends only the rest when asked for it, so a download stopped partway can go on.
+        var resumable = false
 
         static func html(_ text: String) -> Reply { Reply(body: Data(text.utf8)) }
+
+        /// A page that plays as it opens, titled "played" or "blocked". Its sound is half a second of silence, too short
+        /// for WebKit to make the test host the Mac's Now Playing app.
+        static let playsOnItsOwn = html("""
+        <!doctype html><title>waiting</title><audio id="a" loop></audio><script>
+        const bytes = 8000, b = new ArrayBuffer(44 + bytes), v = new DataView(b);
+        const text = (o, t) => { for (let i = 0; i < t.length; i++) v.setUint8(o + i, t.charCodeAt(i)); };
+        text(0, 'RIFF'); v.setUint32(4, 36 + bytes, true); text(8, 'WAVEfmt '); v.setUint32(16, 16, true); v.setUint16(20, 1, true);
+        v.setUint16(22, 1, true); v.setUint32(24, 8000, true); v.setUint32(28, 16000, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
+        text(36, 'data'); v.setUint32(40, bytes, true);
+        const a = document.getElementById('a');
+        a.src = URL.createObjectURL(new Blob([b], { type: 'audio/wav' }));
+        a.play().then(() => document.title = 'played', () => document.title = 'blocked');
+        </script>
+        """)
+
+        /// When `resumable`: says so, and leaves out what the request says is there already.
+        fileprivate func goingOn(as request: String) -> Reply {
+            guard resumable else { return self }
+            var reply = self
+            reply.headers["Accept-Ranges"] = "bytes"
+            reply.headers["ETag"] = "\"file\""
+            let range = "range: bytes="
+            guard let line = request.components(separatedBy: "\r\n").first(where: { $0.lowercased().hasPrefix(range) }),
+                  let start = Int(line.dropFirst(range.count).prefix(while: \.isNumber)), start < body.count else { return reply }
+            reply.status = "206 Partial Content"
+            reply.headers["Content-Range"] = "bytes \(start)-\(body.count - 1)/\(body.count)"
+            reply.body = Data(body.dropFirst(start))
+            return reply
+        }
     }
 
     let listener: NWListener
+    private let scheme: String
     private let queue = DispatchQueue(label: "zigzag.tests.local-page-server")
     /// Connections left waiting, kept so they stay open until the server stops.
     private var held: [NWConnection] = []
 
-    init(_ respond: @escaping @Sendable (_ method: String, _ path: String) -> Reply?) throws {
-        listener = try NWListener(using: .tcp, on: .any)
+    /// `identity`: served over https with its certificate.
+    init(identity: SecIdentity? = nil, _ respond: @escaping @Sendable (_ method: String, _ path: String) -> Reply?) throws {
+        var parameters = NWParameters.tcp
+        if let identity = identity.flatMap({ sec_identity_create($0) }) {
+            let tls = NWProtocolTLS.Options()
+            sec_protocol_options_set_local_identity(tls.securityProtocolOptions, identity)
+            parameters = NWParameters(tls: tls)
+        }
+        scheme = identity == nil ? "http" : "https"
+        listener = try NWListener(using: parameters, on: .any)
         let queue = queue
         listener.newConnectionHandler = { [weak self] connection in
             connection.start(queue: queue)
             connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, _, _ in
-                let words = String(decoding: data ?? Data(), as: UTF8.self).components(separatedBy: " ")
-                guard words.count > 1, let reply = respond(words[0], words[1]) else {
+                let request = String(decoding: data ?? Data(), as: UTF8.self)
+                let words = request.components(separatedBy: " ")
+                guard words.count > 1, let reply = respond(words[0], words[1])?.goingOn(as: request) else {
                     self?.held.append(connection)
                     return
                 }
@@ -119,11 +161,11 @@ nonisolated final class LocalPageServer: @unchecked Sendable {
     /// Starts listening; the address is on 127.0.0.1.
     func start() async throws -> URL {
         try await withCheckedThrowingContinuation { done in
-            listener.stateUpdateHandler = { [listener] state in
+            listener.stateUpdateHandler = { [listener, scheme] state in
                 switch state {
                 case .ready:
                     listener.stateUpdateHandler = nil
-                    done.resume(returning: URL(string: "http://127.0.0.1:\(listener.port!.rawValue)")!)
+                    done.resume(returning: URL(string: "\(scheme)://127.0.0.1:\(listener.port!.rawValue)")!)
                 case .failed(let error):
                     listener.stateUpdateHandler = nil
                     done.resume(throwing: error)

@@ -41,7 +41,6 @@ nonisolated struct CommandBarSearchIndex: Sendable {
 
     nonisolated struct HostForm: Sendable {
         let form: String
-        let host: String
         let group: Int
     }
 
@@ -133,9 +132,9 @@ nonisolated struct CommandBarSearchIndex: Sendable {
         forms.reserveCapacity(hostGroups.count * 2)
         for (index, group) in hostGroups.enumerated() {
             let port = group.port.map { ":" + String($0) }
-            forms.append(HostForm(form: group.address, host: group.host, group: index))
+            forms.append(HostForm(form: group.address, group: index))
             for short in InlineCompletion.shortenedHosts(group.host) {
-                forms.append(HostForm(form: port.map { short + $0 } ?? short, host: group.host, group: index))
+                forms.append(HostForm(form: port.map { short + $0 } ?? short, group: index))
             }
         }
         forms.sort { $0.form < $1.form }
@@ -223,7 +222,7 @@ nonisolated struct CommandBarSearchIndex: Sendable {
     /// Matching entry indices in row order, capped at `limit` when given.
     func matchingIndices(query: String, limit: Int?, includeFavorites: Bool = true, includePinned: Bool = true) -> [Int] {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-        let words = trimmed.lowercased().split(separator: " ").map(String.init)
+        let words = trimmed.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
         guard !words.isEmpty, !rows.isEmpty, includeFavorites || includePinned else { return [] }
 
         var needles: [UInt8] = []
@@ -293,8 +292,7 @@ nonisolated struct CommandBarSearchIndex: Sendable {
         var index = low
         while index < hostForms.count, hostForms[index].form.hasPrefix(bare) {
             let form = hostForms[index]
-            // Keep the old prefilter for port queries; best only accepts a prefix match anyway.
-            if form.host.contains(bare), seen.insert(form.group).inserted {
+            if seen.insert(form.group).inserted {
                 let group = hostGroups[form.group]
                 let count = (includeFavorites ? group.favoriteCount : 0) + (includePinned ? group.pinnedCount : 0)
                 if count > 0, let site = Self.siteURL(scheme: group.scheme, host: group.rawHost, port: group.port) {

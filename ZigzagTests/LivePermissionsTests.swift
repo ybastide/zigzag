@@ -336,6 +336,73 @@ struct LiveBlockTests {
         }
     }
 
+    /// A page that checks with `navigator.permissions` before it asks hears the answer kept for its site.
+    @Test func aPageThatChecksFirstHearsTheKeptAnswer() async throws {
+        try await scratch {
+            let tab = Tab(url: URL(string: site + "/"), spaceID: UUID()), profile = tab.profile.id
+            let webView = try await load("", in: tab)
+            @MainActor func asked(_ name: String) async throws -> String {
+                let answer = try await webView.callAsyncJavaScript("return (await navigator.permissions.query({ name })).state", arguments: ["name": name], contentWorld: .page)
+                return answer as? String ?? ""
+            }
+            for name in ["geolocation", "camera", "microphone"] { #expect(try await asked(name) == "prompt", "\(name)") }
+            for permission in [SitePermission.location, .camera, .microphone] { SitePermissions.setChoice(.allow, for: permission, origin: site, profile: profile) }
+            for name in ["geolocation", "camera", "microphone"] { #expect(try await asked(name) == "granted", "\(name)") }
+            #expect(!SitePermissions.hasAsked(.location, origin: site, profile: profile), "checking isn't asking")
+        }
+    }
+
+    /// The answer a check gets is the one a request would, and only for the page's own site.
+    @Test func aCheckIsAnsweredAsARequestWouldBe() throws {
+        let defaults = try #require(UserDefaults(suiteName: "zigzag-permission-check-\(UUID().uuidString)")), was = SitePermissions.defaults
+        SitePermissions.defaults = defaults
+        defer { SitePermissions.defaults = was }
+        let tab = Tab(url: URL(string: site + "/"), spaceID: UUID()), profile = tab.profile.id
+        func state(_ name: String, page: String? = nil, tab: Tab?) -> WKPermissionDecision {
+            SitePermissions.state(of: name, origin: site, page: page ?? site, tab: tab, profile: profile)
+        }
+        for name in ["camera", "microphone", "geolocation", "notifications"] { #expect(state(name, tab: tab) == .prompt, "\(name)") }
+        SitePermissions.setChoice(.block, for: .camera, origin: site, profile: profile)
+        SitePermissions.setChoice(.allow, for: .notifications, origin: site, profile: profile)
+        #expect(state("camera", tab: tab) == .deny && state("camera", tab: nil) == .deny)
+        #expect(state("notifications", tab: tab) == .grant && state("notifications", tab: nil) == .prompt)
+        // An answer for this page alone counts on this page.
+        tab.permissionAnswers.note(true, key: site, kind: "location")
+        #expect(state("geolocation", tab: tab) == .grant && state("geolocation", tab: nil) == .prompt)
+        #expect(state("camera", page: "https://other.example.com", tab: tab) == .prompt)
+        #expect(state("screen-wake-lock", tab: tab) == .prompt)
+    }
+
+    /// A restored backup's answers reach the open pages as a choice made in Settings does; one that's the same as here
+    /// says nothing.
+    @Test func aRestoredBlockReachesTheOpenPage() async throws {
+        let same = "https://same.example.com"
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("zigzag-permissions-\(UUID().uuidString).zigzagbackup")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try await withInstalledApp { tab, webView in
+            // A restore writes Zigzag's own settings, not the scratch ones.
+            SitePermissions.defaults = .standard
+            let profile = tab.profile.id, key = ProfileKey.sitePermissions.name(in: profile)
+            let saved = UserDefaults.standard.object(forKey: key)
+            defer { if let saved { UserDefaults.standard.set(saved, forKey: key) } else { UserDefaults.standard.removeObject(forKey: key) } }
+            SitePermissions.setChoice(.block, for: .camera, origin: same, profile: profile)
+            SitePermissions.setChoice(.allow, for: .notifications, origin: site, profile: profile)
+            #expect(try await poll("Notification.permission", in: webView, until: "granted") == "granted")
+
+            var backup = ZigzagBackup()
+            backup.settings = ZigzagBackup.Settings(values: [key: .dictionary(["\(same)|camera": .bool(false), "\(site)|notifications": .bool(false)])])
+            try backup.encoded().write(to: file)
+            var heard: [(SitePermission, String)] = [], listTold = 0
+            let tokens = [SitePermissions.choiceChanged.observe { heard.append(($0, $1)) }, SitePermissions.changed.observe { listTold += 1 }]
+            defer { tokens.forEach { $0.cancel() } }
+            _ = await ZigzagBackup.restore(file, settings: true)
+            #expect(try await poll("Notification.permission", in: webView, until: "denied") == "denied")
+            #expect(heard.contains { $0.0 == .notifications && $0.1 == site })
+            #expect(!heard.contains { $0.1 == same })
+            #expect(listTold > 0)
+        }
+    }
+
     /// Reset Permissions after an answer given for the page only: the open page can ask again too.
     @Test func resetPermissionsLetsThePageAskForNotificationsAgain() async throws {
         try await withInstalledApp { tab, webView in
@@ -511,13 +578,17 @@ struct LiveBlockTests {
         WebKitSetup.setIfAvailable(false, key: "getUserMediaRequiresFocus", in: preferences)
     }
 
-    private func startCamera(in webView: WKWebView) async throws -> Bool {
+    private func askForCamera(in webView: WKWebView) async throws {
         _ = try await webView.evaluateJavaScript("""
         window.got = 'none';
         navigator.mediaDevices.getUserMedia({ video: true }).then((s) => { window.stream = s; window.got = 'stream'; },
                                                                   (e) => { window.got = 'error:' + e.name; });
         1
         """)
+    }
+
+    private func startCamera(in webView: WKWebView) async throws -> Bool {
+        try await askForCamera(in: webView)
         for _ in 0..<60 where webView.cameraCaptureState != .active { try await Task.sleep(for: .milliseconds(50)) }
         return webView.cameraCaptureState == .active
     }
@@ -542,6 +613,97 @@ struct LiveBlockTests {
                     #expect(try await poll("window.got", in: webView, until: "error:NotAllowedError") == "error:NotAllowedError")
                 }
             }
+        }
+    }
+
+    /// An empty pop-up in front of the browser window that opened it.
+    private func popUpInFront(_ body: (PopupWindowController, BrowserWindowController) async throws -> Void) async throws {
+        try await scratch {
+            let space = Library.shared.spaces[0].id
+            let manager = TabManager(spaceID: space)
+            defer { manager.invalidate() }
+            let controller = BrowserWindowController(tabManager: manager, frame: NSRect(x: 100, y: 100, width: 900, height: 600))
+            WindowManager.shared.debugController = controller
+            defer {
+                WindowManager.shared.debugController = nil
+                controller.window?.close()
+            }
+            manager.newTab(url: nil, spaceID: space)
+            let popup = PopupWindowController.asking(configuration: WKWebViewConfiguration(), features: WKWindowFeatures(),
+                                                     parent: controller.window, opener: nil)
+            defer { popup.close() }
+            #expect(popup.revealHeldPage())
+            popup.window?.makeKeyAndOrderFront(nil)
+            #expect(StayBehind.madeKey === popup.window)
+            try await body(popup, controller)
+        }
+    }
+
+    /// Waits for a question up in `controller`'s window, `count` of them unanswered.
+    private func waitForQuestion(in controller: BrowserWindowController, of count: Int = 1) async throws {
+        func isUp() -> Bool { PermissionPrompt.isShowing(in: controller) && PermissionPrompt.questionsWaiting(in: controller) == count }
+        for _ in 0..<100 where !isUp() { try await Task.sleep(for: .milliseconds(50)) }
+        try #require(isUp())
+    }
+
+    /// A pop-up's question is in the window behind it, which comes forward to ask; answered, the pop-up is in front again.
+    @Test func aPopUpsQuestionBringsTheWindowBehindItForward() async throws {
+        try await popUpInFront { popup, controller in
+            let webView = popup.webView
+            mockCapture(webView)
+            webView.loadHTMLString("<p id='ready'></p>", baseURL: URL(string: site + "/"))
+            #expect(try await poll("!!document.getElementById('ready')", in: webView, until: "1") == "1")
+            try await askForCamera(in: webView)
+            try await waitForQuestion(in: controller)
+            #expect(StayBehind.madeKey === controller.window)
+            PermissionPrompt.debugAnswer(PermissionAnswer(action: "deny", remember: false), in: controller)
+            #expect(try await poll("window.got", in: webView, until: "error:NotAllowedError") == "error:NotAllowedError")
+            #expect(StayBehind.madeKey === popup.window)
+        }
+    }
+
+    /// Two questions from one pop-up take turns in the window behind it, which stays in front until both are answered.
+    @Test func aPopUpWithTwoQuestionsComesBackAfterTheLast() async throws {
+        try await popUpInFront { popup, controller in
+            func ask(for type: WKMediaCaptureType) -> Task<WKPermissionDecision, Never> {
+                Task {
+                    await popup.ask(frame: site, subjects: SitePermissions.mediaTypes(for: type).map(PermissionSubject.media)) { window in
+                        await SitePermissions.decide(frame: site, type: type, window: window, isPrivate: false, tab: nil, profile: Profile.defaultID)
+                    }
+                }
+            }
+            let no = PermissionAnswer(action: "deny", remember: false)
+            let first = ask(for: .camera)
+            try await waitForQuestion(in: controller)
+            let second = ask(for: .microphone)
+            try await waitForQuestion(in: controller, of: 2)
+            PermissionPrompt.debugAnswer(no, in: controller)
+            #expect(await first.value == .deny)
+            #expect(StayBehind.madeKey === controller.window)
+            try await waitForQuestion(in: controller)
+            PermissionPrompt.debugAnswer(no, in: controller)
+            #expect(await second.value == .deny)
+            #expect(StayBehind.madeKey === popup.window)
+        }
+    }
+
+    /// The window behind a pop-up comes forward only for a question, never for a request a kept answer settles.
+    @Test func aPopUpsKeptAnswerBringsNothingForward() async throws {
+        try await scratch {
+            let camera = PermissionSubject.media(.camera), microphone = PermissionSubject.media(.microphone), profile = Profile.defaultID
+            @MainActor func asks(camera cameraAnswer: String?, microphone microphoneAnswer: String?) -> Bool {
+                SitePermissions.remember(cameraAnswer, subject: camera, origin: site, profile: profile)
+                SitePermissions.remember(microphoneAnswer, subject: microphone, origin: site, profile: profile)
+                return PopupWindowController.willAsk([camera, microphone], key: site, profile: profile)
+            }
+            #expect(asks(camera: nil, microphone: nil))
+            #expect(asks(camera: "allow", microphone: nil))
+            #expect(!asks(camera: "allow", microphone: "allow"))
+            // A no to either settles both.
+            #expect(!asks(camera: nil, microphone: "deny"))
+            #expect(!asks(camera: "deny", microphone: nil))
+            // A page with no site to keep an answer for is asked every time.
+            #expect(PopupWindowController.willAsk([camera], key: nil, profile: profile))
         }
     }
 

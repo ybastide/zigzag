@@ -3,6 +3,24 @@
 ## Making and switching
 - New Space (⌥⌘N, or + in the sidebar) → a space at once, in the next unused palette color on glass (Slate, Fern, Coral first), with its editor open to name it.
   Test: SpaceDefaultColorsTests.defaultIsTheColorTheSpaceWasMadeWith
+- Esc while that new space is being named, before you change anything → the space is gone, you're back where you were, and ⌘Z undoes what you did before it. Named or changed, it's kept.
+  Test: EverydayFlowsTests.escOnANewSpaceLeavesTheChangeBeforeItToUndo
+- A palette color you picked for a space counts as used → the next new space gets another, and New Profile takes the color the space shows.
+  Test: SpaceDefaultColorsTests.aNewSpaceDoesntRepeatAColorYouPicked
+  Test: SpaceDefaultColorsTests.aSpacesOwnProfileTakesTheColorItShows
+- Click the dot of the space you're in, in the sidebar or the screen edge's → its editor opens; again → it closes. A double-click leaves it open. A space's row in Settings › Spaces opens and closes it the same way.
+  Test: SpaceEditorTests.itsSpacesDotClosesIt
+  Test: SpaceEditorTests.itsRowInSettingsClosesIt
+  Test: EdgeSidebarTests.theSpacesDotClosesItsEditorInThePanel
+- Open that dot's menu, or the row's, with the editor open → the editor closes, and Edit Space… in the menu opens it again; with a finger held as with a right-click.
+  Test: SpaceEditorTests.aFingersMenuClosesItToo
+- Delete the whole name in the space editor → the space has the name it had when the editor opened, not its first letter; a profile made for it there too.
+  Test: SpaceEditorTests.anEmptiedNameIsTheOneItHad
+- Rename a space in another window or on another Mac while its editor is open → the editor shows the new name, and closing it keeps that name. A space just made stays too, even when Esc closes its editor.
+  Test: SpaceEditorTests.aNameGivenElsewhereShowsAndStays
+  Test: SpaceEditorTests.escKeepsANewSpaceNamedElsewhere
+- Click another space's dot with an editor open → it closes, keeping what you did, and you go to that space; dragging a dot closes it too.
+  Test: SpaceEditorTests.anotherSpacesDotClosesItAndGoesThere
 - ⌃1–⌃9 → that space; a number with no space does nothing.
   Test: NumberHintsTests.spaceNumbersGoToTheirOwnSpaceAndNinthIsTheNinth
   Test: EverydayFlowsTests.switchingSpacesByKeysShowsThatSpacesTabsAndSelection
@@ -44,16 +62,50 @@
   Test: SpaceSwipeShots.aSwipeIsOneSurface
 - The pages a space swipe slides in and out look exactly like the page card on every frame: its corner radius and curve, its edge and shadows, the content clipped to them, light and dark, with the sidebar docked left or right or hidden, and in a split.
   Test: SpaceSwitchLookTests.theSlidingPagesLookLikeThePageCardEveryFrame
-- While a switch slides the lists under a pointer that isn't moving, no row lights up or opens a preview, until the pointer moves.
+- While a switch slides the lists under a pointer that isn't moving, no row lights up or opens a preview, until the pointer moves; then the row under it lights, with its ×.
   Test: SpaceSwitchLookTests.aSwipeSlidesTheNextSpacesPageIn
 - Press a row while a switch still slides the lists → it's the row of the space you went to, never one of the list sliding away.
   Test: SpaceSwitchLookTests.aPressMidSwitchLandsInTheSpaceYouWentTo
+- Drag a row while a switch still slides the lists → the switch lands and the row is carried and dropped as usual.
+  Test: SpaceSwitchLookTests.aRowPickedUpMidSwitchIsCarried
+- Switch by key with the fingers still down mid-swipe → the buttons, dots and favorites take the new space's look at once.
+  Test: SpaceSwitchLookTests.aSwitchByKeyMidSwipeEndsTheBlend
+- Swipe sideways on a private window's sidebar → nothing moves: it stays in its one space.
+  Test: SpaceSwitchLookTests.aSwipeInAPrivateWindowPullsNothingIn
+- More rows than fit → the last ones fade at the list's foot, in every layout, until you've scrolled to the end.
+  Test: SpaceSwitchLookTests.theListFadesAtItsFootWhileMoreRunOnUnderIt
 - Switch spaces → the window takes the new space's color before its page shows.
   Test: SpaceSwitchLookTests.aSwitchSaysTheSpaceBeforeThePage
+- A space's row in Settings › Spaces → says how many pinned and open tabs it has, counted in every window but private ones, and Empty only when it has none.
+  Test: SettingsPageTests.aSpacesOpenTabsAreCountedInEveryWindow
 
 ## Colors and looks
+- The space editor in a window too short for all of it, or in Settings → it stays inside the window: the wheel shrinks first, then the colors, or the icons, scroll between the name and Profile.
+  Test: SpaceEditorPlacementTests.everythingCanBeReachedInAShortWindow
+- The window made narrower or wider with the space editor open → it stays beside the sidebar, whichever side that's on, and in Settings by its Edit button.
+  Test: SpaceEditorTests.itStaysBesideTheSidebarAsTheWindowResizes
 - Use Default Colors in the space editor → the colors it was made with come back; its name, icon and pages stay.
   Test: SpaceDefaultColorsTests.useDefaultColorsPutsBackANewSpacesLook
+- Change a space in its editor, close it, then ⌘Z → everything done in it is back as it was, in one step; what changed elsewhere while it was open (a page pinned in another window, a space from iCloud) stays.
+  Test: SpaceEditorTests.undoTakesBackOnlyWhatWasDoneInTheEditor
+  Test: SpaceEditorTests.eachEditIsTakenBackByItself
+  Test: SpaceEditorTests.undoLeavesASplitResizedElsewhere
+- Delete a space on another Mac or in another window while its editor is open here → the editor closes, and ⌘Z doesn't bring the space back.
+  Test: SpaceEditorTests.aSpaceDeletedElsewhereStaysDeleted
+- Delete a space → it goes at once, its tabs and open pinned pages with it, and a toast offers Undo. ⌘Z brings it back with its tabs in order, its open pinned pages open at the page each was on, and you on the page you were on, in a second window sharing its tabs too.
+  Test: SidebarRowMenuTests.aDeletedSpacesTabsComeBackInAFewRedraws
+  Test: SidebarRowMenuTests.aDeletedSpacesPinnedPagesComeBackOpen
+  Test: SidebarRowMenuTests.aDeletedSpaceComesBackAtYourTabInTheSecondSharingWindow
+- Delete a space with a page in it that has changes it may lose, in any window → that page comes to the front and asks “Leave this page?” first; Stay keeps the space and everything in it.
+  Test: LeavePageTests.deletingASpaceAsksAndStayKeepsIt
+- Choose another picture for a space's empty page, or Remove it, then ⌘Z → the picture is back. One no space uses is deleted the next time Zigzag opens.
+  Test: EmptyPageTests.undoingRemoveFindsThePictureAgain
+  Test: EmptyPageTests.pruneKeepsOnlyPicturesASpaceNames
+- Your spaces' file can't be read, so it's set aside and Zigzag starts fresh → the pictures it names stay, there when you put it back; its live folders keep what you've read until the next time Zigzag opens.
+  Test: EmptyPageTests.pruneKeepsThePicturesOfALibrarySetAside
+  Test: LiveFoldersTests.goneFoldersAreForgottenOnlyWhenTheLibraryWasRead
+- A space's color changed while Settings is open in it → the switches and boxes that are on and the chosen section take it at once.
+  Test: SettingsPageTests.switchesTakeTheSpacesNewColorAtOnce
 - Transparency above 0 → the desktop shows through and the color thins, never below half; with Reduce Transparency on, it stays solid.
   No test yet.
 - Glass in the editor → Clear or Frosted on macOS 26 and later, usable once Transparency is above 0; Clear is the default.
@@ -66,8 +118,9 @@
   Test: SidebarSlideTests.theMostTransparentClearSpaceShowsTheDesktop
 - A window sitting still → no animation that never ends, shown or hidden, and nothing asks for HDR.
   Test: SidebarSlideTests.anIdleWindowHasNoEndlessAnimationsAndNoHDR
-- The update card's bar → slides only while it shows and has no size to fill to.
+- The update card's bar → slides only while it shows and has no size to fill to; with Reduce Motion it stands still and dimmed instead.
   Test: SidebarSlideTests.theUpdateBarSlidesOnlyWhileItShows
+  Test: SidebarSlideTests.theUpdateBarStandsStillWithReduceMotion
 - Clear in Low Power Mode → shows frosted instead, and the editor says why under Glass until you turn it off. On battery alone it stays clear.
   Test: SidebarSlideTests.theEditorSaysWhenClearShowsAsFrosted
   Test: SidebarSlideTests.onlyLowPowerModeFrostsTheGlass
@@ -79,8 +132,16 @@
   Test: SpaceSwitchLookTests.aSpaceKeyWithAnIconHidesItsDot
 - Many spaces → the keys narrow down to the icon's size, then the row scrolls.
   Test: SpaceIconSizeTests.manySpacesScrollBeforeIconsShrink
+- Scroll that row → it stays where you put it while pages load or play; going to another space, moving the one you're in or changing the row's width brings the one you're in back into sight.
+  Test: SpaceSwitchLookTests.aScrolledRowOfSpacesStaysPut
+- Drop a tab where a key has scrolled out of sight, on + or Downloads → that space doesn't take it.
+  Test: SpaceSwitchLookTests.aSpaceScrolledOutOfSightTakesNoDrop
 - Drag a space's key along the bar → the space moves where the bar showed.
   Test: SpaceReorderTests.aDropMovesTheSpaceWhereTheBarShowed
+- The same, or VoiceOver's Move Left and Move Right, with AI Apps' space there too, which your bar leaves out → the space still goes where the bar showed, and one dragged in Settings › Spaces where the line showed. Dropped last, it goes right after the last space listed.
+  Test: HeadlessWindowSpacesTests.yourSpacesMoveWhereTheBarShowsWithTheirsAmongThem
+  Test: SpaceReorderTests.aPlaceAlongTheBarIsBesideTheSpaceShownThere
+  Test: SettingsListDragTests.aSpaceLandsWhereTheLineShowsWithAIAppsSpaceThere
 - Hover or press a space key → the same washes as the toolbar's buttons; a press shrinks it in place.
   Test: SpaceSwitchLookTests.aSpaceKeyHoversAndPressesInPlace
 
@@ -93,10 +154,20 @@
   Test: SiteRoutesTests.portsAreAcceptedButDoNotRestrictTheRule
 - Type an address, click a link, or open one from another app → it opens in its rule's space, unless you're already there.
   Test: SiteRoutesTests.whatYouDoYourselfIsRouted
+- A link from another app that starts Zigzag with nothing to bring back, or comes with no window to go to → its window opens in its rule's space.
+  Test: SiteRoutesTests.aLinkThatOpensAWindowOpensInItsSpace
+- A link that opens in front, to a page already open in its rule's space, in a tab or pinned → that one comes forward. A link to another part of the page (#section) opens there in a tab of its own.
+  Test: SiteRoutesTests.aRoutedLinkGoesToTheOpenPinnedPage
+  Test: SiteRoutesTests.aRoutedLinkGoesToThePartOfThePageItNames
 - A redirect, script, frame, form, pop-up, back, forward or reload → stays where it is.
   Test: SiteRoutesTests.whatThePageDoesOnItsOwnIsNot
 - A link to a sign-in page → stays in the tab that sent you; typed, it still goes to its space.
   Test: SiteRoutesTests.aSignInALinkSendsYouToStaysPut
+- A clicked link that redirects to a sign-in, at whatever address (a company's own, by SAML or OpenID Connect) → signs in in that tab, whatever rule covers the sign-in's site.
+  Test: ClickedLinkTests.aRedirectToASignInIsNeverRoutedToASpace
+  Test: NavigationKindTests.aSignInRequestIsKnownByItsQuery
+- A site's Indonesian edition at id. (id.wikipedia.org) → never taken for a sign-in page: a link to it follows its rule or opens beside a pinned page, and it's in the History menu.
+  Test: NavigationKindTests.anIndonesianEditionIsNoSignIn
 - Click a link that opens a new tab or window in an embed from another site (Watch on YouTube) → it opens in its rule's space.
   Test: SiteRoutesTests.anEmbedsClickedNewWindowIsRoutedLikeALink
 - Private windows, Zigzag Mini and site apps → never sent anywhere; Open in Zigzag from Mini is.
@@ -106,6 +177,8 @@
   Test: LeavePageTests.openInZigzagMovesThePageWithoutAskingOnTheSameProfile
 - A link from another app that opens in Zigzag Mini → the Mini is in its rule's space, with that space's profile.
   Test: MiniWindowTests.aLinkFromAnotherAppOpensInItsSitesSpace
+- Zigzag Mini opened with no browser window open, and no rule for its link → it's in your first space, never AI Apps'.
+  Test: MiniWindowTests.withNoBrowserWindowItsInYourFirstSpace
 
 ## Profiles
 - New Profile in the space editor → a profile named after the space, holding only that space.

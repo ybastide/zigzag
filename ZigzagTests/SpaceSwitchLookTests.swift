@@ -307,6 +307,58 @@ struct SpaceSwitchLookTests {
         #expect(sidebar.debugChromeBlendShare == nil)
     }
 
+    /// A sidebar in the last of more spaces than its row shows, the row scrolled back to the first.
+    private func crowdedRow() throws -> (sidebar: SidebarView, spaces: [SpaceInfo], row: NSView, strip: NSView) {
+        for i in 1...14 { _ = Library.shared.addSpace(name: "Row \(i)") }
+        let spaces = Library.shared.yourSpaces
+        let sidebar = SidebarView(frame: NSRect(x: 0, y: 0, width: 240, height: 600))
+        sidebar.listedSpaces = { spaces }
+        sidebar.reloadSpaces(current: spaces[spaces.count - 1].id)
+        sidebar.layoutSubtreeIfNeeded()
+        let row = try #require(sidebar.dot(for: spaces[0].id)?.superview), strip = try #require(row.superview)
+        try #require(row.frame.minX < 0, "the space you're in is in sight")
+        strip.scrollWheel(with: try #require(scroll(1000, phase: 2)))
+        try #require(row.frame.minX == 0)
+        return (sidebar, spaces, row, strip)
+    }
+
+    /// A row of spaces you scrolled stays where you put it as pages load and play, until you go to another space or
+    /// the sidebar's width changes (#1057).
+    @Test func aScrolledRowOfSpacesStaysPut() throws {
+        let before = Library.shared.snapshot
+        defer { Library.shared.restore(before) }
+        let (sidebar, spaces, row, strip) = try crowdedRow()
+        // What a tab's new address or sound does to the sidebar.
+        sidebar.setNowPlaying([])
+        sidebar.layoutSubtreeIfNeeded()
+        #expect(row.frame.minX == 0)
+        sidebar.reloadSpaces(current: spaces[spaces.count - 2].id)
+        #expect(row.frame.minX < 0, "another space comes into sight")
+        strip.scrollWheel(with: try #require(scroll(1000, phase: 2)))
+        try #require(row.frame.minX == 0)
+        sidebar.frame.size.width = 230
+        sidebar.needsLayout = true
+        sidebar.layoutSubtreeIfNeeded()
+        #expect(row.frame.minX < 0, "at another width the space you're in comes into sight")
+    }
+
+    /// Something carried over + or Downloads never goes to a space whose key has scrolled under them (#1057).
+    @Test func aSpaceScrolledOutOfSightTakesNoDrop() throws {
+        let before = Library.shared.snapshot
+        defer { Library.shared.restore(before) }
+        let (sidebar, spaces, row, strip) = try crowdedRow()
+        let window = NSWindow(contentRect: sidebar.frame, styleMask: [.titled], backing: .buffered, defer: true)
+        window.contentView = sidebar
+        sidebar.layoutSubtreeIfNeeded()
+        try #require(row.frame.minX == 0)
+        func middle(_ view: NSView) -> NSPoint { view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil) }
+        let keys = spaces.compactMap { sidebar.dot(for: $0.id) as? SpaceDotView }
+        let end = strip.convert(strip.bounds, to: nil).maxX
+        let first = try #require(keys.first), past = try #require(keys.first { middle($0).x > end })
+        #expect(sidebar.spaceDot(at: middle(first)) == first.spaceID && first.isDropTarget)
+        #expect(sidebar.spaceDot(at: middle(past)) == nil && !past.isDropTarget && !first.isDropTarget)
+    }
+
     /// OKLab lightness of an opaque color.
     private func lightness(_ c: [CGFloat]) -> Double {
         OKLab.lab(r: OKLab.decode(c[0]), g: OKLab.decode(c[1]), b: OKLab.decode(c[2])).l
@@ -412,6 +464,105 @@ struct SpaceSwitchLookTests {
         }
     }
 
+    /// A row picked up while the lists still slide is carried in the sidebar's own list, where it can be dropped: the
+    /// switch lands first.
+    @Test func aRowPickedUpMidSwitchIsCarried() throws {
+        let spaces = ["One", "Two"].map { Library.shared.addSpace(name: $0, color: .sky) }
+        defer { spaces.forEach { Library.shared.removeSpace($0.id) }; HoverHold.release() }
+        let manager = TabManager(spaceID: spaces[0].id)
+        defer { manager.invalidate() }
+        for space in spaces {
+            manager.adopt(["A", "B", "C"].map { Tab(url: nil, title: "\($0) in \(space.name)", spaceID: space.id) }, in: space.id)
+        }
+        let picked = manager.tabs(in: spaces[1].id)[0], names = manager.tabs(in: spaces[1].id).map(\.id)
+        manager.select(picked)
+        manager.switchToSpace(spaces[0].id)
+        let controller = BrowserWindowController(tabManager: manager, frame: NSRect(x: -6000, y: 200, width: 1100, height: 700))
+        defer { controller.window?.close() }
+        let window = try #require(controller.window), sidebar = controller.sidebar
+        // A drop looks for a window in sight under it.
+        window.orderBack(nil)
+        window.contentView?.layoutSubtreeIfNeeded()
+        manager.switchToSpace(spaces[1].id)
+        try #require(sidebar.debugIsHandingOff)
+        sidebar.layoutSubtreeIfNeeded()
+        let row = try #require(sidebar.debugShownPane?.row(for: picked) as? InteractiveView)
+        let finger = TouchCarry()
+        TouchCarry.starting = finger
+        defer { finger.cancel() }
+        let point = row.convert(NSPoint(x: row.bounds.midX, y: row.bounds.midY), to: nil)
+        let down = try #require(NSEvent.mouseEvent(with: .leftMouseDown, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                   windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        #expect(row.onDragStart?(down) == true)
+        #expect(!sidebar.debugIsHandingOff && sidebar.list.isDragging)
+        let last = try #require(sidebar.list.row(for: manager.tabs(in: spaces[1].id)[2]))
+        let end = last.convert(NSPoint(x: last.bounds.midX, y: last.isFlipped ? last.bounds.maxY - 1 : 1), to: nil)
+        finger.move(to: end)
+        finger.release(at: end)
+        #expect(manager.tabs(in: spaces[1].id).map(\.id) == [names[1], names[2], names[0]])
+        #expect(manager.currentSpaceID == spaces[1].id)
+    }
+
+    /// A private window switches to no space, so a sideways swipe on its sidebar pulls none in.
+    @Test func aSwipeInAPrivateWindowPullsNothingIn() throws {
+        let spaces = ["One", "Two", "Three"].map { Library.shared.addSpace(name: $0, color: .sky) }
+        defer { spaces.forEach { Library.shared.removeSpace($0.id) }; HoverHold.release() }
+        let manager = TabManager(spaceID: spaces[1].id, isPrivate: true)
+        defer { manager.invalidate() }
+        manager.adopt([Tab(url: nil, title: "Private", spaceID: spaces[1].id)], in: spaces[1].id)
+        let controller = BrowserWindowController(tabManager: manager, frame: NSRect(x: -6000, y: 200, width: 1100, height: 700))
+        defer { controller.window?.close() }
+        controller.window?.contentView?.layoutSubtreeIfNeeded()
+        let sidebar = controller.sidebar
+        _ = sidebar.handleSwipe(try #require(scroll(0, phase: 1)))
+        try pull(sidebar, from: 0, to: 0.5)
+        #expect(sidebar.debugShownPane == nil && sidebar.debugChromeBlendShare == nil)
+        #expect(controller.root.debugSwipeIncoming == nil)
+        _ = sidebar.handleSwipe(try #require(scroll(0, phase: 4)))
+        #expect(manager.currentSpaceID == spaces[1].id)
+    }
+
+    /// Switched by key with the fingers still down mid-swipe: the buttons are in the window's own look at once.
+    @Test func aSwitchByKeyMidSwipeEndsTheBlend() throws {
+        let spaces = ["Day", "Night"].map { Library.shared.addSpace(name: $0, color: .sky) }
+        let third = Library.shared.addSpace(name: "Black", color: .ink)
+        defer { (spaces + [third]).forEach { Library.shared.removeSpace($0.id) }; HoverHold.release() }
+        let manager = TabManager(spaceID: spaces[1].id)
+        defer { manager.invalidate() }
+        let controller = BrowserWindowController(tabManager: manager, frame: NSRect(x: -6000, y: 200, width: 1100, height: 700))
+        defer { controller.window?.close() }
+        controller.window?.contentView?.layoutSubtreeIfNeeded()
+        let sidebar = controller.sidebar
+        _ = sidebar.handleSwipe(try #require(scroll(0, phase: 1)))
+        try pull(sidebar, from: 0, to: 0.5)
+        try #require(sidebar.debugChromeBlendShare != nil)
+        manager.switchToSpace(spaces[0].id)
+        #expect(sidebar.debugChromeBlendShare == nil && sidebar.reloadButton.inkShown == nil)
+        _ = sidebar.handleSwipe(try #require(scroll(0, phase: 4)))
+        #expect(sidebar.debugChromeBlendShare == nil && manager.currentSpaceID == spaces[0].id)
+    }
+
+    /// More rows than fit fade at the list's foot, and don't once scrolled to the end.
+    @Test func theListFadesAtItsFootWhileMoreRunOnUnderIt() throws {
+        let space = Library.shared.addSpace(name: "Long", color: .sky)
+        defer { Library.shared.removeSpace(space.id) }
+        let manager = TabManager(spaceID: space.id)
+        defer { manager.invalidate() }
+        manager.adopt((0..<40).map { Tab(url: nil, title: "Tab \($0)", spaceID: space.id) }, in: space.id)
+        let controller = BrowserWindowController(tabManager: manager, frame: NSRect(x: -6000, y: 200, width: 1100, height: 700))
+        defer { controller.window?.close() }
+        controller.window?.contentView?.layoutSubtreeIfNeeded()
+        let scroll = try #require(controller.sidebar.list.enclosingScrollView)
+        func foot() throws -> CGFloat {
+            let mask = try #require(scroll.layer?.mask as? CAGradientLayer)
+            return try #require(mask.colors?.last.map { ($0 as! CGColor).alpha })
+        }
+        #expect(try foot() == 0)
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: controller.sidebar.list.frame.height - scroll.contentView.bounds.height))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        #expect(try foot() == 1)
+    }
+
     /// From an empty light space to a black one with tabs, as the owner swiped: each list on its own color all the way,
     /// the black space's page sliding in with the fingers, its titles drawn the moment it lands, and no row lighting up
     /// or opening a preview while the list moves under a still pointer.
@@ -505,14 +656,28 @@ struct SpaceSwitchLookTests {
         shot(controller, "settled")
         #expect([sidebar.sidebarButton, sidebar.backButton, sidebar.forwardButton, sidebar.reloadButton, sidebar.downloadsButton].allSatisfy { $0.appearance == nil })
         // Still no hover until the pointer moves; then it's back.
-        let settled = try #require(allViews(sidebar.list).compactMap { $0 as? TabRowView }.first)
+        let settled = try #require(sidebar.list.row(for: other) as? TabRowView)
         settled.mouseEntered(with: try entered(settled))
         #expect(!settled.isHovered)
         let moved = try #require(CGEvent(mouseEventSource: nil, mouseType: .mouseMoved, mouseCursorPosition: .zero, mouseButton: .left))
         moved.setIntegerValueField(.mouseEventDeltaX, value: 3)
+        // The pointer is on the row already, so AppKit sends it no mouseEntered: the first move lights it.
+        controller.window?.orderFrontRegardless()
+        let pointer = settled.convert(NSPoint(x: settled.bounds.midX, y: settled.bounds.midY), to: nil)
+        let active = SidebarView.appIsActive, landed = TouchPress.landedAt
+        InteractiveView.debugPointerInWindow = { pointer }
+        InteractiveView.heldButtons = { 0 }
+        SidebarView.appIsActive = { true }
+        TouchPress.landedAt = nil
+        defer {
+            InteractiveView.debugPointerInWindow = nil
+            InteractiveView.heldButtons = { NSEvent.pressedMouseButtons }
+            SidebarView.appIsActive = active
+            TouchPress.landedAt = landed
+        }
         HoverHold.pointer(try #require(NSEvent(cgEvent: moved)))
-        settled.mouseEntered(with: try entered(settled))
         #expect(settled.isHovered)
+        #expect(!settled.closeButton.isHidden)
     }
 
     /// The pages a space swipe slides, the one coming in and the one leaving, wear the page card's corners (its radius
@@ -593,6 +758,67 @@ struct SpaceSwitchLookTests {
 
     /// Every view under `view`.
     private func allViews(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(allViews) }
+
+    private func accent(of id: UUID, in look: NSAppearance) -> [CGFloat] { rgba(Brand.Theme.of(Library.shared.space(id)).accent, in: look) }
+
+    /// Between two pinned pages the star stays filled, in the color of the space whose page it's for: the one switched
+    /// to, and in the field a swipe brings in, the one coming.
+    @Test func aPinnedPagesStarTakesItsSpacesColor() throws {
+        let library = Library.shared, before = library.snapshot
+        defer { library.restore(before); HoverHold.release() }
+        let green = library.addSpace(name: "Green", color: .fern).id, red = library.addSpace(name: "Red", color: .red).id
+        let manager = TabManager(spaceID: green)
+        defer { manager.invalidate() }
+        let tabs = try [green, red].map { space in
+            let url = try #require(URL(string: "http://127.0.0.1:9/star/\(space)"))
+            let tab = Tab(url: url, title: "Pinned", spaceID: space)
+            manager.adoptBookmarkTab(tab, bookmarkID: try #require(library.addBookmark(url: url, title: "Pinned", to: space)).id)
+            return tab
+        }
+        tabs.reversed().forEach { manager.select($0) }
+        try #require(manager.currentSpaceID == green)
+        let controller = BrowserWindowController(tabManager: manager, frame: NSRect(x: -6000, y: 200, width: 1100, height: 700))
+        defer { controller.window?.close() }
+        controller.window?.contentView?.layoutSubtreeIfNeeded()
+        let sidebar = controller.sidebar, look = try #require(NSAppearance(named: .aqua))
+        func star(_ field: AddressView) -> [CGFloat] { rgba(field.saveButton.tint, in: look) }
+        try #require(!close(accent(of: green, in: look), accent(of: red, in: look)))
+        #expect(sidebar.address.isSaved && close(star(sidebar.address), accent(of: green, in: look)))
+        if !Tokens.Motion.reduceMotion {
+            _ = sidebar.handleSwipe(try #require(scroll(0, phase: 1)))
+            try pull(sidebar, from: 0, to: 0.5)
+            sidebar.layoutSubtreeIfNeeded()
+            let coming = try #require(sidebar.debugAddressView(of: red))
+            #expect(coming.isSaved && close(star(coming), accent(of: red, in: look)))
+            #expect(close(star(sidebar.address), accent(of: green, in: look)))
+            _ = sidebar.handleSwipe(try #require(scroll(0, phase: 8)))
+        }
+        manager.switchToSpace(red)
+        #expect(sidebar.address.isSaved && close(star(sidebar.address), accent(of: red, in: look)))
+        // Its tab picked from elsewhere (tab search, the tab switcher) goes to the other space too.
+        manager.select(tabs[0])
+        #expect(sidebar.address.isSaved && close(star(sidebar.address), accent(of: green, in: look)))
+    }
+
+    /// The space's color changed: the star, and the translate button at work, follow it.
+    @Test func theAddressFollowsItsSpacesNewColor() throws {
+        let library = Library.shared, before = library.snapshot
+        defer { library.restore(before) }
+        var space = library.addSpace(name: "Red", color: .red)
+        let look = try #require(NSAppearance(named: .aqua))
+        let field = AddressView()
+        field.setSaved(true, canSave: true)
+        field.setTranslation(available: true, translated: false, translating: true)
+        field.space = space.id
+        let red = accent(of: space.id, in: look)
+        #expect(close(rgba(field.saveButton.tint, in: look), red) && close(rgba(field.translateButton.tint, in: look), red))
+        space.hue = 0.55
+        library.setLook(space)
+        Brand.themeChanged.send(())
+        let blue = accent(of: space.id, in: look)
+        try #require(!close(red, blue))
+        #expect(close(rgba(field.saveButton.tint, in: look), blue) && close(rgba(field.translateButton.tint, in: look), blue))
+    }
 
     /// Swiping from a light space to a dark one, each list keeps its own space's light or dark and inks the whole way,
     /// so no title ever goes dark on black, and the window's color runs from one to the other with the fingers.

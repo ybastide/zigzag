@@ -104,6 +104,162 @@ struct SidebarPostTestFixTests {
         #expect(a.bookmarkTab(for: l.id) == nil)
     }
 
+    /// Picked tabs dropped in another window's tabs land together where its line was, in their own order: before a tab,
+    /// after the last and at the top. One ⌘Z sends them back.
+    @Test func pickedTabsLandWhereTheOtherWindowsLineWas() throws {
+        let before = Library.shared.snapshot
+        let space = Library.shared.spaces[0].id
+        clearPinned(in: space)
+        defer { Library.shared.restore(before) }
+        for (index, expected) in [(2, ["A", "B", "X", "Y", "C"]), (3, ["A", "B", "C", "X", "Y"]), (0, ["X", "Y", "A", "B", "C"])] {
+            let a = TabManager(spaceID: space), b = TabManager(spaceID: space)
+            defer { a.invalidate(); b.invalidate() }
+            func tab(_ title: String, in manager: TabManager) -> Tab { Tab(url: URL(string: "https://example.com/\(title)"), title: title, spaceID: space) }
+            let picked = ["X", "Y"].map { tab($0, in: a) }
+            a.adopt([tab("Stays", in: a)] + picked, in: space)
+            b.adopt(["A", "B", "C"].map { tab($0, in: b) }, in: space)
+            let aw = BrowserWindowController(tabManager: a, frame: NSRect(x: 0, y: 0, width: 900, height: 700))
+            let bw = BrowserWindowController(tabManager: b, frame: NSRect(x: 900, y: 0, width: 900, height: 700))
+            defer { aw.window?.close(); bw.window?.close() }
+            let drop = SidebarDrop(section: .tabs, index: index, folder: nil, place: .gap(above: nil, below: nil, depth: 0))
+            _ = bw.listMovePickedToWindow(picked.map { .tab($0.id) }, around: .tab(picked[0].id), to: drop, from: aw)
+            #expect(b.tabs(in: space).map(\.displayTitle) == expected, "\(index)")
+            #expect(a.tabs(in: space).map(\.displayTitle) == ["Stays"])
+            bw.sidebarUndo.undo()
+            #expect(b.tabs(in: space).map(\.displayTitle) == ["A", "B", "C"], "\(index)")
+            #expect(a.tabs(in: space).map(\.displayTitle) == ["Stays", "X", "Y"], "\(index)")
+        }
+    }
+
+    /// A tab and a pinned page picked together keep their order where the line was.
+    @Test func aPickedTabAndPinnedPageLandTogetherInTheOtherWindow() throws {
+        let before = Library.shared.snapshot
+        let space = Library.shared.spaces[0].id
+        clearPinned(in: space)
+        defer { Library.shared.restore(before) }
+        let pin = try #require(Library.shared.addBookmark(url: URL(string: "https://example.com/pin")!, title: "Pin", to: space))
+        let a = TabManager(spaceID: space), b = TabManager(spaceID: space)
+        defer { a.invalidate(); b.invalidate() }
+        func tab(_ title: String) -> Tab { Tab(url: URL(string: "https://example.com/\(title)"), title: title, spaceID: space) }
+        let picked = tab("X")
+        a.adopt([tab("Stays"), picked], in: space)
+        b.adopt(["A", "B", "C"].map { tab($0) }, in: space)
+        let aw = BrowserWindowController(tabManager: a, frame: NSRect(x: 0, y: 0, width: 900, height: 700))
+        let bw = BrowserWindowController(tabManager: b, frame: NSRect(x: 900, y: 0, width: 900, height: 700))
+        defer { aw.window?.close(); bw.window?.close() }
+        let drop = SidebarDrop(section: .tabs, index: 2, folder: nil, place: .gap(above: nil, below: nil, depth: 0))
+        _ = bw.listMovePickedToWindow([.bookmark(pin.id), .tab(picked.id)], around: .tab(picked.id), to: drop, from: aw)
+        #expect(b.tabs(in: space).map(\.displayTitle) == ["A", "B", "Pin", "X", "C"])
+        #expect(Library.shared.bookmark(pin.id) == nil)
+    }
+
+    /// Windows that share their tabs (#162): tabs picked in one and dropped in the other's list land at the line in their
+    /// order, further down or up, and one ⌘Z puts them back.
+    @Test(arguments: [(["A", "B"], 3, ["C", "A", "B", "D"]), (["C", "D"], 1, ["A", "C", "D", "B"]), (["A", "C"], 4, ["B", "D", "A", "C"])])
+    func pickedTabsLandAtTheLineInAWindowSharingThem(picked: [String], line: Int, after: [String]) throws {
+        let before = Library.shared.snapshot
+        let space = Library.shared.spaces[0].id
+        defer { Library.shared.restore(before) }
+        let a = TabManager(spaceID: space), b = TabManager(spaceID: space)
+        defer { a.invalidate(); b.invalidate() }
+        TabStore.share([a, b])
+        let tabs = ["A", "B", "C", "D"].map { Tab(url: URL(string: "https://example.com/\($0)"), title: $0, spaceID: space) }
+        a.adopt(tabs, in: space)
+        let aw = BrowserWindowController(tabManager: a, frame: NSRect(x: 0, y: 0, width: 900, height: 700))
+        let bw = BrowserWindowController(tabManager: b, frame: NSRect(x: 900, y: 0, width: 900, height: 700))
+        defer { aw.window?.close(); bw.window?.close() }
+        let rows = tabs.filter { picked.contains($0.displayTitle) }.map { SidebarItem.tab($0.id) }
+        let drop = SidebarDrop(section: .tabs, index: line, folder: nil, place: .gap(above: nil, below: nil, depth: 0))
+        _ = bw.listMovePickedToWindow(rows, around: rows[0], to: drop, from: aw)
+        #expect(b.tabs(in: space).map(\.displayTitle) == after)
+        bw.sidebarUndo.undo()
+        #expect(b.tabs(in: space).map(\.displayTitle) == ["A", "B", "C", "D"])
+    }
+
+    /// How a picked set goes to another space.
+    enum WayThere: String, CaseIterable {
+        case dot, menu, menuWithMore
+
+        @MainActor func send(_ items: [SidebarItem], to space: UUID, in controller: BrowserWindowController) {
+            switch self {
+            case .dot: controller.listMovePickedToSpace(items, spaceID: space)
+            case .menu: controller.moveMarked(items, to: space)
+            case .menuWithMore: controller.movePickedSidebarSet(items, to: space)
+            }
+        }
+    }
+
+    /// Where the tabs that aren't picked are.
+    enum Staying: String, CaseIterable { case below, above, nowhere }
+
+    /// tabs.md: many picked tabs sent to another space with the one you're on, and an unloaded pinned page. The window
+    /// goes straight on to the next tab that stays, or to none, and none of the others loads, there or back with ⌘Z.
+    @Test(arguments: WayThere.allCases, Staying.allCases)
+    func pickedTabsGoToAnotherSpaceWithoutOpeningOnTheWay(way: WayThere, staying: Staying) throws {
+        let before = Library.shared.snapshot
+        defer { Library.shared.restore(before) }
+        let space = Library.shared.spaces[0].id
+        let other = Library.shared.addSpace(name: "Sent").id
+        let manager = TabManager(spaceID: space)
+        defer { manager.invalidate() }
+        let controller = BrowserWindowController(tabManager: manager, frame: NSRect(x: 0, y: 0, width: 900, height: 700))
+        defer { controller.window?.close() }
+        let tabs = try (0..<24).map { i in Tab(url: try #require(URL(string: "http://127.0.0.1:9/sent/\(i)")), title: "Sent \(i)", spaceID: space) }
+        manager.adopt(tabs, in: space)
+        let address = try #require(URL(string: "http://127.0.0.1:9/sent/pinned"))
+        let mark = try #require(Library.shared.addBookmark(url: address, title: "Pinned", to: space))
+        let pinned = Tab(url: mark.url, title: mark.title, spaceID: space)
+        manager.adoptBookmarkTab(pinned, bookmarkID: mark.id)
+        manager.select(tabs[12])
+        let picked: [Tab], next: Tab?
+        switch staying {
+        case .below: (picked, next) = (Array(tabs[4..<20]), tabs[20])
+        case .above: (picked, next) = (Array(tabs[4...]), tabs[3])
+        case .nowhere: (picked, next) = (tabs, nil)
+        }
+        let undo = controller.sidebarUndo
+        undo.groupsByEvent = false
+        undo.beginUndoGrouping()
+        way.send([.bookmark(mark.id)] + picked.map { .tab($0.id) }, to: other, in: controller)
+        undo.endUndoGrouping()
+
+        #expect(manager.tabs(in: other).map(\.id) == picked.map(\.id), "all there, in order")
+        #expect(manager.tabs(in: space).map(\.id) == tabs.filter { !picked.contains($0) }.map(\.id))
+        #expect(pinned.spaceID == other)
+        #expect(manager.currentSpaceID == space && manager.selectedTab === next)
+        func loaded() -> Set<UUID> { Set((tabs + [pinned]).filter { $0.webView != nil }.map(\.id)) }
+        let shown = Set([tabs[12], next].compactMap { $0?.id })
+        #expect(loaded() == shown, "only the one you were on and the one you're on now")
+        undo.undo()
+        #expect(manager.tabs(in: space).map(\.id) == tabs.map(\.id))
+        #expect(manager.selectedTab === tabs[12] && pinned.spaceID == space)
+        #expect(loaded() == shown)
+    }
+
+    /// A tab and the pinned page beside it, both picked: both go, and the window stays in its space, on the next tab.
+    @Test(arguments: WayThere.allCases, [true, false])
+    func aTabAndThePinnedPageBesideItGoTogether(way: WayThere, onThePinnedPage: Bool) throws {
+        let before = Library.shared.snapshot
+        defer { Library.shared.restore(before) }
+        let space = Library.shared.spaces[0].id
+        let other = Library.shared.addSpace(name: "Sent beside").id
+        let manager = TabManager(spaceID: space)
+        defer { manager.invalidate() }
+        let controller = BrowserWindowController(tabManager: manager, frame: NSRect(x: 0, y: 0, width: 900, height: 700))
+        defer { controller.window?.close() }
+        let address = try #require(URL(string: "http://127.0.0.1:9/beside"))
+        let tabs = (0..<4).map { i in Tab(url: address.appendingPathComponent("\(i)"), title: "Beside \(i)", spaceID: space) }
+        manager.adopt(tabs, in: space)
+        let mark = try #require(Library.shared.addBookmark(url: address.appendingPathComponent("pinned"), title: "Pinned", to: space))
+        let pinned = manager.pageTab(for: mark)
+        manager.makeSplit(tabs[1], with: pinned)
+        manager.select(onThePinnedPage ? pinned : tabs[1])
+        #expect(manager.split(for: tabs[1])?.contains(pinned.id) == true)
+        way.send([.bookmark(mark.id), .tab(tabs[1].id)], to: other, in: controller)
+        #expect(tabs[1].spaceID == other && pinned.spaceID == other)
+        #expect(manager.currentSpaceID == space && manager.selectedTab === tabs[2])
+        #expect(tabs[0].webView == nil && tabs[3].webView == nil)
+    }
 
     /// A picked set let go on another space's dot moves every folder there as one undoable change.
     @Test func aPickedSetDroppedOnAnotherSpaceDotMovesBothFoldersInOneUndo() throws {
@@ -444,6 +600,49 @@ struct SidebarPostTestFixTests {
         })
     }
 
+    /// Nor does it split a tab's or a pinned page's row: on the row's middle the line shows, and the whole set lands
+    /// there.
+    @Test(arguments: [false, true])
+    func aPickedTabSetDroppedOnARowsMiddleLandsThereWhole(onAPin: Bool) throws {
+        let before = Library.shared.snapshot
+        defer { Library.shared.restore(before) }
+        let saved = SidebarView.pinnedTabsAsTiles
+        defer { SidebarView.pinnedTabsAsTiles = saved }
+        SidebarView.pinnedTabsAsTiles = false
+        let space = Library.shared.spaces[0].id
+        clearPinned(in: space)
+        let pins = try ["P1", "P2"].map { try #require(Library.shared.addBookmark(url: URL(string: "https://example.com/picked-middle-\($0)")!, title: $0, to: space)) }
+        let manager = TabManager(spaceID: space)
+        let tabs = (0..<4).map { Tab(url: URL(string: "https://example.com/picked-middle-\($0)")!, title: "T\($0)", spaceID: space) }
+        manager.adopt(tabs, in: space)
+        defer { tabs.forEach { $0.close() }; manager.invalidate() }
+        let controller = BrowserWindowController(tabManager: manager, frame: NSRect(x: 0, y: 0, width: 900, height: 700))
+        defer { controller.window?.close() }
+        controller.window?.orderFront(nil)
+        controller.sidebar.reloadSpaces(current: space)
+        controller.sidebar.layoutSubtreeIfNeeded()
+        let list = controller.sidebar.list
+        list.layoutSubtreeIfNeeded()
+        let target = try #require(onAPin ? list.row(forBookmark: pins[0].id) : list.tabRow(tabs[0].id))
+        let middle = target.convert(NSPoint(x: target.bounds.midX, y: target.bounds.midY), to: nil)
+        // Just under the row's middle line, where one tab alone would be offered its half.
+        let point = NSPoint(x: middle.x, y: middle.y - 2)
+        list.mark(pages: [tabs[2], tabs[3]])
+        #expect(list.marked.count == 2)
+        let (finger, start) = try beginRowDrag(try #require(list.tabRow(tabs[2].id)), in: try #require(controller.window))
+        defer { TouchCarry.starting = nil }
+        finger.move(to: start)
+        finger.move(to: point)
+        #expect(list.debugSplitCandidate == nil && list.debugInsertionLine != nil, "the line, not half the row")
+        finger.release(at: point)
+        #expect(tabs.allSatisfy { manager.split(for: $0) == nil } && Library.shared.pinnedSplits(in: space).isEmpty, "nothing is split")
+        if onAPin {
+            #expect(Library.shared.bookmarks(in: space).map { Optional($0.id) } == [pins[0].id, tabs[2].bookmarkID, tabs[3].bookmarkID, pins[1].id])
+        } else {
+            #expect(manager.tabs(in: space).map(\.id) == [tabs[0].id, tabs[2].id, tabs[3].id, tabs[1].id])
+        }
+    }
+
     /// A lone pinned folder over another window's Tabs section shows no place there and does nothing on release.
     /// Main has no single-folder drop there, and the user asked for that no-op instead of dissolving the folder.
     @Test func aLoneFolderDroppedOnAnotherWindowsTabsStaysPut() throws {
@@ -566,8 +765,9 @@ struct SidebarPostTestFixTests {
         defer { source.window?.close(); target.window?.close() }
         let sourceWindow = try #require(source.window)
         let targetWindow = try #require(target.window)
-        targetWindow.orderFrontRegardless()
+        // The target in front: on a small screen the two are moved over each other, all but the row that's dragged.
         sourceWindow.orderFrontRegardless()
+        targetWindow.orderFrontRegardless()
         source.sidebar.reloadSpaces(current: personal)
         source.sidebar.layoutSubtreeIfNeeded()
         let sourceList = source.sidebar.list

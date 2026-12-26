@@ -241,7 +241,7 @@ final class IconGrid: NSView, NSTextFieldDelegate {
     }
 
     required init?(coder: NSCoder) { fatalError() }
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
 
     /// Picks it, as a click on its cell does.
     func pick(_ icon: String?) {
@@ -450,6 +450,8 @@ final class IconPickerPanel: FloatingPanelView {
     static weak var current: IconPickerPanel?
     /// The row it was opened beside, if any.
     private(set) weak var row: NSView?
+    /// Whether the tab, page or folder it's for is still there; gone, the panel goes too.
+    var itemExists: () -> Bool = { true }
     /// How wide it is: the grid and its padding.
     var preferredWidth: CGFloat { IconGrid.width + pad * 2 }
 
@@ -539,6 +541,7 @@ final class IconPickerPanel: FloatingPanelView {
     func close() {
         if let monitor { TouchPress.removeMonitor(monitor) }
         monitor = nil
+        giveKeyboardBack()
         dismiss()
         if IconPickerPanel.current === self { IconPickerPanel.current = nil }
     }

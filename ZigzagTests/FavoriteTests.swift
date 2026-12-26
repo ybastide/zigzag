@@ -376,6 +376,66 @@ struct BookmarkTitleTests {
         _ = (notes, video)
     }
 
+    /// Each page of a split or tile group has its own speaker on its icon, which mutes that page alone.
+    @Test func eachPageOfASplitTileHasItsOwnSpeaker() throws {
+        let marks = ["Docs", "Video", "Notes"].map { Bookmark(url: URL(string: "https://\($0.lowercased()).example.com/")!, title: $0) }
+        let tile = FavoriteTile(bookmark: marks[0], partners: Array(marks.dropFirst()))
+        tile.update(marks[0], partners: Array(marks.dropFirst()), regions: [.left, .topRight, .bottomRight])
+        tile.frame = NSRect(x: 0, y: 0, width: 80, height: Tokens.Sidebar.favoriteHeight)
+        let pages = marks.map { Tab(url: $0.url, title: $0.title, spaceID: UUID()) }
+        tile.track(pages[0], partners: Array(pages.dropFirst()))
+        func speakers() -> [IconButton] { tile.subviews.compactMap { $0 as? IconButton }.filter { SpeakerBadge.isBadge($0) && !$0.isHidden } }
+        func says(_ page: Int) throws -> Bool {
+            let words = try #require(TabRowView.soundWords(for: pages[page], page: marks[page].title))
+            return (tile.accessibilityValue() as? String)?.contains(words) == true
+        }
+        #expect(speakers().isEmpty)
+
+        pages[1].debugShowSound(playing: true, muted: false)
+        tile.layoutSubtreeIfNeeded()
+        #expect(speakers().count == 1)
+        #expect(tile.pageIcons.prefix(3).map { $0.speakerCut != nil } == [false, true, false])
+        #expect(try says(1))
+        let speaker = try #require(speakers().first)
+        #expect(speaker.frame.intersects(tile.pageIcons[1].frame))
+        speaker.onClick?(NSEvent())
+        #expect(pages.map(\.isMuted) == [false, true, false])
+        #expect(try says(1))
+
+        pages[0].debugShowSound(playing: true, muted: false)
+        tile.layoutSubtreeIfNeeded()
+        #expect(speakers().count == 2)
+        #expect(try says(0))
+        #expect(try says(1))
+
+        for page in pages { page.debugShowSound(playing: false, muted: false) }
+        tile.layoutSubtreeIfNeeded()
+        #expect(speakers().isEmpty && tile.pageIcons.allSatisfy { $0.speakerCut == nil })
+        #expect(tile.accessibilityValue() as? String == nil)
+    }
+
+    /// VoiceOver has an Unload action for each open page of a split's tile, as for its row.
+    @Test func voiceOverUnloadsEachOpenPageOfASplitsTile() throws {
+        let marks = ["Docs", "Video", "Notes"].map { Bookmark(url: URL(string: "https://\($0.lowercased()).example.com/")!, title: $0) }
+        let pages = marks.map { Tab(url: URL(string: "about:blank"), title: $0.title, spaceID: UUID()) }
+        defer { pages.forEach { $0.close() } }
+        for page in [pages[0], pages[2]] { page.ensureWebView() }
+        let grid = FavoritesView(frame: NSRect(x: 0, y: 0, width: 200, height: 200))
+        var unloaded: [UUID] = []
+        grid.onClosePage = { unloaded.append($0.id) }
+        func show(_ open: [Int]) {
+            grid.reload(favorites: [(marks[0], partners: Array(marks.dropFirst()))], selectedID: nil,
+                        tabs: Dictionary(uniqueKeysWithValues: open.map { (marks[$0].id, pages[$0]) }))
+        }
+        show([0, 1, 2])
+        let tile = try #require(grid.tile(for: marks[0].id) as? FavoriteTile)
+        #expect(tile.accessibilityCustomActions()?.map(\.name) == ["Unload Docs", "Unload Notes"])
+        #expect(tile.accessibilityCustomActions()?.last?.handler?() == true)
+        #expect(unloaded == [marks[2].id])
+        show([0])
+        #expect(tile.accessibilityCustomActions()?.map(\.name) == ["Unload Docs"])
+    }
+
     @Test func anAwayPageWithoutAnIconYetShowsTheFavoritesOwn() {
         let current = NSImage(size: NSSize(width: 16, height: 16))
         #expect(FavoriteTile.awayIcon(away: true, current: current) === current)

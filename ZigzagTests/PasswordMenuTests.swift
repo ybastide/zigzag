@@ -242,6 +242,26 @@ struct PasswordMenuTests {
         #expect(heard.moves.count > count)
     }
 
+    /// A box on the page scrolling by itself, a carousel or the page's own glide, leaves the menu: only your own scroll
+    /// closes it (`Autofill.scrollHidesMenu`).
+    @Test func aBoxThatScrollsByItselfLeavesTheMenu() async throws {
+        let (webView, window, heard, _) = await page("""
+        <form><input id="u" name="email" autocomplete="username"><input id="p" type="password"></form>
+        <div id="box" style="width:200px;height:60px;overflow:auto"><div style="height:600px"></div></div>
+        """, drawn: true)
+        defer { window.orderOut(nil) }
+        let (x, y) = try await spot("#u", in: webView)
+        try await click(webView, x: x, y: y)
+        try #require(heard.kinds.contains("focus"))
+        _ = try await webView.callAsyncJavaScript("window.__zigzagSuggesting = true", arguments: [:], in: nil, contentWorld: .defaultClient)
+        _ = try await webView.callAsyncJavaScript("""
+        const box = document.getElementById('box');
+        await new Promise((done) => { box.addEventListener('scroll', done, { once: true }); box.scrollTop = 200; });
+        """, arguments: [:], in: nil, contentWorld: .page)
+        _ = try await webView.callAsyncJavaScript("return 1", arguments: [:], in: nil, contentWorld: .defaultClient)
+        #expect(!heard.kinds.contains("blur"))
+    }
+
     /// Pinched in, the page's CSS pixels are bigger on screen: the menu still goes under the field (#378).
     @Test func aPinchedPageStillPutsTheMenuUnderItsField() {
         let css = NSRect(x: 40, y: 90, width: 320, height: 30)
@@ -373,7 +393,7 @@ struct PasswordMenuTests {
         return try #require(tab.webView)
     }
 
-    private func menuIsUp(in host: PromptHost) -> Bool {
+    private func menuIsUp(in host: PageOverlay) -> Bool {
         host.promptOverlay.subviews.contains { ($0 as? AutofillMenu)?.dismissing == false }
     }
 
@@ -430,7 +450,7 @@ struct PasswordMenuTests {
         return try #require(heard.frame)
     }
 
-    private func toast(in host: PromptHost) -> String? {
+    private func toast(in host: PageOverlay) -> String? {
         host.promptOverlay.subviews.lazy.compactMap { $0 as? ToastView }.first { !$0.dismissing }?.label.stringValue
     }
 
@@ -453,6 +473,439 @@ struct PasswordMenuTests {
                 Autofill.tellGenerated(saved: false, on: here, in: webView)
                 #expect(toast(in: host) == "Couldn’t save the new password. Copy it before you leave this page.")
             }
+        }
+    }
+
+    // MARK: Pop-up windows
+
+    /// A pop-up `tab`'s page opened, on a page of `site`, once it's laid out; `store`: another store than the tab's own.
+    private func openPopUp(_ site: URL, from tab: Tab, store: WKWebsiteDataStore? = nil) async throws -> PopupWindowController {
+        let opener = try await loaded(tab), configuration = opener.configuration
+        if let store { configuration.websiteDataStore = store }
+        return try await openPopUp(site, configuration: configuration, parent: opener.window, opener: tab)
+    }
+
+    private func openPopUp(_ site: URL, configuration: WKWebViewConfiguration, parent: NSWindow?, opener: Tab?) async throws -> PopupWindowController {
+        let webView = PopupWindowController.open(configuration: configuration, features: WKWindowFeatures(), parent: parent, opener: opener)
+        let popup = try #require(PopupWindowController.showing(webView))
+        await load(site.appendingPathComponent("signin"), in: webView)
+        return popup
+    }
+
+    private func load(_ url: URL, in webView: WKWebView) async {
+        webView.load(URLRequest(url: url))
+        #expect(await until { !webView.isLoading && webView.title == "page" && webView.url?.path == url.path })
+        for _ in 0..<250 {
+            if let width = try? await webView.evaluateJavaScript("innerWidth") as? Double, width > 0 { return }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        Issue.record("the page never got its size")
+    }
+
+    @Test func aFieldInAPopUpGetsTheMenu() async throws {
+        try await withPage(details) { url in
+            let app = try openApp(url)
+            defer { app.window?.close() }
+            let popup = try await openPopUp(url, from: app.tab)
+            defer { popup.window?.close() }
+            let webView = popup.webView
+            #expect(Autofill.isInFront(webView))
+            try await clickDetails(webView)
+            #expect(await until { menuIsUp(in: popup) })
+            #expect(!menuIsUp(in: app))
+            if #available(macOS 27, *) { #expect(AutofillKeyIcon.shows(in: webView) == AutofillKeyIcon.shows(in: app.tab.webView)) }
+
+            // It goes with the page it was for, and with the window.
+            await load(url.appendingPathComponent("next"), in: webView)
+            #expect(await until { !menuIsUp(in: popup) })
+            try await clickDetails(webView)
+            #expect(await until { menuIsUp(in: popup) })
+            popup.window?.close()
+            #expect(!menuIsUp(in: popup))
+            #expect(!Autofill.isInFront(webView))
+        }
+    }
+
+    /// A fill for another site than the pop-up's own puts nothing in, and says so over it.
+    @Test func whatAFillHasToSayShowsInAPopUp() async throws {
+        try await withPage("<form><input id='u' name='email' autocomplete='username'><input id='p' type='password'></form>") { url in
+            let app = try openApp(url)
+            defer { app.window?.close() }
+            let popup = try await openPopUp(url, from: app.tab)
+            defer { popup.window?.close() }
+            let webView = popup.webView
+            let frame = try await mainFrame(of: webView)
+            let here = try #require(Origin(webView.url)), elsewhere = try #require(Origin(URL(string: "https://other.example")))
+            Autofill.shared.fillFromSystem(username: SecretString("sam"), password: SecretString("fake-pass"), into: (webView, frame, elsewhere))
+            #expect(toast(in: popup) == "This page changed before Lacet could fill it. Click the field again.")
+            #expect(await value("p", in: webView) == "")
+            Autofill.shared.fillFromSystem(username: SecretString(""), password: SecretString("fake-pass"), into: (webView, frame, here))
+            #expect(await until { toast(in: popup) == "Only the password was filled. Type your username." })
+            #expect(await value("p", in: webView) == "fake-pass")
+        }
+    }
+
+    /// A private window's pop-up was taken for an everyday page: it has no tab to say otherwise.
+    @Test func aPrivateWindowsPopUpIsPrivate() async throws {
+        try await withPage(details) { url in
+            let app = try openApp(url)
+            defer { app.window?.close() }
+            let popup = try await openPopUp(url, from: app.tab, store: .nonPersistent())
+            defer { popup.window?.close() }
+            #expect(Autofill.isPrivate(popup.webView))
+            // Your card is offered in no private window.
+            try await clickDetails(popup.webView)
+            #expect(await clicksReach(popup.webView, "n"))
+            #expect(!menuIsUp(in: popup))
+        }
+    }
+
+    // MARK: Saving from a pop-up window
+
+    private func form(password: String, button: String) -> String {
+        """
+        <meta charset="utf-8"><form onsubmit="event.preventDefault()"><input id="u" name="email" autocomplete="username">
+        <input id="p" type="password" autocomplete="\(password)"><button id="go">\(button)</button></form>
+        """
+    }
+
+    /// Runs `body` with a pop-up on a page of `html`, which an installed app's page on another site opened, and an empty
+    /// vault in place of yours.
+    private func withPopUp(_ html: String, store: WKWebsiteDataStore? = nil,
+                           _ body: (_ app: WebAppWindowController, _ popup: PopupWindowController, _ vault: PasswordStore) async throws -> Void) async throws {
+        try await withPage(html) { url in
+            let vault = PasswordStore(label: "Zigzag Test memory", synchronizable: false), yours = PasswordCapture.shared.store
+            PasswordCapture.shared.store = vault
+            defer { PasswordCapture.shared.store = yours }
+            let app = try openApp(url)
+            defer { app.window?.close() }
+            let port = try #require(url.port)
+            let site = try #require(URL(string: "http://localhost:\(port)"))
+            let popup = try await openPopUp(site, from: app.tab, store: store)
+            defer { popup.window?.close() }
+            defer { SavePasswordPrompt.debugClose() }
+            try await body(app, popup, vault)
+        }
+    }
+
+    /// Presses the form's button and gives a site the time it takes to answer.
+    private func pressButton(_ webView: WKWebView) async throws {
+        let (x, y) = try await spot("#go", in: webView)
+        try await click(webView, x: x, y: y)
+        try await Task.sleep(for: .milliseconds(200))
+    }
+
+    /// Fills the form as the menu does and presses its button.
+    private func signIn(_ webView: WKWebView, password: String = "fake-pass") async throws {
+        let site = try #require(Origin(webView.url))
+        _ = try await webView.callAsyncJavaScript(Autofill.filler, arguments: ["username": "sam@example.com", "password": password,
+                                                                               "expectedOrigin": site.description],
+                                                  in: nil, contentWorld: .defaultClient)
+        #expect(await value("p", in: webView) == password)
+        try await pressButton(webView)
+    }
+
+    /// The site takes what was sent, as a page that signs in by script does: the form goes and the address changes.
+    private func takeLogin(_ webView: WKWebView, to path: String) async throws {
+        _ = try await webView.evaluateJavaScript("document.querySelector('form').remove(); history.pushState({}, '', '\(path)')")
+    }
+
+    /// Another form on the same page, after `takeLogin`.
+    private func show(_ form: String, in webView: WKWebView) async throws {
+        _ = try await webView.callAsyncJavaScript("document.body.insertAdjacentHTML('afterbegin', form); return 1", arguments: ["form": form],
+                                                  in: nil, contentWorld: .page)
+    }
+
+    private func waitForLogin(in vault: PasswordStore, _ isDone: (Credential) -> Bool) async throws {
+        for _ in 0..<500 {
+            if let login = try await vault.all().first, isDone(login) { return }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        Issue.record("the vault never changed")
+    }
+
+    private func asksToSave(in host: PromptHost) -> Bool {
+        host.promptOverlay.subviews.contains { ($0 as? SavePasswordPrompt)?.dismissing == false }
+    }
+
+    /// A sign-in that ends on another site keeps its question while that page changes its own address, and loses it
+    /// with the next site.
+    @Test func aSignInThatLandsOnAnotherSiteKeepsItsQuestion() async throws {
+        try await withPage("home") { url in
+            let app = try openApp(url)
+            defer { app.window?.close() }
+            defer { SavePasswordPrompt.debugClose() }
+            let page = try await loaded(app.tab)
+            let login = try #require(Origin(URL(string: "https://login.example.com/")))
+            SavePasswordPrompt.show(.save(username: "sam"), origin: login, password: SecretString("fake-pass"), in: app.tab)
+            #expect(await until { asksToSave(in: app) })
+            _ = try await page.evaluateJavaScript("history.pushState({}, '', '/home')")
+            #expect(await until { app.tab.url?.path == "/home" })
+            try await Task.sleep(for: .milliseconds(200))
+            #expect(asksToSave(in: app))
+            let port = try #require(url.port)
+            app.tab.load(try #require(URL(string: "http://localhost:\(port)/")))
+            #expect(await until { !asksToSave(in: app) })
+        }
+    }
+
+    /// A login sent in a sign-in pop-up was never offered: the pop-up closes before anything could ask in it.
+    @Test func aSignInPopUpThatClosesItselfOffersToSave() async throws {
+        try await withPopUp(form(password: "current-password", button: "Sign in")) { app, popup, _ in
+            try await signIn(popup.webView)
+            #expect(!asksToSave(in: app))
+            popup.webViewDidClose(popup.webView)
+            #expect(popup.isClosed)
+            #expect(await until { asksToSave(in: app) })
+            // The page that opened it goes on, signed in: it's still asked there.
+            app.tab.load(try #require(app.tab.url).appendingPathComponent("home"))
+            #expect(await until { app.tab.url?.path == "/home" && app.tab.webView?.isLoading == false })
+            #expect(asksToSave(in: app))
+        }
+    }
+
+    /// Signed in, and the pop-up stays open until you close it.
+    @Test func aPopUpYouCloseOnceSignedInOffersToSave() async throws {
+        try await withPopUp(form(password: "current-password", button: "Sign in")) { app, popup, _ in
+            try await signIn(popup.webView)
+            try await takeLogin(popup.webView, to: "/home")
+            #expect(await until(10) { PasswordCapture.shared.debugAsks(onClosing: popup) })
+            #expect(!asksToSave(in: app))
+            popup.window?.close()
+            #expect(await until { asksToSave(in: app) })
+        }
+    }
+
+    /// Signed in, then the password changed to a strong one: Save password? came up with the old one as the pop-up
+    /// closed, and Save put it over the strong one.
+    @Test func aStrongPasswordTakenSinceLeavesNothingToAsk() async throws {
+        try await withPopUp(form(password: "current-password", button: "Sign in")) { app, popup, vault in
+            let webView = popup.webView, site = try #require(Origin(webView.url))
+            try await signIn(webView)
+            try await takeLogin(webView, to: "/home")
+            #expect(await until(10) { PasswordCapture.shared.debugAsks(onClosing: popup) })
+
+            try await show(form(password: "new-password", button: "Change password"), in: webView)
+            #expect(try await fillStrong(webView, origin: site.description)?["index"] as? Int == 0)
+            try await PasswordCapture.shared.filledGenerated(SecretString("Strong-1-abc"), origin: site, username: "sam@example.com", sameForm: false, in: popup)
+            try await pressButton(webView)
+            try await takeLogin(webView, to: "/changed")
+            try await waitForLogin(in: vault) { !$0.isPendingGenerated }
+
+            popup.window?.close()
+            try await Task.sleep(for: .milliseconds(500))
+            #expect(!asksToSave(in: app))
+            let saved = try await vault.all()
+            #expect(saved.map(\.username) == ["sam@example.com"])
+            let kept = try await vault.password(for: try #require(saved.first).id)
+            #expect(kept.matches(SecretString("Strong-1-abc")))
+        }
+    }
+
+    /// A wrong password on the way to a page without a form, then the saved one: Update password? came up with the wrong
+    /// one as the pop-up closed.
+    @Test func aLaterSignInLeavesNothingToAsk() async throws {
+        let html = form(password: "current-password", button: "Sign in")
+        try await withPopUp(html) { app, popup, vault in
+            let webView = popup.webView, site = try #require(Origin(webView.url))
+            try await vault.save(origin: site, username: "sam@example.com", password: SecretString("right-pass"))
+            try await signIn(webView, password: "wrong-one")
+            try await takeLogin(webView, to: "/code")
+            #expect(await until(10) { PasswordCapture.shared.debugAsks(onClosing: popup) })
+
+            try await show(html, in: webView)
+            try await signIn(webView, password: "right-pass")
+            try await takeLogin(webView, to: "/home")
+            try await waitForLogin(in: vault) { $0.lastUsed != nil }
+            popup.window?.close()
+            try await Task.sleep(for: .milliseconds(500))
+            #expect(!asksToSave(in: app))
+        }
+    }
+
+    /// The account got a newer password elsewhere while the pop-up stayed open.
+    @Test func aLoginChangedSinceIsNotAskedAbout() async throws {
+        try await withPopUp(form(password: "current-password", button: "Sign in")) { app, popup, vault in
+            let site = try #require(Origin(popup.webView.url))
+            try await signIn(popup.webView)
+            try await takeLogin(popup.webView, to: "/home")
+            #expect(await until(10) { PasswordCapture.shared.debugAsks(onClosing: popup) })
+            try await vault.save(origin: site, username: "sam@example.com", password: SecretString("newer-pass"))
+            popup.window?.close()
+            try await Task.sleep(for: .milliseconds(500))
+            #expect(!asksToSave(in: app))
+        }
+    }
+
+    /// A pop-up opened from another one with no tab of its own, and one whose tab has closed since, never asked.
+    @Test(arguments: [false, true]) func aPopUpWithNoOpenTabAsksOverTheWindowItCameFrom(fromAPopUp: Bool) async throws {
+        try await withPopUp(form(password: "current-password", button: "Sign in")) { app, first, _ in
+            let site = try #require(URL(string: "/", relativeTo: first.webView.url)?.absoluteURL)
+            let closed = Tab(url: nil, title: "Closed", spaceID: app.tab.spaceID)
+            closed.close()
+            let popup = try await openPopUp(site, configuration: first.webView.configuration, parent: fromAPopUp ? first.window : app.window,
+                                            opener: fromAPopUp ? nil : closed)
+            defer { popup.window?.close() }
+            try await signIn(popup.webView)
+            popup.webViewDidClose(popup.webView)
+            #expect(await until { asksToSave(in: app) })
+            withExtendedLifetime(closed) {}
+        }
+    }
+
+    /// Closed by you, or by a Cancel in it or in the page that opened it, with the sign-in unanswered: the password may be
+    /// wrong.
+    @Test(arguments: ["you", "its Cancel", "its opener's Cancel"]) func aPopUpClosedBeforeTheSiteAnswersOffersNothing(by closer: String) async throws {
+        try await withPopUp(form(password: "current-password", button: "Sign in")) { app, popup, _ in
+            try await signIn(popup.webView)
+            if closer == "you" {
+                popup.window?.close()
+            } else {
+                let page = closer == "its Cancel" ? popup.webView : try #require(app.tab.webView)
+                PageInput.notePress(in: page, at: ProcessInfo.processInfo.systemUptime + 2)
+                popup.webViewDidClose(popup.webView)
+            }
+            #expect(popup.isClosed)
+            try await Task.sleep(for: .milliseconds(500))
+            #expect(!asksToSave(in: app))
+        }
+    }
+
+    /// A Cancel in the form is often a submit button as far as the page goes, and the password was never sent.
+    @Test(arguments: ["Cancel", "Abbrechen", "取消"]) func aPopUpsOwnCancelSendsNothing(button: String) async throws {
+        try await withPopUp(form(password: "current-password", button: button)) { app, popup, _ in
+            try await signIn(popup.webView)
+            popup.webViewDidClose(popup.webView)
+            try await Task.sleep(for: .milliseconds(500))
+            #expect(!asksToSave(in: app))
+        }
+    }
+
+    /// Cancel, a link for a forgotten password or any other link leads to a page without the form: what was typed, or
+    /// sent and turned down with the password left in its field, was asked about.
+    @Test(arguments: [false, true], ["Cancel", "Forgot password?", "忘记密码", "Help"])
+    func aCancelThatLeadsToAnotherPageOffersNothing(sent: Bool, link: String) async throws {
+        let html = form(password: "current-password", button: "Sign in") + """
+        <a id="cancel" href="/canceled">\(link)</a><script>if (location.pathname !== '/signin') document.querySelector('form').remove()</script>
+        """
+        try await withPopUp(html) { app, popup, _ in
+            let webView = popup.webView
+            if sent {
+                try await signIn(webView)
+            } else {
+                // As your own typing reaches the page.
+                _ = try await webView.evaluateJavaScript("document.getElementById('p').focus(); document.execCommand('insertText', false, 'half-typed')")
+                #expect(await value("p", in: webView) == "half-typed")
+            }
+            let (x, y) = try await spot("#cancel", in: webView)
+            // The page may go while the click is still being waited for.
+            try? await click(webView, x: x, y: y)
+            #expect(await until { !webView.isLoading && webView.url?.path == "/canceled" })
+            // A page says whether it has a form a moment after it has loaded.
+            try await Task.sleep(for: .seconds(1))
+            #expect(!PasswordCapture.shared.debugAsks(onClosing: popup))
+            popup.webViewDidClose(webView)
+            try await Task.sleep(for: .milliseconds(500))
+            #expect(!asksToSave(in: app))
+        }
+    }
+
+    /// A mistyped name put right, with the password left in its field: it's the right one that's asked about.
+    @Test func aNamePutRightIsTheOneAskedAbout() async throws {
+        try await withPopUp(form(password: "current-password", button: "Sign in")) { app, popup, _ in
+            let webView = popup.webView
+            try await signIn(webView)
+            _ = try await webView.evaluateJavaScript("document.getElementById('u').value = 'samantha@example.com'")
+            try await pressButton(webView)
+            // Emptied as the site answers, it's still that one.
+            _ = try await webView.evaluateJavaScript("document.getElementById('u').value = ''")
+            try await pressButton(webView)
+            try await takeLogin(webView, to: "/home")
+            #expect(await until(10) { PasswordCapture.shared.debugAsks(onClosing: popup) })
+            popup.window?.close()
+            #expect(await until { asksToSave(in: app) })
+            let prompt = try #require(app.promptOverlay.subviews.compactMap { $0 as? SavePasswordPrompt }.first { !$0.dismissing })
+            #expect(prompt.debugUsername == "samantha@example.com")
+        }
+    }
+
+    /// A page that only asks to confirm your password shows no name: the login saved with it is the one meant.
+    @Test(arguments: [true, false]) func confirmingASavedPasswordAsksNothing(saved: Bool) async throws {
+        let html = """
+        <meta charset="utf-8"><form onsubmit="event.preventDefault()"><input id="p" type="password" autocomplete="current-password"><button id="go">Confirm</button></form>
+        """
+        try await withPopUp(html) { app, popup, vault in
+            let webView = popup.webView, site = try #require(Origin(webView.url))
+            _ = try await vault.save(origin: site, username: "other@example.com", password: SecretString("another-pass"))
+            _ = try await vault.save(origin: site, username: "sam@example.com", password: SecretString(saved ? "fake-pass" : "old-pass"))
+            _ = try await webView.evaluateJavaScript("document.getElementById('p').focus(); document.execCommand('insertText', false, 'fake-pass')")
+            #expect(await value("p", in: webView) == "fake-pass")
+            try await pressButton(webView)
+            try await takeLogin(webView, to: "/home")
+            if saved {
+                // Long enough for the new address to be looked at: it's saved already, so nothing waits to be asked.
+                try await Task.sleep(for: .seconds(2))
+                #expect(!PasswordCapture.shared.debugAsks(onClosing: popup))
+            } else {
+                #expect(await until(10) { PasswordCapture.shared.debugAsks(onClosing: popup) })
+            }
+            popup.window?.close()
+            if saved {
+                try await Task.sleep(for: .milliseconds(500))
+                #expect(!asksToSave(in: app))
+            } else {
+                #expect(await until { asksToSave(in: app) })
+            }
+        }
+    }
+
+    /// A strong password whose form was canceled isn't the account's.
+    @Test func aStrongPasswordCanceledInAPopUpStaysPending() async throws {
+        try await withPopUp(form(password: "new-password", button: "Abbrechen")) { app, popup, vault in
+            let webView = popup.webView, site = try #require(Origin(webView.url))
+            #expect(try await fillStrong(webView, origin: site.description)?["index"] as? Int == 0)
+            try await PasswordCapture.shared.filledGenerated(SecretString("Strong-1-abc"), origin: site, username: "new@example.com", sameForm: false, in: popup)
+            try await pressButton(webView)
+            popup.webViewDidClose(webView)
+            try await Task.sleep(for: .milliseconds(500))
+            #expect(try await vault.all().map(\.isPendingGenerated) == [true])
+            #expect(!asksToSave(in: app))
+        }
+    }
+
+    /// No site answers at the very press: a pop-up that closes with it was canceled, whatever its button says.
+    @Test func aPopUpThatClosesAtThePressTookNothing() {
+        let sent = Date()
+        #expect(!PasswordCapture.closingTakes(sent: sent, pressed: sent, closed: sent.addingTimeInterval(0.01)))
+        #expect(PasswordCapture.closingTakes(sent: sent, pressed: sent, closed: sent.addingTimeInterval(0.5)))
+        // The page it went on to closes at once.
+        #expect(PasswordCapture.closingTakes(sent: sent, leaving: true, pressed: sent, closed: sent.addingTimeInterval(0.01)))
+        #expect(!PasswordCapture.closingTakes(sent: sent, pressed: sent.addingTimeInterval(2), closed: sent.addingTimeInterval(3)))
+    }
+
+    @Test func aPrivateWindowsPopUpOffersNothingToSave() async throws {
+        try await withPopUp(form(password: "current-password", button: "Sign in"), store: .nonPersistent()) { app, popup, vault in
+            try await signIn(popup.webView)
+            popup.webViewDidClose(popup.webView)
+            try await Task.sleep(for: .milliseconds(500))
+            #expect(!asksToSave(in: app))
+            #expect(try await vault.all().isEmpty)
+        }
+    }
+
+    /// Use Strong Password in a sign-up pop-up: the account's login once the pop-up closes itself, no longer a pending one.
+    @Test func aStrongPasswordInAPopUpSettlesAsItCloses() async throws {
+        try await withPopUp(form(password: "new-password", button: "Sign up")) { app, popup, vault in
+            let webView = popup.webView, site = try #require(Origin(webView.url))
+            #expect(try await fillStrong(webView, origin: site.description)?["index"] as? Int == 0)
+            try await PasswordCapture.shared.filledGenerated(SecretString("Strong-1-abc"), origin: site, username: "new@example.com", sameForm: false, in: popup)
+            #expect(try await vault.all().map(\.isPendingGenerated) == [true])
+            try await pressButton(webView)
+            popup.webViewDidClose(webView)
+            try await waitForLogin(in: vault) { !$0.isPendingGenerated }
+            let saved = try await vault.all()
+            #expect(saved.map(\.username) == ["new@example.com"] && saved.map(\.isPendingGenerated) == [false])
+            #expect(!asksToSave(in: app))
         }
     }
 
@@ -597,6 +1050,29 @@ struct PasswordMenuTests {
         #expect(items.count == AutofillMenu.maxRows)
         #expect(items.first == "strong")
         #expect(items.last == "elsewhere: mail")
+    }
+
+    /// The logins for other parts of the site, once that row is picked, end with Passwords… as every list does.
+    @Test func theOtherPartsOfTheSiteEndWithPasswords() {
+        let many = (0..<12).map { login("https://mail.example.com", "user\($0)") }
+        let items = Autofill.elsewhereItems(many)
+        #expect(items.count == AutofillMenu.maxRows)
+        #expect(names(items).first == "user0")
+        guard case .systemPasswords? = items.last else { Issue.record("no Passwords… row"); return }
+    }
+
+    /// The cursor stays in the page's field, so each row the arrow keys reach is said.
+    @Test func theArrowKeysSayWhichRowTheyreOn() throws {
+        let origin = try #require(Origin(URL(string: "https://example.com")))
+        let menu = AutofillMenu(items: [.login(login("https://example.com", "sam")), .systemPasswords], origin: origin)
+        var heard: [String] = []
+        let listening = Announcement.debugPosted.observe { heard.append($0) }
+        defer { listening.cancel() }
+        menu.move(1)
+        menu.move(1)
+        #expect(heard.count == 2)
+        #expect(heard.first?.hasPrefix("sam") == true)
+        #expect(heard.last?.hasPrefix("Passwords…") == true)
     }
 
     @Test func theNoteRowTakesNoClick() throws {

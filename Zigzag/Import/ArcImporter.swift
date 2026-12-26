@@ -36,7 +36,7 @@ enum ArcImporter {
             case .sidebar: String(localized: "macOS didn’t let Zigzag read Arc’s spaces and pinned tabs. In System Settings › Privacy & Security › Files & Folders, find Zigzag and turn on Arc, then try again.",
                                   comment: "Problem in the Import window. Arc is a browser's name; System Settings › Privacy & Security › Files & Folders is macOS's own wording.")
             }
-            return ImportProblem(message: message, fix: .fullDiskAccess)
+            return ImportProblem(message: message, fix: .fullDiskAccess, retries: retries)
         }
         if part == .sidebar, isMissing(error) {
             // Arc set up but never past its sign-in: trying again only helps once Arc has saved a sidebar.
@@ -252,10 +252,12 @@ enum ArcImporter {
         result.spaces = newSpaces.count
         result.bookmarks = newSpaces.map(\.bookmarks.count).reduce(0, +) + merged + addedFavorites
         if !newSpaces.isEmpty {
-            // A fresh install's one empty space gives way to the imported ones. Spaces you made yourself stay, even empty.
+            // A fresh install's one empty space gives way to the imported ones, unless one of Arc's merged into it: its
+            // open tabs go there. Spaces you made yourself stay, even empty.
             let before = Library.shared.spaces
             let pristine = before.count == 1 ? before.filter { space in
-                space.bookmarks.isEmpty && WindowManager.shared.controllers.allSatisfy { $0.tabManager.tabs(in: space.id).isEmpty }
+                space.bookmarks.isEmpty && !here.values.contains { $0.id == space.id }
+                    && WindowManager.shared.controllers.allSatisfy { $0.tabManager.tabs(in: space.id).isEmpty }
             } : []
             Library.shared.appendSpaces(newSpaces)
             for space in newSpaces { Library.shared.setProfile(wants(space.id) ?? profile, forSpace: space.id) }
@@ -284,26 +286,26 @@ enum ArcImporter {
             return names
         }
         var known: [String: Bookmark] = [:]
-        for bookmark in existing.bookmarks { known[TabManager.normalize(bookmark.url)] = known[TabManager.normalize(bookmark.url)] ?? bookmark }
+        for bookmark in existing.bookmarks { known[TabManager.pinnedKey(bookmark.url)] = known[TabManager.pinnedKey(bookmark.url)] ?? bookmark }
         let filedAlready = Set((existing.folders ?? []).flatMap(\.bookmarkIDs))
         var new: [(url: URL, title: String)] = [], newPaths: [[String]] = []
         var loose: [UUID] = [], loosePaths: [[String]] = []
         for bookmark in incoming.bookmarks {
-            if let mine = known[TabManager.normalize(bookmark.url)] {
+            if let mine = known[TabManager.pinnedKey(bookmark.url)] {
                 if !filedAlready.contains(mine.id), !loose.contains(mine.id), case let p = path(of: bookmark.id), !p.isEmpty {
                     loose.append(mine.id); loosePaths.append(p)
                 }
             } else {
                 new.append((bookmark.url, bookmark.title)); newPaths.append(path(of: bookmark.id))
-                known[TabManager.normalize(bookmark.url)] = bookmark
+                known[TabManager.pinnedKey(bookmark.url)] = bookmark
             }
         }
         Library.shared.fileBookmarks(loose, paths: loosePaths, in: existing.id)
         let added = Library.shared.appendBookmarks(new, to: existing.id, folders: newPaths).count
         if let splits = incoming.pinnedSplits, !splits.isEmpty, let now = Library.shared.space(existing.id) {
             var local: [String: UUID] = [:]
-            for bookmark in now.bookmarks { local[TabManager.normalize(bookmark.url)] = local[TabManager.normalize(bookmark.url)] ?? bookmark.id }
-            let urls = Dictionary(incoming.bookmarks.map { ($0.id, TabManager.normalize($0.url)) }, uniquingKeysWith: { a, _ in a })
+            for bookmark in now.bookmarks { local[TabManager.pinnedKey(bookmark.url)] = local[TabManager.pinnedKey(bookmark.url)] ?? bookmark.id }
+            let urls = Dictionary(incoming.bookmarks.map { ($0.id, TabManager.pinnedKey($0.url)) }, uniquingKeysWith: { a, _ in a })
             var paired = Set((now.pinnedSplits ?? []).flatMap(\.ids))
             let order = Dictionary(now.bookmarks.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { a, _ in a })
             func folder(of id: UUID) -> UUID? { now.folders?.first { $0.bookmarkIDs.contains(id) }?.id }
@@ -677,24 +679,31 @@ enum ArcImporter {
         guard bySpace.contains(where: { !$0.tabs.isEmpty }) else { return 0 }
         let windows = WindowManager.shared
         let key = windows.keyController.flatMap { $0.tabManager.isPrivate ? nil : $0 }
-        guard let manager = (key ?? windows.controllers.last { !$0.tabManager.isPrivate } ?? windows.restoreIfNoWindows())?.tabManager else { return 0 }
+        guard let manager = (key ?? windows.lastUsedWindow ?? windows.restoreIfNoWindows())?.tabManager else { return 0 }
         return open(bySpace.map { ($0.space ?? manager.currentSpaceID, $0.tabs) }, in: manager)
     }
 
     /// `openInWindow`'s work, in one window's tabs.
     static func open(_ bySpace: [(space: UUID, tabs: [OpenTab])], in manager: TabManager) -> Int {
         var count = 0
+        // Read before any is opened, as several of the browser's spaces can go into one. A tab here can have moved on to
+        // another part of its page since; two brought over that differ only after the # are two.
+        var here: [UUID: Set<String>] = [:], added: [UUID: Set<String>] = [:]
+        for (spaceID, _) in bySpace where here[spaceID] == nil {
+            here[spaceID] = Set(manager.tabs(in: spaceID).compactMap { $0.url.map(TabManager.normalize) })
+        }
         for (spaceID, rows) in bySpace where Library.shared.space(spaceID) != nil && !rows.isEmpty {
-            var known = Set(manager.tabs(in: spaceID).compactMap { $0.url.map(TabManager.normalize) })
             var tabs: [Tab] = [], groups: [[Tab]] = []
             for row in rows {
-                let pages = row.pages.filter { !known.contains(TabManager.normalize($0.url)) }
+                let pages = row.pages.filter {
+                    here[spaceID]?.contains(TabManager.normalize($0.url)) != true && added[spaceID]?.contains(TabManager.pinnedKey($0.url)) != true
+                }
                 let made = pages.map { page in
                     let tab = Tab(url: page.url, title: page.title, spaceID: spaceID)
                     tab.customTitle = page.customTitle
                     return tab
                 }
-                known.formUnion(pages.map { TabManager.normalize($0.url) })
+                added[spaceID, default: []].formUnion(pages.map { TabManager.pinnedKey($0.url) })
                 tabs += made
                 if made.count > 1 { groups.append(made) }
             }
@@ -782,7 +791,7 @@ enum ArcImporter {
         var entries: [(URL, String, Int, Date)] = []
         // Chromium time: microseconds since 1601-01-01.
         let epochOffset: Double = 11_644_473_600
-        let ran = reader.rows("SELECT url, title, visit_count, last_visit_time FROM urls WHERE hidden = 0 ORDER BY last_visit_time DESC LIMIT 50000") { row in
+        let ran = reader.rows("SELECT url, title, visit_count, last_visit_time FROM urls WHERE hidden = 0 ORDER BY last_visit_time DESC") { row in
             guard let url = URL(string: row.string(0)), HistoryStore.shouldRecord(url) else { return }
             let date = Date(timeIntervalSince1970: Double(row.int(3)) / 1_000_000 - epochOffset)
             entries.append((url, row.string(1), Int(row.int(2)), date))

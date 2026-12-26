@@ -562,6 +562,7 @@ enum ExtensionStore {
             // An extension that went while Zigzag was closed takes its pin with it.
             profile.installs.pins = profile.installs.pins.keeping(profile.installs.hasRecord)
             await profile.extensions.loadInstalled()
+            keepChecking()
             await checkForUpdatesIfDue()
         }
     }
@@ -690,7 +691,7 @@ enum ExtensionStore {
     /// installing it. The kind and gecko ID come with it, for the record an install keeps.
     @available(macOS 15.4, *)
     static func prepareInstallXPI(at url: URL) async -> Result<PreparedInstall, InstallError> {
-        guard let data = readPackage(at: url) else { return .failure(.unpack) }
+        guard let data = await package(at: url) else { return .failure(.unpack) }
         return await prepareInstallXPI(data: data).map { prepared in
             var picked = prepared
             picked.fromFile = true
@@ -703,6 +704,25 @@ enum ExtensionStore {
     /// each version of it is the same record.
     @available(macOS 15.4, *)
     static func prepareInstallXPI(data: Data, storeID: String? = nil) async -> Result<PreparedInstall, InstallError> {
+        // A large one takes a moment: off the main thread.
+        let opened = await Task.detached(priority: .userInitiated) { openXPI(data, storeID: storeID) }.value
+        guard case .success(let (staging, id, geckoID, version)) = opened else {
+            if case .failure(let error) = opened { return .failure(error) }
+            return .failure(.unpack)
+        }
+        // The rewritten copy is what WebKit will load: if it can't read it, the package won't run here.
+        guard let normalized = manifest(in: staging), let ext = try? await WKWebExtension(resourceBaseURL: staging) else {
+            try? FileManager.default.removeItem(at: staging)
+            return .failure(.unsupported)
+        }
+        let report = ExtensionReport(extension: ext, manifest: normalized, id: id, firefox: true)
+        return .success(PreparedInstall(id: id, version: version, kind: .firefox, firefoxID: geckoID,
+                                        folder: staging, extensionInfo: ext, report: report))
+    }
+
+    /// Checks a Firefox package and unpacks it into a folder of its own, with the manifest WebKit loads; a failure
+    /// leaves no folder behind.
+    nonisolated private static func openXPI(_ data: Data, storeID: String?) -> Result<(folder: URL, id: String, geckoID: String?, version: String), InstallError> {
         guard data.count <= maxPackageBytes, let package = try? XPIPackage(data) else { return .failure(.unpack) }
         guard !isThemeOnly(package.manifest) else { return .failure(.theme) }
         let geckoID = package.firefoxID ?? storeID.flatMap { isAddonsGUID($0) ? $0 : nil }
@@ -733,24 +753,17 @@ enum ExtensionStore {
             try? FileManager.default.removeItem(at: staging)
             return .failure(.unpack)
         }
-        // The rewritten copy is what WebKit will load: if it can't read it, the package won't run here.
-        guard let ext = try? await WKWebExtension(resourceBaseURL: staging) else {
-            try? FileManager.default.removeItem(at: staging)
-            return .failure(.unsupported)
-        }
-        let report = ExtensionReport(extension: ext, manifest: normalized, id: id, firefox: true)
-        return .success(PreparedInstall(id: id, version: version, kind: .firefox, firefoxID: geckoID,
-                                        folder: staging, extensionInfo: ext, report: report))
+        return .success((staging, id, geckoID, version))
     }
 
     /// The folder a Firefox package is unpacked into while it's prepared and verified, before it's installed.
-    private static let xpiStagingPrefix = "zigzag-xpi-"
+    nonisolated private static let xpiStagingPrefix = "zigzag-xpi-"
 
     /// Prepares a Chrome package (.crx) the person chose, as Chrome installs one from a file: the developer's own
     /// signature must cover it and its key names it; the store's signature isn't required. Not installed yet.
     @available(macOS 15.4, *)
     static func prepareInstallCRX(at url: URL) async -> Result<PreparedInstall, InstallError> {
-        guard let data = readPackage(at: url) else { return .failure(.unpack) }
+        guard let data = await package(at: url) else { return .failure(.unpack) }
         return await prepareInstallCRX(data: data)
     }
 
@@ -802,17 +815,17 @@ enum ExtensionStore {
     /// same extension from any folder is the same record. One with no gecko ID is named by its bytes, so the same
     /// file at two paths is still one record. Chrome's own alphabet (a–p), which `isExtensionID` and the rest of the
     /// store assume.
-    static func xpiID(forGeckoID geckoID: String?, data: Data) -> String {
+    nonisolated static func xpiID(forGeckoID geckoID: String?, data: Data) -> String {
         CRXPackage.extensionID(Array(SHA256.hash(data: Data((geckoID ?? Self.bytesKey(for: data)).utf8)).prefix(16)))
     }
 
     /// A package's bytes as a stable string: SHA-256, hex, for an XPI whose manifest names no gecko ID.
-    private static func bytesKey(for data: Data) -> String {
+    nonisolated private static func bytesKey(for data: Data) -> String {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
     /// Writes the normalized manifest over the extracted one in staging. False if it won't write.
-    private static func writeManifest(_ manifest: [String: Any], in folder: URL) -> Bool {
+    nonisolated private static func writeManifest(_ manifest: [String: Any], in folder: URL) -> Bool {
         guard let data = try? JSONSerialization.data(withJSONObject: manifest, options: [.sortedKeys]) else { return false }
         return (try? data.write(to: folder.appendingPathComponent("manifest.json"), options: .atomic)) != nil
     }
@@ -851,8 +864,8 @@ enum ExtensionStore {
         // A new version of the package is every profile's: each one running it starts again on it.
         var context: WKWebExtensionContext?
         for other in profiles(with: id) where other === profile || other.installs.isEnabled(id) {
-            other.extensions.unload(id)
-            let loaded = await other.extensions.load(id)
+            other.extensions.unload(id, startingAgain: true)
+            let loaded = await other.extensions.loadAgain(id)
             if other === profile { context = loaded }
         }
         return .success(context?.webExtension.displayName ?? prepared.extensionInfo.displayName ?? id)
@@ -926,19 +939,50 @@ enum ExtensionStore {
 
     /// Loads an unpacked extension (Install from Folder, or bundled in an app) in place, never modified. Settings reviews
     /// its permissions first (`reviewUnpacked`). An .appex stays a bundle: it is handed to WebKit as one, never copied.
+    /// Loaded before, it keeps your choices, as a package installed again does, and starts again on its files as they are;
+    /// another extension in its place keeps only your limits.
     static func loadUnpacked(_ url: URL, in profile: Profile) async -> String? {
         guard #available(macOS 15.4, *),
               FileManager.default.fileExists(atPath: ExtensionLoader.manifestFolder(for: url).appendingPathComponent("manifest.json").path) else { return nil }
-        let id = unpackedID(for: url)
-        if !profile.installs.hasRecord(id) { profile.installs.newlyInstalled.insert(id) }
+        let id = unpackedID(for: url), installs = profile.installs
+        var added: (name: String?, asks: (permissions: Set<String>, patterns: Set<String>))?
+        if installs.hasRecord(id) || !profiles(with: id).isEmpty {
+            // Files WebKit can't read leave the one that's here as it is.
+            guard let manifest = manifest(in: url), let ext = try? await ExtensionLoader.load(url) else { return nil }
+            added = (ext.displayName, askedGrants(of: ext, manifest: manifest))
+        }
+        if !installs.hasRecord(id) { installs.newlyInstalled.insert(id) }
+        // An ID made from the path is the same for any extension put there: a name other than the one last read, in this
+        // profile or else in another, means it's a different one.
+        let names = profiles(with: id).compactMap { $0.startedExtensions?.installed[id]?.displayName }
+        func isAnother(in profile: Profile) -> Bool {
+            guard let added, let last = profile.startedExtensions?.installed[id]?.displayName ?? names.first else { return false }
+            return added.name != last
+        }
         var record = unpackedPackage(for: url)
         // Loaded before, it stays at the address it was at; new, a Chrome folder is at Chrome's.
         record.pageScheme = package(id).map(\.pageScheme) ?? ExtensionOrigin.scheme(forNew: ExtensionKind(rawValue: record.kind) ?? .chromium)
         save(record, for: id)
-        // Loaded again from its folder, it starts as a new install would: on, with what it asks for approved afresh.
-        profile.installs.save(ExtensionInstalls.State(), for: id)
+        var state = installs.state(id) ?? ExtensionInstalls.State()
+        state.enabled = true
+        let replaced = isAnother(in: profile)
+        if let added {
+            if replaced { state.replace(asking: added.asks) }
+            // Approved just now: what the folder asks for as it's added.
+            state.approve(added.asks)
+        }
+        installs.save(state, for: id)
         removedIDs.remove(id)
-        let context = await profile.extensions.load(id)
+        profile.extensions.unload(id, startingAgain: !replaced)
+        let context = await profile.extensions.loadAgain(id)
+        // The folder is every profile's: each other one running it starts again on it.
+        for other in profiles(with: id) where other !== profile {
+            let replaced = isAnother(in: other)
+            if replaced, let added { other.installs.update(id) { $0.replace(asking: added.asks) } }
+            guard other.installs.isEnabled(id) else { continue }
+            other.startedExtensions?.unload(id, startingAgain: !replaced)
+            await other.startedExtensions?.loadAgain(id)
+        }
         return context?.webExtension.displayName
     }
 
@@ -956,8 +1000,8 @@ enum ExtensionStore {
         // Its folder is the developer's: whatever they changed in it is read again.
         forgetWhatWasRead()
         for profile in profiles(with: id) where profile.installs.isEnabled(id) {
-            profile.extensions.unload(id)
-            await profile.extensions.load(id)
+            profile.extensions.unload(id, startingAgain: true)
+            await profile.extensions.loadAgain(id)
         }
     }
 
@@ -995,6 +1039,11 @@ enum ExtensionStore {
         guard let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize, size <= maxPackageBytes,
               let data = try? Data(contentsOf: url), data.count <= maxPackageBytes else { return nil }
         return data
+    }
+
+    /// `readPackage` off the main thread.
+    static func package(at url: URL) async -> Data? {
+        await Task.detached(priority: .userInitiated) { readPackage(at: url) }.value
     }
 
     /// Package bytes, or nil past `limit`, so a server can't exhaust memory. `@concurrent`: reading a few hundred MB byte
@@ -1107,17 +1156,23 @@ enum ExtensionStore {
 
     /// What the extension asked for in its stored manifest: the API permission names in `permissions` and
     /// `optional_permissions`. WebKit's own loaded copy of the manifest may differ — Zigzag's bridge adds native
-    /// messaging to it. Read once per version.
+    /// messaging to it. Read once per version and start: a folder's manifest can change while the extension runs.
     static func declaredPermissions(_ id: String) -> (required: Set<String>, optional: Set<String>) {
         let version = package(id)?.version ?? ""
         if let cached = declaredCache[id], cached.version == version { return (cached.required, cached.optional) }
-        let manifest = manifest(for: id) ?? [:]
+        guard let manifest = manifest(for: id) else { return ([], []) }
         let required = Set(manifest["permissions"] as? [String] ?? []), optional = Set(manifest["optional_permissions"] as? [String] ?? [])
         declaredCache[id] = (version, required, optional)
         return (required, optional)
     }
 
     private static var declaredCache: [String: (version: String, required: Set<String>, optional: Set<String>)] = [:]
+
+    /// The extension is starting: a folder or a rebuilt .crx can ask for something else under the version it had.
+    static func forgetDeclaredPermissions(_ id: String) {
+        declaredCache[id] = nil
+        generation &+= 1
+    }
 
     nonisolated private static func manifest(in folder: URL) -> [String: Any]? {
         let file = ExtensionLoader.manifestFolder(for: folder).appendingPathComponent("manifest.json")
@@ -1186,23 +1241,55 @@ enum ExtensionStore {
             if updated > 0 { parts.append(String(localized: "Updated \(updated) extensions.", comment: "Toast after Check for Updates in Settings › Extensions: how many extensions were updated.")) }
             if !waiting.isEmpty { parts.append(String(localized: "\(waiting.count) updates need your approval.", comment: "Toast after Check for Updates in Settings › Extensions: how many updates ask for more access and wait for you.")) }
             if failed > 0 { parts.append(String(localized: "Couldn’t check \(failed) extensions.", comment: "Toast after Check for Updates in Settings › Extensions: how many extensions the Chrome Web Store didn't answer for.")) }
-            return parts.isEmpty ? String(localized: "All extensions are up to date.", comment: "Toast after Check for Updates in Settings › Extensions when nothing changed.") : parts.joined(separator: " ")
+            return parts.isEmpty ? String(localized: "All extensions are up to date.", comment: "Toast after Check for Updates in Settings › Extensions when nothing changed.") : parts.reduce("") { Words.sentences($0, $1) }
         }
     }
 
     /// The check under way, so a second one waits for it instead of downloading the same updates again.
     private static var checking: Task<UpdateCheck, Never>?
 
+    private static var updateClock: Timer?
+
+    /// Once a day however long Zigzag stays open: looked at each hour, and after the Mac wakes, once the network is back.
+    private static func keepChecking() {
+        guard updateClock == nil else { return }
+        let clock = Timer(timeInterval: 3600, repeats: true) { _ in MainActor.assumeIsolated { _ = Task { await checkForUpdatesIfDue() } } }
+        clock.tolerance = 600
+        RunLoop.main.add(clock, forMode: .common)
+        updateClock = clock
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { _ in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 20) { MainActor.assumeIsolated { _ = Task { await checkForUpdatesIfDue() } } }
+        }
+    }
+
+    /// Whether a day has gone by since the last check. A date ahead of now is from before the clock was set back.
+    static func isCheckDue(last: Date, now: Date) -> Bool { last > now || now.timeIntervalSince(last) > 24 * 3600 }
+
+    /// The time a check counts from: now, or when no extension got an answer (no connection) or one was left out, long
+    /// enough ago that the next try is in an hour.
+    static func checkedAt(_ check: UpdateCheck, leftOut: Int, now: Date) -> Date {
+        (check.checked > 0 && check.failed == check.checked) || leftOut > 0 ? now.addingTimeInterval(-23 * 3600) : now
+    }
+
+    /// Its popup or side panel is showing, and an update would close it.
+    private static func isInUse(_ id: String) -> Bool {
+        profiles(with: id).contains { $0.startedExtensions?.isPopupShown(for: id) == true }
+            || WindowManager.shared.controllers.contains { $0.root.showsSidePanel && $0.root.sidePanel.extensionID == id }
+    }
+
     /// Checks every installed extension for a new version, at most once a day unless `force`d.
     @discardableResult
     static func checkForUpdatesIfDue(force: Bool = false) async -> UpdateCheck {
         if let checking { return await checking.value }
         let last = UserDefaults.standard.object(forKey: lastUpdateKey) as? Date ?? .distantPast
-        guard force || Date().timeIntervalSince(last) > 24 * 3600 else { return UpdateCheck() }
+        guard force || isCheckDue(last: last, now: Date()) else { return UpdateCheck() }
         UserDefaults.standard.set(Date(), forKey: lastUpdateKey)
         let task = Task { @MainActor in
-            var check = UpdateCheck()
-            for id in updateCandidates(packageIDs) { check.add(await updateIfNewer(id), for: id) }
+            var check = UpdateCheck(), leftOut = 0
+            for id in updateCandidates(packageIDs) {
+                if !force, isInUse(id) { leftOut += 1 } else { check.add(await updateIfNewer(id), for: id) }
+            }
+            UserDefaults.standard.set(checkedAt(check, leftOut: leftOut, now: Date()), forKey: lastUpdateKey)
             return check
         }
         checking = task
@@ -1231,6 +1318,7 @@ enum ExtensionStore {
         guard #available(macOS 15.4, *), let current = package(id) else { return .failed }
         // A package is shared by the profiles that have it: the first one's Secure DNS checks it.
         let profile = profiles(with: id).first?.id
+        if let profile { ProfileProxy.ready(profile) }
         guard let latest = await latestVersion(of: id, current: current.version, profile: profile) else { return .failed }
         guard isVersion(latest, newerThan: current.version) else { return .upToDate }
         guard latest != current.pendingVersion else { return .waitingForApproval }
@@ -1250,9 +1338,11 @@ enum ExtensionStore {
     }
 
     /// Approves a held-back update: its new permissions are granted and it replaces the running version. What was
-    /// granted before stays while the new version declares it, as in Chrome (#484).
-    static func approvePendingUpdate(_ id: String, in profiles: [Profile]? = nil) async {
-        guard #available(macOS 15.4, *), let pending = package(id)?.pendingVersion else { return }
+    /// granted before stays while the new version declares it, as in Chrome (#484). False when it won't load, and the
+    /// old version runs on.
+    @discardableResult
+    static func approvePendingUpdate(_ id: String, in profiles: [Profile]? = nil) async -> Bool {
+        guard #available(macOS 15.4, *), let pending = package(id)?.pendingVersion else { return true }
         let profiles = profiles ?? self.profiles(with: id)
         update(id) { $0.pendingVersion = nil }
         // A version WebKit can't read won't load either, and the old one comes back with its record as it was.
@@ -1261,7 +1351,7 @@ enum ExtensionStore {
             let asked = askedGrants(of: ext, manifest: manifest)
             for profile in profiles { profile.installs.update(id) { $0.approve(asked) } }
         }
-        await switchVersion(of: id, to: pending, in: profiles)
+        return await switchVersion(of: id, to: pending, in: profiles)
     }
 
     /// What a version asks for as it installs: the permissions its sheet shows, and its sites.
@@ -1282,16 +1372,18 @@ enum ExtensionStore {
         let running = (profiles ?? self.profiles(with: id)).filter { $0.installs.isEnabled(id) }
         var loadedEverywhere = true
         for profile in running {
-            profile.extensions.unload(id)
+            profile.extensions.unload(id, startingAgain: true)
             if await profile.extensions.load(id) == nil { loadedEverywhere = false; break }
         }
         if loadedEverywhere {
             removeVersions(of: id, keeping: [version])
+            // Already running: only the proxy of a version that may no longer set one goes.
+            for profile in running { await profile.extensions.loadAgain(id) }
         } else {
             update(id) { $0.version = previous }
             for profile in running {
-                profile.extensions.unload(id)
-                await profile.extensions.load(id)
+                profile.extensions.unload(id, startingAgain: true)
+                await profile.extensions.loadAgain(id)
             }
         }
         // A version that no longer gives a search engine gives back the one you had.
@@ -1332,20 +1424,45 @@ enum ExtensionStore {
         return false
     }
 
+    /// A site's pattern, not a permission's name: Manifest V2 lists both under `permissions`.
+    private static func isSite(_ name: String) -> Bool { name.contains("://") || name == "<all_urls>" }
+
+    /// The sites a manifest names: those it's given as it's added, the pages its content scripts run on among them, and
+    /// those it may ask for later.
+    static func sites(in manifest: [String: Any]) -> (required: Set<String>, optional: Set<String>) {
+        func strings(_ key: String) -> [String] { manifest[key] as? [String] ?? [] }
+        let scripts = (manifest["content_scripts"] as? [[String: Any]] ?? []).flatMap { $0["matches"] as? [String] ?? [] }
+        return (Set(strings("host_permissions") + strings("permissions").filter(isSite) + scripts),
+                Set(strings("optional_host_permissions") + strings("optional_permissions").filter(isSite)))
+    }
+
+    /// The patterns that name no site outside `others`: `https://a.com/*` under `<all_urls>`.
+    static func covered(_ patterns: Set<String>, by others: Set<String>) -> Set<String> {
+        let wider = others.compactMap { try? WKWebExtension.MatchPattern(string: $0) }
+        return patterns.filter { name in
+            if others.contains(name) { return true }
+            guard let pattern = try? WKWebExtension.MatchPattern(string: name) else { return false }
+            return wider.contains { $0.matches(pattern) }
+        }
+    }
+
     /// True when a new version requests permissions or sites the old one didn't.
     private static func asksForMore(_ new: URL, than old: URL) -> Bool {
         guard let newManifest = manifest(in: new) else { return true }
         return asksForMore(newManifest, than: manifest(in: old) ?? [:])
     }
 
-    /// True when the new manifest adds permissions or sites, or changes an override: search engine, home page, Zigzag
+    /// True when the new manifest adds permissions or sites (one it only might have asked for among them), or changes an override: search engine, home page, Zigzag
     /// pages, or externally_connectable. A changed search URL could redirect your searches.
     static func asksForMore(_ new: [String: Any], than old: [String: Any]) -> Bool {
-        func requested(_ manifest: [String: Any]) -> Set<String> {
-            let keys = ["permissions", "host_permissions", "optional_permissions", "optional_host_permissions"]
-            return Set(keys.flatMap { manifest[$0] as? [String] ?? [] })
+        func permissions(_ manifest: [String: Any]) -> Set<String> {
+            Set(["permissions", "optional_permissions"].flatMap { manifest[$0] as? [String] ?? [] }.filter { !isSite($0) })
         }
-        if !requested(new).isSubset(of: requested(old)) { return true }
+        if !permissions(new).isSubset(of: permissions(old)) { return true }
+        let before = sites(in: old), after = sites(in: new)
+        if !after.required.subtracting(covered(after.required, by: before.required)).isEmpty { return true }
+        let all = before.required.union(before.optional)
+        if !after.optional.subtracting(covered(after.optional, by: all)).isEmpty { return true }
         for key in ["chrome_settings_overrides", "chrome_url_overrides", "externally_connectable"] {
             guard let added = new[key] else { continue }
             guard let before = old[key], (added as AnyObject).isEqual(before) else { return true }
@@ -1369,6 +1486,8 @@ enum ExtensionStore {
             // An unpacked extension's own folder belongs to its developer; only our record of it goes.
             try? FileManager.default.removeItem(at: folder(for: id))
             if !unpacked { removedIDs.insert(id) }
+            // Its keys are the same in every profile.
+            ExtensionShortcuts.forget(id)
             forgetWhatWasRead()
         }
         profile.extensions.forget(id)
@@ -2245,12 +2364,13 @@ extension ExtensionStore {
         guard prelude != nil || !patches.isEmpty else { return package }
         let overlay = overlayFolder(in: folder, version: state.version)
         let fill = fills
-        let signature = overlaySignature(prelude: prelude, patches: patches, together: together, fill: fill, package: package)
-            + (webKitDropsWasmKeyword ? "wasm-policy" : "")
+        let filesChange = staysOnThisMac(id)
         // Asked for twice at once (a profile's extensions starting as one is added): made once.
         if let making = overlaysMaking[overlay.path] { return await making.value }
         let making = Task.detached(priority: .userInitiated) {
-            makeOverlay(overlay, from: package, prelude: prelude, patches: patches, together: together, signature: signature, fill: fill, id: id)
+            let signature = overlaySignature(prelude: prelude, patches: patches, together: together, fill: fill, package: package, filesChange: filesChange)
+                + (webKitDropsWasmKeyword ? "wasm-policy" : "")
+            return makeOverlay(overlay, from: package, prelude: prelude, patches: patches, together: together, signature: signature, fill: fill, id: id)
         }
         overlaysMaking[overlay.path] = making
         let made = await making.value
@@ -2262,13 +2382,15 @@ extension ExtensionStore {
 
     /// Overlay marker contents. A new format version, prelude, patch, language fill, or background manifest/page change
     /// rebuilds the copy once. Install report data is excluded: it can change without the loaded files changing.
+    /// `filesChange`: any file can change under the same version (a folder's, a rebuilt .crx's), so all of them count.
     nonisolated static func overlaySignature(prelude: String?, patches: [OverlayPatch], together: Bool = false,
-                                            fill: Fills, package: URL) -> String {
+                                            fill: Fills, package: URL, filesChange: Bool = false) -> String {
         var parts = ["overlay format \(overlayFormatVersion)", prelude ?? ""]
         if together { parts.append("together") }
         parts += patches.map { [$0.file, $0.find, $0.replace, $0.pattern ? "pattern" : "text"].joined(separator: "\u{0}") }
         parts += [fill.language, fill.webLocks, fill.webLocksMark, contentScriptsFirst]
         parts.append(backgroundDigest(in: package))
+        if filesChange { parts.append(filesDigest(in: package)) }
         return parts.joined(separator: "\u{1}")
     }
 
@@ -2288,6 +2410,27 @@ extension ExtensionStore {
             digest.append(contents)
         }
         return SHA256.hash(data: digest).map { String(format: "%02x", $0) }.joined()
+    }
+
+    /// Every file's path, size, time changed and inode. A build tool can keep a replaced file's size and time, not its inode.
+    nonisolated private static func filesDigest(in package: URL) -> String {
+        let root = package.resolvingSymlinksInPath().path
+        guard let walk = FileManager.default.enumerator(atPath: root) else { return "no files" }
+        var files: [String] = []
+        for case let path as String in walk {
+            // Git and Finder write these without the extension changing.
+            let name = (path as NSString).lastPathComponent
+            if name == ".git" {
+                // A submodule's is a file, and skipping from a file skips the ones after it.
+                if walk.fileAttributes?[.type] as? FileAttributeType == .typeDirectory { walk.skipDescendants() }
+                continue
+            }
+            guard name != ".DS_Store" else { continue }
+            var info = stat()
+            guard stat(root + "/" + path, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { continue }
+            files.append("\(path)\u{0}\(info.st_size) \(info.st_mtimespec.tv_sec).\(info.st_mtimespec.tv_nsec) \(info.st_ino)")
+        }
+        return SHA256.hash(data: Data(files.sorted().joined(separator: "\u{1}").utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
     /// Runs before content scripts in their world (ConnectGuard.file): keeps WebKit's `browser` (ExtensionBridgeScript.keepsBrowser),

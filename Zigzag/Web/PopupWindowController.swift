@@ -13,6 +13,10 @@ final class PopupWindowController: NSWindowController, NSWindowDelegate, WKUIDel
     private static var open: Set<PopupWindowController> = []
     /// Every popup window, for extensions: 1Password fills sign-in popups as it does tabs.
     static var all: [PopupWindowController] { Array(open) }
+    /// The one showing `webView`, while it's open.
+    static func showing(_ webView: WKWebView) -> PopupWindowController? { open.first { $0.webView === webView && !$0.isClosed } }
+    /// Whether a pop-up the tab opened is still open.
+    static func isOpener(_ tab: Tab) -> Bool { open.contains { $0.opener === tab && !$0.isClosed } }
     /// The private pop-ups that close with `window`, and with them the ones they opened.
     static func closing(with window: NSWindow) -> [PopupWindowController] {
         open.filter { $0.parentObserver != nil && $0.parentWindow === window }
@@ -51,7 +55,7 @@ final class PopupWindowController: NSWindowController, NSWindowDelegate, WKUIDel
     static var openInTabTitle: String {
         String(localized: "Open in New Tab", comment: "Button in a pop-up window's top strip, its right-click menu and the File menu while it's in front: moves its page into a tab of the browser window.")
     }
-    /// Over the page, for the find bar and toasts.
+    /// Over the page, for the find bar, the password menu and toasts.
     private let overlay = PassthroughView()
     /// ⌘F: made the first time it's asked for.
     private var madeFindBar: FindBarController?
@@ -65,9 +69,20 @@ final class PopupWindowController: NSWindowController, NSWindowDelegate, WKUIDel
     private var parentObserver: Any?
     /// The browser window that opened it, where news about it (a pop-up it tried to open) is shown.
     private(set) weak var parentWindow: NSWindow?
+    /// The pop-up whose page opened it, if one did.
+    private var parentPopUp: PopupWindowController? {
+        parentWindow.flatMap { window in Self.open.first { $0.window === window } }
+    }
+    /// Its own page and the ones that opened it, whose scripts may close it.
+    var pagesThatMayCloseIt: [WKWebView] {
+        let pages: [WKWebView?] = [webView, parentPopUp?.webView, opener?.webView]
+        return pages.compactMap { $0 }
+    }
     /// The tab that opened it: WebRTC questions go to its window, and its private-window choices apply here
     /// (`WebRTCProtection`).
     private(set) weak var opener: Tab?
+    /// The window that opened it, or its tab's once that one, another pop-up, has closed.
+    var openerWindow: NSWindow? { parentWindow ?? opener?.host?.hostWindow }
     /// Copy of the opener's choices, kept after it closes.
     private var openerWebRTCChoices: [String: Bool] = [:]
     /// The opener's choices while it's open, the copy after.
@@ -81,6 +96,14 @@ final class PopupWindowController: NSWindowController, NSWindowDelegate, WKUIDel
         if let opener { openerJavaScriptChoices = opener.javaScriptHere }
         return openerJavaScriptChoices
     }
+    /// Same for the opener's page being without ad blocking (`ContentBlocker`).
+    private var openerIsUnblocked = false
+    /// Opened by another pop-up, whose page went without it.
+    private var isFromUnblockedPopUp = false
+    private var goesUnblockedWithOpener: Bool {
+        if let opener { openerIsUnblocked = ContentBlocker.isOff(for: opener.url) }
+        return openerIsUnblocked || isFromUnblockedPopUp
+    }
     /// The strip at the top with the traffic lights and whose page it is.
     static let headerHeight = Tokens.Space.x8 + Tokens.Space.x1
     private var lastCrash: Date?
@@ -88,7 +111,7 @@ final class PopupWindowController: NSWindowController, NSWindowDelegate, WKUIDel
     private var hasStopped = false
     /// True until the pop-up question is answered: the window exists (so `window.opener` works) but nothing is
     /// fetched, so a denied pop-up makes no request.
-    private var isHoldingFirstLoad = false
+    private(set) var isHoldingFirstLoad = false
     /// The first request, loaded if the answer is Mini. Later navigations of the held window can't change what the
     /// card asked about.
     private var heldRequest: URLRequest?
@@ -155,9 +178,21 @@ final class PopupWindowController: NSWindowController, NSWindowDelegate, WKUIDel
         heldRequest = nil
         onClose = nil
         close()
-        // A never-shown window may not report closing, so release it here.
-        PageHandlers.letGo(webView)
+        // A never-shown window may not report closing, so its page goes here.
+        retirePage()
         Self.open.remove(self)
+    }
+
+    private var isRetired = false
+
+    /// The page goes as a closed tab's does: its passkey request ends first (#348), and WebKit is done with it before
+    /// it's freed (#305).
+    private func retirePage() {
+        guard !isRetired else { return }
+        isRetired = true
+        webView.navigationDelegate = nil
+        webView.uiDelegate = nil
+        PageRetirement.retire(webView)
     }
 
     /// What a reveal is checked against.
@@ -187,18 +222,26 @@ final class PopupWindowController: NSWindowController, NSWindowDelegate, WKUIDel
     }
 
     /// An extension's own small window (`chrome.windows.create({ type: "popup" })`): a volume control, a recorder.
-    /// `frame` is where it asked for, in screen coordinates; any part it left out (NaN) is up to Zigzag.
+    /// `configuration` is the extension's, for a page of its own; nil shows a web address, signed in as `profile` is.
+    /// `frame` is where it asked for, in screen coordinates; any part it left out (NaN) is up to Zigzag. `placement`:
+    /// behind the window in front, or in the Dock, it never takes the keyboard.
     @available(macOS 15.4, *)
-    static func openForExtension(url: URL, configuration: WKWebViewConfiguration, frame: CGRect, parent: NSWindow?) -> PopupWindowController {
+    static func openForExtension(url: URL, configuration: WKWebViewConfiguration?, profile: Profile, frame: CGRect, parent: NSWindow?,
+                                 placement: WindowManager.Placement = .front) -> PopupWindowController {
         // Chrome's size is the whole window's, its title bar included.
         let size = NSSize(width: frame.width.isFinite && frame.width > 0 ? frame.width : Tokens.Metric.popupDefaultSize.width,
                           height: frame.height.isFinite && frame.height > 0 ? frame.height - headerHeight : Tokens.Metric.popupDefaultSize.height)
         let origin = frame.origin.x.isFinite && frame.origin.y.isFinite ? frame.origin : nil
-        let controller = PopupWindowController(configuration: configuration, pageSize: size, origin: origin, parent: parent)
+        let controller = PopupWindowController(configuration: configuration ?? WebKitSetup.makeConfiguration(for: profile),
+                                               ownsScripts: configuration == nil, pageSize: size, origin: origin, parent: parent)
         Self.open.insert(controller)
         controller.webView.load(URLRequest(url: url))
-        controller.showWindow(nil)
-        ExtensionCenter.popupOpened(controller)
+        if placement == .front {
+            controller.showWindow(nil)
+        } else if let window = controller.window {
+            WindowManager.show(window, placement, front: WindowManager.windowInFront)
+        }
+        ExtensionCenter.popupOpened(controller, inFront: placement == .front)
         return controller
     }
 
@@ -219,16 +262,18 @@ final class PopupWindowController: NSWindowController, NSWindowDelegate, WKUIDel
     /// Set while showing a page a download rule opened, so the rule doesn't catch it again.
     private var openedByRule = false
 
-    private init(configuration: WKWebViewConfiguration, pageSize: NSSize, origin: NSPoint?, parent: NSWindow?, opener: Tab? = nil) {
+    /// `ownsScripts`: the configuration was made for this window alone, not shared with an opener.
+    private init(configuration: WKWebViewConfiguration, ownsScripts: Bool = false, pageSize: NSSize, origin: NSPoint?, parent: NSWindow?, opener: Tab? = nil) {
         // Own preferences, since WebRTC is set per page.
         WebKitSetup.separatePreferences(of: configuration)
         webView = WKWebView(frame: .zero, configuration: configuration)
         // The scripts it shares with its opener stay until it closes too.
-        PageHandlers.use(webView, owned: false)
+        PageHandlers.use(webView, owned: ownsScripts)
         webView.bouncesSidewaysOnlyWhenWide()
         self.opener = opener
         openerWebRTCChoices = opener?.webRTCHere ?? [:]
         openerJavaScriptChoices = opener?.javaScriptHere ?? [:]
+        openerIsUnblocked = opener.map { ContentBlocker.isOff(for: $0.url) } ?? false
         let placed = Self.frame(for: NSSize(width: max(320, pageSize.width), height: max(240, pageSize.height) + Self.headerHeight), origin: origin, parent: parent)
         let size = placed.size
         let origin = placed.origin
@@ -248,8 +293,7 @@ final class PopupWindowController: NSWindowController, NSWindowDelegate, WKUIDel
         window.delegate = self
         // Extensions' shortcuts (1Password's fill) work here too, before the page gets the keys.
         window.commandHandler = { [weak self] event in
-            guard #available(macOS 15.4, *), let self, !self.isPrivate,
-                  !event.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return false }
+            guard #available(macOS 15.4, *), let self, !self.isPrivate else { return false }
             return ExtensionCenter.performCommand(for: event)
         }
         // A private window's popup shares its private session: it ends with that window, never outliving it.
@@ -343,10 +387,7 @@ final class PopupWindowController: NSWindowController, NSWindowDelegate, WKUIDel
         guard let area = (NSScreen.screens.first { $0.frame.contains(center) } ?? parent?.screen ?? NSScreen.main)?.visibleFrame else {
             return frame
         }
-        frame.size = NSSize(width: min(frame.width, area.width), height: min(frame.height, area.height))
-        frame.origin.x = min(max(frame.minX, area.minX), area.maxX - frame.width)
-        frame.origin.y = min(max(frame.minY, area.minY), area.maxY - frame.height)
-        return frame
+        return WindowPlace.fitted(frame, in: area)
     }
 
     private func tellExtensions(_ change: WKWebExtension.TabChangedProperties) {
@@ -356,6 +397,8 @@ final class PopupWindowController: NSWindowController, NSWindowDelegate, WKUIDel
 
     func windowDidBecomeKey(_ notification: Notification) {
         if #available(macOS 15.4, *), !isPrivate { ExtensionCenter.popupFocused(self) }
+        // In sight again: what it waits on elsewhere, it can ask itself.
+        SharedQuestion.pageMoved()
     }
 
     /// The address of the page on screen: never one only on its way, which a page could start and never finish.
@@ -391,9 +434,17 @@ final class PopupWindowController: NSWindowController, NSWindowDelegate, WKUIDel
     /// or a profile's. One in a store no tab has would sign in afresh, so it stays a pop-up.
     var canOpenInTab: Bool { Self.movableURL(shownURL) != nil && (isPrivate || profile != nil) }
 
+    /// The tab loads the address again, so a page with changes it may lose asks first; Stay keeps the pop-up.
+    func openInTab() {
+        guard Self.movableURL(shownURL ?? webView.url) != nil, !isClosed, isPrivate || profile != nil else { return }
+        askToLeave { [weak self] leaves in
+            if leaves { self?.moveToTab() }
+        }
+    }
+
     /// Reopens the page as a tab in the opener's window, in a space of the page's own profile, then closes the popup
     /// (WebKit can't move a live page). Never in another profile's space, where its sign-in isn't.
-    func openInTab() {
+    private func moveToTab() {
         guard let url = Self.movableURL(shownURL ?? webView.url), !isClosed else { return }
         let manager = WindowManager.shared
         let store = webView.configuration.websiteDataStore
@@ -438,6 +489,23 @@ final class PopupWindowController: NSWindowController, NSWindowDelegate, WKUIDel
         Toast.show(String(localized: "Link copied", comment: "Toast after the page's address is copied."), symbol: "link", over: overlay, area: overlay.bounds)
     }
 
+    /// The installed app whose window it's over.
+    private var webApp: WebAppWindowController? {
+        guard let window else { return nil }
+        let windows = WebAppMenuBar.windows(from: window)
+        return WebAppWindowController.all.first { app in windows.contains { $0 === app.window } }
+    }
+
+    /// The app's Quit and Hide with the pop-up in front: Zigzag stays.
+    @objc func quitWebApp(_ sender: Any?) { webApp?.quitWithPopups() }
+    @objc func hideWebApp(_ sender: Any?) { webApp?.hide(from: self) }
+
+    /// Over an installed app's window the menu bar is the app's: its other items, like Show in Finder, act on the app.
+    override func supplementalTarget(forAction action: Selector, sender: Any?) -> Any? {
+        if let webApp, webApp.responds(to: action) { return webApp }
+        return super.supplementalTarget(forAction: action, sender: sender)
+    }
+
     /// ⌘W: the popup holds one page, so the window closes.
     @objc func closeTab(_ sender: Any?) { window?.performClose(sender) }
     @objc func goBack(_ sender: Any?) { webView.goBack() }
@@ -452,15 +520,7 @@ final class PopupWindowController: NSWindowController, NSWindowDelegate, WKUIDel
     @objc func showFindBar(_ sender: Any?) { findBar.toggle() }
     @objc func findNextMatch(_ sender: Any?) { findBar.next(backwards: false) }
     @objc func findPreviousMatch(_ sender: Any?) { findBar.next(backwards: true) }
-    @objc func useSelectionForFind(_ sender: Any?) {
-        webView.runOwnScript("window.getSelection().toString()") { [weak self] answer in
-            let result = try? answer.get()
-            MainActor.assumeIsolated {
-                guard let text = result as? String, !text.isEmpty else { return }
-                self?.findBar.show(query: text)
-            }
-        }
-    }
+    @objc func useSelectionForFind(_ sender: Any?) { findBar.findSelection() }
 
     @objc func zoomIn(_ sender: Any?) { setZoom(ZoomLevels.step(webView.pageZoom, by: 1)) }
     @objc func zoomOut(_ sender: Any?) { setZoom(ZoomLevels.step(webView.pageZoom, by: -1)) }
@@ -468,6 +528,11 @@ final class PopupWindowController: NSWindowController, NSWindowDelegate, WKUIDel
         setZoom(ZoomLevels.defaultZoom)
         webView.magnification = 1
     }
+
+    /// The site whose page was last committed here, so a private pop-up keeps its zoom from page to page on it.
+    private var zoomHost: String?
+    /// The zoom of a page with no site (an extension's own), given back when the window returns to one.
+    private var plainZoom: CGFloat = 1
 
     /// As in a tab: kept for the site, except in private.
     private func setZoom(_ zoom: CGFloat) {
@@ -528,10 +593,13 @@ final class PopupWindowController: NSWindowController, NSWindowDelegate, WKUIDel
         // Closed another way while asked: whoever asked doesn't close it again.
         leaving.callOff()
         madeFindBar?.hide()
+        Autofill.shared.forget(webView)
+        PasswordCapture.shared.forget(self)
         noteClosed()
         observations.forEach { $0.invalidate() }
         webView.stopLoading()
-        PageHandlers.letGo(webView)
+        PageDialogs.pageGone(webView)
+        retirePage()
         if let parentObserver { NotificationCenter.default.removeObserver(parentObserver) }
         parentObserver = nil
         keepOnTopToken.map(NotificationCenter.default.removeObserver)
@@ -542,19 +610,30 @@ final class PopupWindowController: NSWindowController, NSWindowDelegate, WKUIDel
 
     // MARK: Permissions, as a tab's
 
+    /// How many of its page's questions are up or waiting in the opener's window.
+    private var questionsOut = 0
+
     /// The opener's window asks for the pop-up, which has no question card of its own. It comes forward only when
-    /// the site has no kept answer for `subjects`, and the pop-up comes back in front once answered.
-    private func ask<Answer>(frame: String?, subjects: [String], _ body: (NSWindow?) async -> Answer) async -> Answer {
+    /// the site has no kept answer for `subjects`, and the pop-up comes back in front once all its questions are answered.
+    func ask<Answer>(frame: String?, subjects: [String], _ body: (NSWindow?) async -> Answer) async -> Answer {
         let window = WindowManager.shared.promptHost(for: parentWindow)?.window
             ?? opener.flatMap { WindowManager.shared.promptHost(holding: $0)?.window }
         let key = SitePermissions.answerKey(frame: frame, page: pageSite ?? frame)
-        let raises = window != nil && subjects.contains { subject in
-            key.map { SitePermissions.action(subject, origin: $0, profile: answerProfile) } == nil
-        }
-        if raises { window?.makeKeyAndOrderFront(nil) }
+        let raises = window != nil && Self.willAsk(subjects, key: key, profile: answerProfile)
+        guard raises else { return await body(window) }
+        questionsOut += 1
+        window?.makeKeyAndOrderFront(nil)
         let answer = await body(window)
-        if raises, !isClosed { self.window?.makeKeyAndOrderFront(nil) }
+        questionsOut -= 1
+        if questionsOut == 0, !isClosed { self.window?.makeKeyAndOrderFront(nil) }
         return answer
+    }
+
+    /// Whether a request for `subjects` brings up a question: one has no kept answer, and none is kept as a no, which
+    /// answers for them all.
+    static func willAsk(_ subjects: [String], key: String?, profile: UUID) -> Bool {
+        let kept = subjects.map { subject in key.flatMap { SitePermissions.action(subject, origin: $0, profile: profile) } }
+        return kept.contains(nil) && !kept.contains("deny")
     }
 
     /// The pop-up's own page's site: its questions and Site Controls answers are that site's, not the opener's.
@@ -587,6 +666,12 @@ final class PopupWindowController: NSWindowController, NSWindowDelegate, WKUIDel
         }
     }
 
+    @objc(_webView:queryPermission:forOrigin:completionHandler:)
+    private func webView(_ webView: WKWebView, queryPermission name: String, for origin: WKSecurityOrigin,
+                         completionHandler: @escaping @MainActor (WKPermissionDecision) -> Void) {
+        completionHandler(SitePermissions.state(of: name, origin: SiteOrigin.of(origin), page: pageSite, tab: nil, profile: answerProfile))
+    }
+
     @objc(_webView:requestDisplayCapturePermissionForOrigin:initiatedByFrame:withSystemAudio:decisionHandler:)
     func webView(_ webView: WKWebView, requestDisplayCapturePermissionFor origin: WKSecurityOrigin, initiatedByFrame frame: WKFrameInfo,
                  withSystemAudio: Bool, decisionHandler: @escaping (Int) -> Void) {
@@ -602,14 +687,25 @@ final class PopupWindowController: NSWindowController, NSWindowDelegate, WKUIDel
         // The page agreed to close when asked (`askToLeave`): whoever asked closes it.
         if leaving.pageCloses(webView) { return }
         Diagnostics.note("Pop-up closed itself", site: webView.url?.host(), isPrivate: isPrivate)
+        PasswordCapture.shared.closedItself(self)
         noteClosed()
         window?.close()
+    }
+
+    /// The page that opened it calls `focus()`, or links to it by name (WKUIDelegatePrivate, unpublished): it comes back
+    /// over the window it slipped behind.
+    @objc(_focusWebView:)
+    func webViewWantsFocus(_ webView: WKWebView) {
+        guard !isHoldingFirstLoad, !isClosed, PageInput.bringsForward(webView) else { return }
+        ComingForward.asks("a page's own pop-up")
+        window?.makeKeyAndOrderFront(nil)
     }
 
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
         guard Tab.mayOpenInNewWebView(navigationAction.request.url) else { return nil }
         // Unclicked pop-ups open only via a kept destination, or ask.
-        if !PopupNotice.isClicked(navigationAction, in: webView, isPrivate: isPrivate) {
+        let isClicked = PopupNotice.isClicked(navigationAction, in: webView, isPrivate: isPrivate)
+        if !isClicked {
             // Any kind of window: a page in Zigzag Mini or an installed app also asks there. Looking up only browser
             // windows dropped those pop-ups silently.
             let parent = WindowManager.shared.promptHost(for: parentWindow) ?? (opener?.host as? PromptHost)
@@ -646,7 +742,7 @@ final class PopupWindowController: NSWindowController, NSWindowDelegate, WKUIDel
                 case .deny:
                     return nil
                 case .viewer:
-                    return PopupWindowController.open(configuration: configuration, features: windowFeatures, parent: window, opener: opener)
+                    return opened(PopupWindowController.open(configuration: configuration, features: windowFeatures, parent: window, opener: opener))
                 case .thisTab, .newTab:
                     if let parent {
                         PopupNotice.open(target, action: stored, from: opener, in: parent, configuration: configuration)
@@ -666,8 +762,8 @@ final class PopupWindowController: NSWindowController, NSWindowDelegate, WKUIDel
                 }
                 // Ask in the opener tab's window, brought forward so the card isn't behind the pop-up.
                 parent?.window?.makeKeyAndOrderFront(nil)
-                return PopupNotice.ask(navigationAction, from: webView.url, isPrivate: isPrivate, profile: answerProfile,
-                                       tab: opener, in: parent, configuration: configuration, features: windowFeatures)
+                return opened(PopupNotice.ask(navigationAction, from: webView.url, isPrivate: isPrivate, profile: answerProfile,
+                                              tab: opener, in: parent, configuration: configuration, features: windowFeatures))
             }
         }
         // An app's link asks in the window behind, as the pop-up's other links do; a rule's goes to its app.
@@ -683,12 +779,28 @@ final class PopupWindowController: NSWindowController, NSWindowDelegate, WKUIDel
         // A plain link (a help page, the terms) opens as a tab in the browser window, brought forward, as a
         // browser would; only another sized window.open() is a popup of its own.
         let sized = windowFeatures.width != nil || windowFeatures.height != nil || windowFeatures.toolbarsVisibility?.boolValue == false
+        let made: WKWebView
         if !sized, let controller = WindowManager.shared.controller(for: parentWindow) {
             let tab = controller.tabManager.newTab(url: nil, configuration: configuration, site: navigationAction.request.url)
             controller.window?.makeKeyAndOrderFront(nil)
-            return tab.ensureWebView()
+            made = tab.ensureWebView()
+        } else {
+            made = PopupWindowController.open(configuration: configuration, features: windowFeatures, parent: window, opener: opener)
         }
-        return PopupWindowController.open(configuration: configuration, features: windowFeatures, parent: window, opener: opener)
+        // As in a tab: a file it opens counts as clicked.
+        if isClicked, let url = navigationAction.request.url {
+            let site = SiteOrigin.of(navigationAction.sourceFrame.securityOrigin) ?? SiteOrigin.of(webView.url)
+            DownloadCoordinator.expect(PageLink(site: site, wasClicked: true), to: url, in: made)
+        }
+        return opened(made)
+    }
+
+    /// The window this one's page opened goes without ad blocking where this one does.
+    private func opened(_ page: WKWebView?) -> WKWebView? {
+        if goesUnblockedWithOpener || ContentBlocker.isOff(for: webView.url) {
+            Self.open.first { $0.webView === page }?.isFromUnblockedPopUp = true
+        }
+        return page
     }
 
     func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo) async {
@@ -703,9 +815,14 @@ final class PopupWindowController: NSWindowController, NSWindowDelegate, WKUIDel
     @objc(_webView:runBeforeUnloadConfirmPanelWithMessage:initiatedByFrame:completionHandler:)
     func webView(_ webView: WKWebView, runBeforeUnloadConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo,
                  completionHandler: @escaping (Bool) -> Void) {
+        // Asked already, for another site's page.
+        if !leaving.isAsking, leaving.agreedLoad != nil { return completionHandler(true) }
         // Asked as it closes: the window comes to the front, so the question isn't asked out of sight.
         leaving.pageAsks()
-        if leaving.isAsking, !PageDialogs.areBlocked(webView) { window?.makeKeyAndOrderFront(nil) }
+        if leaving.isClosing, !PageDialogs.areBlocked(webView), let window {
+            // Its app quit from its Dock icon with another app in front: the question comes over that app.
+            if webApp?.isLauncherQuitting == true { AppDelegate.bringForwardToAsk(window) } else { window.makeKeyAndOrderFront(nil) }
+        }
         Task { @MainActor in
             let leaves = await PageDialogs.leave(webView, window: window)
             completionHandler(leaves)
@@ -732,6 +849,13 @@ final class PopupWindowController: NSWindowController, NSWindowDelegate, WKUIDel
             let mainFrame = navigationAction.targetFrame?.isMainFrame ?? true
             SiteJavaScript.apply(to: preferences, for: mainFrame ? navigationAction.request.url : webView.url, here: javaScriptChoices,
                                  errorPage: mainFrame && ErrorPage.isLoad(navigationAction))
+            // No ad blocking where the site has it off, nor where the page that opened this does. For this window's
+            // page alone: the lists are the opener's.
+            if mainFrame, let url = navigationAction.request.url, goesUnblockedWithOpener || ContentBlocker.isOff(for: url) {
+                ContentBlocker.leaveOut(of: preferences)
+                // The site filters are the opener's too, and a frame of its page may have this site's.
+                await PageFilters.prepare(webView.configuration.userContentController, for: url, mainFrame: false, wanted: false)
+            }
         }
         return (policy, preferences)
     }
@@ -746,8 +870,11 @@ final class PopupWindowController: NSWindowController, NSWindowDelegate, WKUIDel
             }
             return .cancel
         }
-        // A form is sent again only once you say so, as in a tab.
         if navigationAction.targetFrame?.isMainFrame == true {
+            downloads.noteMainFrame(WebKitPrivateAPI.mainFrameNavigation(of: navigationAction), to: navigationAction.request.url, in: webView,
+                                    by: PageLink(site: SiteOrigin.of(navigationAction.sourceFrame.securityOrigin),
+                                                 wasClicked: PopupNotice.isUserInitiated(navigationAction)))
+            // A form is sent again only once you say so, as in a tab.
             if PageDialogs.sendsFormAgain(navigationAction) {
                 let sends = await PageDialogs.sendFormAgain(webView, window: window)
                 if sends != true {
@@ -766,6 +893,9 @@ final class PopupWindowController: NSWindowController, NSWindowDelegate, WKUIDel
         if let policy = downloads.decide(shouldDownload: navigationAction.shouldPerformDownload, clicked: clicked,
                                          isMainFrame: navigationAction.targetFrame?.isMainFrame ?? true,
                                          lastInput: DownloadPolicy.lastInput(in: webView)) {
+            // Clicked again while the server is still answering the first: no second one, as in a tab (#648).
+            if policy == .download, let url = navigationAction.request.url,
+               DownloadManager.shared.bringForwardStarting(url, in: webView) { return .cancel }
             // A download rule may take it; then WebKit makes no download.
             if policy == .download, let url = navigationAction.request.url,
                await handOffIfWanted(url, request: navigationAction.request, appliesToLinks: false,
@@ -839,6 +969,9 @@ final class PopupWindowController: NSWindowController, NSWindowDelegate, WKUIDel
                                asker: navigationAction.sourceFrame.securityOrigin)
             return .cancel
         }
+        // Left for another site with changes it may lose, it asks as in a tab.
+        if let load = WebKitPrivateAPI.mainFrameNavigation(of: navigationAction), let url = navigationAction.request.url,
+           !ErrorPage.isLoad(navigationAction), await !leaving.agrees(to: load, going: url, on: webView) { return .cancel }
         return .allow
     }
 
@@ -850,24 +983,47 @@ final class PopupWindowController: NSWindowController, NSWindowDelegate, WKUIDel
         }
     }
 
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        leaving.loadStarted(navigation)
+        // As in a tab: ended while the page is still in its process (#348).
+        if Passkeys.available { Passkeys.endRequests(in: webView) {} }
+    }
+
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         openedByRule = false
         hasStopped = false
         // A click on the page before doesn't let this one open a pop-up.
         PopupNotice.forgetInput(in: webView)
+        Autofill.shared.pageChanged(in: webView)
         PageDialogs.pageLoaded(webView)
         shownURL = webView.url
         errorShownFor = ErrorPage.committed(navigation, in: webView) ? webView.url : nil
         updateHeader()
+        // The site's zoom, as in a tab.
+        if let url = Self.movableURL(webView.url) {
+            if zoomHost == nil { plainZoom = webView.pageZoom }
+            let host = HistoryStore.normalizedHost(url)
+            if !(isPrivate && host == zoomHost) {
+                let zoom = ZoomLevels.zoom(for: url)
+                if webView.pageZoom != zoom { webView.pageZoom = zoom }
+            }
+            zoomHost = host
+        } else if zoomHost != nil {
+            webView.pageZoom = plainZoom
+            zoomHost = nil
+        }
     }
 
     /// A page that never arrived says why, as a tab does, rather than leave the window blank.
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        showFailure(error as NSError, in: webView)
+    }
+
+    private func showFailure(_ nsError: NSError, in webView: WKWebView) {
         openedByRule = false
         // It never came: the header stays on the page still showing.
         shownURL = webView.url
         updateHeader()
-        let nsError = error as NSError
         if nsError.code == NSURLErrorCancelled || (nsError.domain == "WebKitErrorDomain" && [102, 204].contains(nsError.code)) { return }
         let failingURL = (nsError.userInfo[NSURLErrorFailingURLErrorKey] as? URL) ?? webView.url
         Diagnostics.note("Pop-up didn’t load", site: failingURL?.host(), Diagnostics.describe(nsError), isPrivate: isPrivate)
@@ -889,18 +1045,29 @@ final class PopupWindowController: NSWindowController, NSWindowDelegate, WKUIDel
         // Its process ended while asked: the close is called off, and what else it asked goes with it, as in a tab.
         leaving.callOff()
         PageDialogs.endFormQuestion(webView, overtaken: true)
-        PageDialogSheet.cancel(for: webView)
+        PageDialogs.pageGone(webView)
         hasStopped = true
         let again = lastCrash.map { Date().timeIntervalSince($0) < 10 } ?? false
         Diagnostics.note("Pop-up page stopped", site: webView.url?.host(), isPrivate: isPrivate)
         lastCrash = Date()
-        guard !again else { return }
-        if webView.url != nil { webView.reload() }
+        if again {
+            ErrorPage.show(error: NSError(domain: ErrorPage.crashDomain, code: 1), url: webView.url, in: webView)
+        } else if webView.url != nil {
+            webView.reload()
+        }
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse) async -> WKNavigationResponsePolicy {
         let response = navigationResponse.response
         StrictTransport.note(response, in: webView.configuration.websiteDataStore)
+        // As in a tab: a server error with nothing in it, or a proxy asking for a password, would be a blank window.
+        if navigationResponse.isForMainFrame, let failure = ErrorPage.emptyServerFailure(response) {
+            DispatchQueue.main.async { [weak self, weak webView] in
+                guard let self, let webView, !self.isClosed else { return }
+                self.showFailure(failure, in: webView)
+            }
+            return .cancel
+        }
         // As in a tab: an attachment is saved, never shown as the page.
         let policy = downloads.decide(mimeType: response.mimeType, contentDisposition: (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Disposition"),
                                       canShowMIMEType: navigationResponse.canShowMIMEType, isMainFrame: navigationResponse.isForMainFrame,
@@ -910,8 +1077,10 @@ final class PopupWindowController: NSWindowController, NSWindowDelegate, WKUIDel
             let disposition = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Disposition") ?? ""
             let name = DownloadHandoff.name(for: url, given: DownloadCoordinator.filename(from: disposition))
             let wasClicked = downloads.mainFrameWasClicked && navigationResponse.isForMainFrame
+            let link = navigationResponse.isForMainFrame ? downloads.mainFrameLink : PageLink()
             if await handOffIfWanted(url, request: URLRequest(url: url), appliesToLinks: false, name: name, mime: mime,
-                                     wasClicked: wasClicked) {
+                                     wasClicked: wasClicked || link.wasClicked,
+                                     pageOrigin: link.site) {
                 return .cancel
             }
             // Then the site's download permission decides. An unclicked page response never asks; a frame's file
@@ -990,15 +1159,16 @@ final class PopupWindowController: NSWindowController, NSWindowDelegate, WKUIDel
     /// A second click while the first is still asked or sent isn't handed off again (#714).
     private func handOffIfWanted(_ url: URL, request: URLRequest, appliesToLinks: Bool,
                                  name: (filename: String, isKnown: Bool)? = nil,
-                                 mime: String = "", wasClicked: Bool = false) async -> Bool {
-        await handoffsUnderWay.once(url, asLink: appliesToLinks) {
-            await self.handOff(url, request: request, appliesToLinks: appliesToLinks, name: name, mime: mime, wasClicked: wasClicked)
+                                 mime: String = "", wasClicked: Bool = false, pageOrigin: String? = nil) async -> Bool {
+        await handoffsUnderWay.once(url, asLink: appliesToLinks, savesOnce: !appliesToLinks && name == nil) {
+            await self.handOff(url, request: request, appliesToLinks: appliesToLinks, name: name, mime: mime, wasClicked: wasClicked,
+                               pageOrigin: pageOrigin)
         }
     }
 
     /// True when a rule took `url`, so the pop-up shouldn't load or download it.
     private func handOff(_ url: URL, request: URLRequest, appliesToLinks: Bool, name: (filename: String, isKnown: Bool)?,
-                         mime: String, wasClicked: Bool) async -> Bool {
+                         mime: String, wasClicked: Bool, pageOrigin: String?) async -> Bool {
         // Don't re-catch a page a rule opened here.
         guard !openedByRule else { return false }
         // Zigzag's own pages and extension pages are never handed off.
@@ -1010,11 +1180,12 @@ final class PopupWindowController: NSWindowController, NSWindowDelegate, WKUIDel
         guard let rule = DownloadHandoff.firstMatch(url, appliesToLinks: appliesToLinks, filename: handoffName,
                                                     isPrivate: isPrivate, in: Profiles.shared.profile(ofPage: webView)) else { return false }
         let referrer = request.value(forHTTPHeaderField: "Referer").flatMap { URL(string: $0) } ?? webView.url
-        let handoff = DownloadHandoff.Request(url: url, referrer: referrer, pageOrigin: SiteOrigin.of(webView.url),
+        let handoff = DownloadHandoff.Request(url: url, referrer: referrer, pageOrigin: pageOrigin ?? SiteOrigin.of(webView.url),
                                               filename: name.filename, filenameIsKnown: name.isKnown,
                                               mime: mime, space: "",
                                               dataStore: webView.configuration.websiteDataStore, isPrivate: isPrivate,
-                                              window: parentWindow, tab: nil, wasClicked: wasClicked, mayAsk: false)
+                                              window: parentWindow, tab: nil, configuration: webView.configuration, wasClicked: wasClicked,
+                                              mayAsk: false)
         // Pop-ups have no page store for an answer (the opener's is another page's). Until the card supports pop-up
         // hosts, they never ask.
         let decision = await DownloadHandoff.decide(rule, request: handoff, tab: nil, forDownload: !appliesToLinks,
@@ -1027,7 +1198,11 @@ final class PopupWindowController: NSWindowController, NSWindowDelegate, WKUIDel
                 return false
             }
             let outcome = await DownloadHandoff.perform(rule, request: handoff)
-            if case .failed = outcome { DownloadHandoff.report(outcome, rule: rule, request: handoff) }
+            if case .failed = outcome {
+                DownloadHandoff.report(outcome, rule: rule, request: handoff)
+                // Nobody has the file, so Zigzag saves it, as in a tab.
+                if !appliesToLinks { return false }
+            }
             if outcome == .handedOff {
                 DownloadManager.shared.recordHandoff(rule, request: handoff,
                                                      profile: Profiles.shared.profile(ofPage: webView).id)
@@ -1052,7 +1227,7 @@ final class PopupWindowController: NSWindowController, NSWindowDelegate, WKUIDel
 
     @objc(_webView:contextMenuDidCreateDownload:)
     func webView(_ webView: WKWebView, contextMenuDidCreate download: WKDownload) {
-        DownloadManager.shared.track(download, window: window)
+        DownloadManager.shared.track(download, window: window).startedByYou = true
     }
 
     /// The page's own Print button (`window.print()`), as in a tab (`PagePrinting`).
@@ -1075,6 +1250,12 @@ final class PopupWindowController: NSWindowController, NSWindowDelegate, WKUIDel
     @objc(_webView:getWindowFrameWithCompletionHandler:)
     func webView(_ webView: WKWebView, getWindowFrameWithCompletionHandler completion: @escaping (CGRect) -> Void) {
         completion(PageWindowFrame.frame(of: webView, hostWindow: window))
+    }
+
+    /// The key icon macOS 27 shows in sign-in fields, clicked, as in a tab.
+    @objc(_webView:didClickAutoFillButtonWithUserInfo:)
+    func webView(_ webView: WKWebView, didClickAutoFillButtonWithUserInfo userInfo: Any?) {
+        Autofill.shared.keyIconClicked(in: webView)
     }
 
     func webView(_ webView: WKWebView, respondTo challenge: URLAuthenticationChallenge) async -> (URLSession.AuthChallengeDisposition, URLCredential?) {
@@ -1113,11 +1294,34 @@ extension PopupWindowController: NSMenuItemValidation {
     }
 }
 
+extension PopupWindowController: PageOverlay, PageOwner {
+    var promptOverlay: NSView { overlay }
+    var promptToastPlace: (over: NSView, area: NSRect) { (overlay, overlay.bounds) }
+    /// The one its page was made in; in a private window, the opener's, whose choices count there too.
+    var passwordProfile: Profile { profile ?? opener?.profile ?? Profiles.shared.default }
+    var passwordPage: WKWebView? { webView }
+    var passwordPageURL: URL? { shownURL }
+    func observePasswordPageURL(_ body: @escaping @MainActor () -> Void) -> SignalToken {
+        let observation = webView.observe(\.url) { _, _ in MainActor.assumeIsolated { body() } }
+        return SignalToken { observation.invalidate() }
+    }
+    /// The tab that opened it while that's open, else the front one of the window it came from, past any pop-up between.
+    private var tabBehind: Tab? {
+        if let opener, !opener.isClosed { return opener }
+        return parentPopUp?.tabBehind ?? WindowManager.shared.promptHost(for: parentWindow)?.promptFrontTab
+    }
+    /// Over the page that opened the pop-up; `PasswordCapture` asks once this window has closed.
+    func askToSave(_ kind: SavePasswordPrompt.Kind, origin: Origin, password: SecretString) {
+        guard let tab = tabBehind, !tab.isClosed, !tab.isPrivate else { return }
+        SavePasswordPrompt.show(kind, origin: origin, password: password, in: tab, fromPopUp: true)
+    }
+}
+
 extension PopupWindowController: FindBarHost {
     var focusedPaneFrame: NSRect { overlay.bounds }
     var findBarHeaderHeight: CGFloat { 0 }
     var findBarOverlay: NSView { overlay }
-    var findBarIsCovered: Bool { false }
+    var findBarIsCovered: Bool { MenuPanel.isOpen(in: window) }
     var findableWebView: WKWebView? { webView }
     var findablePDF: PDFViewerView? { nil }
 }
@@ -1184,7 +1388,7 @@ final class PopupHeaderView: NSView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
     override var mouseDownCanMoveWindow: Bool { true }
 
     func show(url: URL?, secure: Bool) {
@@ -1245,7 +1449,7 @@ final class PopupHeaderView: NSView {
         let x = max(leading, (bounds.width - total) / 2)
         let h = ceil(textSize.height)
         lock.frame = NSRect(x: x, y: 0, width: lockWidth, height: bounds.height)
-        label.frame = NSRect(x: lock.frame.maxX + gap, y: (bounds.height - h) / 2, width: max(0, min(ceil(textSize.width), bounds.width - x - Tokens.Space.x4 - trailingInset)), height: h)
+        label.frame = NSRect(x: lock.frame.maxX + gap, y: label.centeredY(in: bounds.height), width: max(0, min(ceil(textSize.width), bounds.width - x - Tokens.Space.x4 - trailingInset)), height: h)
         if let fullAddress { FullAddress.show(fullAddress, in: label, room: label.frame.width - Label.inset * 2) }
         hit.frame = label.frame.insetBy(dx: -Tokens.Space.x1, dy: 0)
         hit.frame.origin.y = 0

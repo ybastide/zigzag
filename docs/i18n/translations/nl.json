@@ -631,6 +631,12 @@
         "value": "De spaces, vastgezette tabbladen en favorieten uit de reservekopie worden aan die van jou toegevoegd. Er wordt niets verwijderd."
       }
     },
+    "Its spaces, pinned tabs, favorites and bookmarks are added to yours. Nothing here is removed.": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "De spaces, vastgezette tabbladen, favorieten en bladwijzers uit de reservekopie worden aan die van jou toegevoegd. Er wordt niets verwijderd."
+      }
+    },
     "Export Your Data…": {
       "stringUnit": {
         "state": "translated",
@@ -679,6 +685,12 @@
         "value": "Je spaces als mappen met vastgezette tabbladen, plus je favorieten. Elke browser kan het importeren."
       }
     },
+    "Your spaces as folders of pinned tabs, with your favorites. Any browser can import it. Bookmarks export from the Bookmarks menu.": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "Je spaces als mappen met vastgezette tabbladen, plus je favorieten. Elke browser kan het importeren. Bladwijzers exporteer je via het menu Bladwijzers."
+      }
+    },
     "Zigzag backup": {
       "stringUnit": {
         "state": "translated",
@@ -689,6 +701,12 @@
       "stringUnit": {
         "state": "translated",
         "value": "Spaces, vastgezette tabbladen, favorieten en instellingen. Herstel de reservekopie via het importvenster."
+      }
+    },
+    "Spaces, pinned tabs, favorites, bookmarks and settings. Restore it from the Import window.": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "Spaces, vastgezette tabbladen, favorieten, bladwijzers en instellingen. Herstel de reservekopie via het importvenster."
       }
     },
     "Open tabs": {
@@ -821,6 +839,12 @@
       "stringUnit": {
         "state": "translated",
         "value": "De spaces, vastgezette tabbladen en favorieten worden hoe dan ook aan die van jou toegevoegd. De instellingen en website-instellingen uit de reservekopie kunnen die van jou vervangen."
+      }
+    },
+    "Its spaces, pinned tabs, favorites and bookmarks are added to yours either way. Its settings and site settings can replace the ones here.": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "De spaces, vastgezette tabbladen, favorieten en bladwijzers worden hoe dan ook aan die van jou toegevoegd. De instellingen en website-instellingen uit de reservekopie kunnen die van jou vervangen."
       }
     },
     "Use Backup’s Settings": {
@@ -2539,6 +2563,12 @@
       "stringUnit": {
         "state": "translated",
         "value": "Voeg ⌘, ⌥ of ⌃ toe"
+      }
+    },
+    "Can’t be used here": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "Hier niet te gebruiken"
       }
     },
     "Added %@": {
@@ -7079,10 +7109,16 @@
         "value": "Het certificaat wordt niet vertrouwd. Je hebt ervoor gekozen de website toch te bezoeken, totdat je Zigzag stopt."
       }
     },
-    "Its extensions and everything they hold, including any wallets, are deleted, along with its sign-ins and history. Make sure you have your recovery phrases. This can’t be undone.": {
+    "Its extensions and everything they hold, including any wallets, are deleted, along with its sign-ins, history and bookmarks. Make sure you have your recovery phrases. This can’t be undone.": {
       "stringUnit": {
         "state": "translated",
-        "value": "De extensies en alles wat ze bevatten, inclusief wallets, worden verwijderd, samen met de aanmeldingen en geschiedenis. Zorg dat je je herstelzinnen hebt. Dit kan niet ongedaan worden gemaakt."
+        "value": "De extensies en alles wat ze bevatten, inclusief wallets, worden verwijderd, samen met de aanmeldingen, geschiedenis en bladwijzers. Zorg dat je je herstelzinnen hebt. Dit kan niet ongedaan worden gemaakt."
+      }
+    },
+    "Its extensions and everything they hold, including any wallets, are deleted, along with its sign-ins, history and bookmarks. Make sure you have your recovery phrases. This can’t be undone.": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "De extensies en alles wat ze bevatten, inclusief wallets, worden verwijderd, samen met de aanmeldingen, geschiedenis en bladwijzers. Zorg dat je je herstelzinnen hebt. Dit kan niet ongedaan worden gemaakt."
       }
     },
     "Its files changed and now ask for more. Until you allow it, it runs without it.": {
@@ -7127,10 +7163,16 @@
         "value": "De instellingen en gegevens op deze Mac worden ook verwijderd. Je kunt de extensie opnieuw toevoegen via de Chrome Web Store."
       }
     },
-    "Its sign-ins, history, favorites and extensions are deleted, with everything the extensions hold, wallets included.": {
+    "Its sign-ins, history, bookmarks, favorites and extensions are deleted, with everything the extensions hold, wallets included.": {
       "stringUnit": {
         "state": "translated",
-        "value": "De aanmeldingen, geschiedenis, favorieten en extensies worden verwijderd, met alles wat de extensies bevatten, inclusief wallets."
+        "value": "De aanmeldingen, geschiedenis, bladwijzers, favorieten en extensies worden verwijderd, met alles wat de extensies bevatten, inclusief wallets."
+      }
+    },
+    "Its sign-ins, history, favorites, bookmarks and extensions are deleted, with everything the extensions hold, wallets included.": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "De aanmeldingen, geschiedenis, favorieten, bladwijzers en extensies worden verwijderd, met alles wat de extensies bevatten, inclusief wallets."
       }
     },
     "Its spaces move to %@.": {
@@ -13531,6 +13573,12 @@
         "value": "Je spaces, tabbladen, favorieten en geschiedenis gaan terug naar hoe ze vóór de laatste update waren en Zigzag herstart. Aanmeldingen en wachtwoorden worden niet beïnvloed."
       }
     },
+    "Your spaces, tabs, favorites and history go back to how they were before the last update, and Zigzag restarts. Bookmarks missing since then are added back. Logins and passwords aren’t affected.": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "Je spaces, tabbladen, favorieten en geschiedenis gaan terug naar hoe ze vóór de laatste update waren en Zigzag herstart. Bladwijzers die sindsdien ontbreken, worden weer toegevoegd. Aanmeldingen en wachtwoorden worden niet beïnvloed."
+      }
+    },
     "Your tabs and spaces are saved, and History › Reopen Last Session brings them back.": {
       "stringUnit": {
         "state": "translated",
@@ -13589,6 +13637,12 @@
       "stringUnit": {
         "state": "translated",
         "value": "Je bent offline"
+      }
+    },
+    "You’re offline.": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "Je bent offline."
       }
     },
     "You’re signed in to your sites here too. You can bring more over anytime from Settings.": {

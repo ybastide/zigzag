@@ -22,11 +22,21 @@ final class DownloadItem {
     fileprivate(set) var totalBytes: Int64 = 0
     fileprivate(set) var completedBytes: Int64 = 0
     var started = Date()
+    /// When it was done; nil until then, and in lists saved before this was kept.
+    var finishedAt: Date?
+    /// When it came: done, or begun for one that isn't.
+    var arrived: Date { finishedAt ?? started }
     /// The window it came from, where it's shown once it's done.
     fileprivate(set) weak var window: NSWindow?
     fileprivate weak var download: WKDownload?
     fileprivate var progressObservation: NSKeyValueObservation?
-    fileprivate var resumeData: Data?
+    fileprivate(set) var resumeData: Data?
+    /// Paused, and WebKit hasn't answered yet with what's needed to go on.
+    fileprivate var isStopping = false
+    /// Resume came before that answer: it goes on once it's here.
+    fileprivate var resumesOnceStopped = false
+    /// What it last went on from, and the size of its part then.
+    fileprivate var resumedFrom: (data: Data, size: Int64)?
     /// The file this download replaces once it's done; until then it goes to a hidden file beside it, so a failed
     /// or canceled download never costs you the one you had.
     fileprivate var replaces: URL?
@@ -36,6 +46,11 @@ final class DownloadItem {
     /// Where the file comes in under a temporary name ("report.pdf.download") until it's done, when it then takes
     /// `destination`'s name; nil once done, and for a download that replaces a file.
     fileprivate(set) var partial: URL?
+    /// What a download that isn't done has on disk: its file under the temporary name, or the hidden one beside the file
+    /// it replaces. Nil once the file is whole.
+    fileprivate var part: URL?
+    /// Which file `part` is. Once that's gone its name is free, and what another download or app puts there isn't ours.
+    fileprivate var partIdentity: FileIdentity?
     /// Set by a rule's Open or a click on the row: open the finished file in its default app. Not saved.
     fileprivate(set) var opensWhenFinished = false
     /// A File handoff waiting for this download; nil for a URL handoff. Not saved with the item.
@@ -62,6 +77,13 @@ final class DownloadItem {
         return !(destination.map { FileManager.default.fileExists(atPath: $0.path) } ?? false)
     }
 
+    /// Why a paused download can't go on for now, in plain words, or nil: its part is on a disk that isn't connected.
+    var missingDisk: String? {
+        guard state == .paused, let folder = (partial ?? destination)?.deletingLastPathComponent() else { return nil }
+        DiskWatch.note()
+        return DownloadManager.isOnMissingDisk(folder) ? DownloadManager.folderProblem(folder) : nil
+    }
+
     /// Under way but not yet given its file: waiting on the server's answer, a rule or the save sheet.
     var isStarting: Bool { state == .downloading && destination == nil }
 
@@ -72,8 +94,14 @@ final class DownloadItem {
     }
     /// The data store it came from, so a paused download resumes with the same cookies (a private one's own).
     fileprivate weak var dataStore: WKWebsiteDataStore?
+    /// Started by you, from its row or a page's menu: whatever page it comes in on, it asks for itself.
+    var startedByYou = false
+    /// What its sign-in or certificate sheet is for, while it waits for one.
+    fileprivate var asking: AskingLoad?
     /// From a private window: listed only in private windows, and forgotten when the last one closes.
     let isPrivate: Bool
+    /// Still under way as the last private window closed: it goes on to its end, listed in no window.
+    fileprivate(set) var isForgotten = false
     /// The profile it was downloaded in: only that profile's extensions see it (BridgeDownloads).
     let profile: UUID
     /// From the AI Apps profile (Headless): kept out of your list and the Dock.
@@ -104,6 +132,9 @@ nonisolated struct FileIdentity: Equatable, Sendable {
         self.inode = inode
         created = values[.creationDate] as? Date
     }
+
+    /// The same file, also after its disk was taken out and put back, which can give the disk another number.
+    func isSameFile(as other: FileIdentity?) -> Bool { inode == other?.inode && created == other?.created }
 }
 
 /// Files downloaded from pages, saved to the Downloads folder setting unless a rule or a question says otherwise.
@@ -114,7 +145,7 @@ final class DownloadManager: NSObject {
     let changed = Signal<DownloadItem?>()
 
     /// Finished downloads are remembered between launches (never private ones), the newest 50, while the file is there.
-    /// Paused ones too, with what WebKit needs to go on from where they stopped; a URL handoff, which has no file,
+    /// Every paused one too, with what WebKit needs to go on from where it stopped; a URL handoff, which has no file,
     /// is kept as the record of where its link went.
     nonisolated private struct Saved: Codable, Sendable {
         var filename: String
@@ -138,6 +169,8 @@ final class DownloadManager: NSObject {
         var handoffLine: String?
         /// A URL handoff's record: no file, and kept though there is none. Missing in lists saved before it existed.
         var handedOff: Bool?
+        /// When it was done. Missing in lists saved before it was kept.
+        var finishedAt: Date?
     }
 
     nonisolated private struct Stored: Codable, Sendable, VersionedStoreFile {
@@ -196,8 +229,10 @@ final class DownloadManager: NSObject {
                 item.handoffLine = entry.handoffLine
                 return item
             }
-            guard let destination = entry.destination,
-                  FileManager.default.fileExists(atPath: (entry.paused == true ? entry.partial ?? destination : destination).path) else { return nil }
+            guard let destination = entry.destination else { return nil }
+            let place = entry.paused == true ? entry.partial ?? destination : destination
+            // A paused one waits for its disk, and keeps what it needs to go on.
+            guard FileManager.default.fileExists(atPath: place.path) || (entry.paused == true && Self.isOnMissingDisk(place)) else { return nil }
             let item = DownloadItem(filename: entry.filename, sourceURL: entry.sourceURL, isPrivate: false, profile: profile)
             item.destination = destination
             item.totalBytes = entry.totalBytes
@@ -208,6 +243,8 @@ final class DownloadManager: NSObject {
                 item.resumeData = entry.resumeData
                 item.replaces = entry.replaces
                 item.partial = entry.partial
+                item.part = entry.partial ?? destination
+                notePart(item)
                 // One paused before there were profiles, or in the first, goes on in the first: never in whichever
                 // profile's page happens to be in front.
                 item.dataStore = Profiles.shared.profile(profile).store
@@ -215,6 +252,7 @@ final class DownloadManager: NSObject {
                 item.fractionCompleted = entry.totalBytes > 0 ? Double(item.completedBytes) / Double(entry.totalBytes) : 0
             } else {
                 item.state = .finished
+                item.finishedAt = entry.finishedAt
                 item.fractionCompleted = 1
                 item.completedBytes = entry.totalBytes
             }
@@ -233,7 +271,13 @@ final class DownloadManager: NSObject {
 
     /// `waiting`: quitting, so the last list is on disk before Zigzag ends.
     private func save(waiting: Bool = false) {
-        let kept = items.filter { !$0.isPrivate && !$0.isForAIApps && [.finished, .paused, .handedOff].contains($0.state) }.prefix(50).compactMap { item in
+        // The newest 50 that are done, and every paused one: the list is all that knows what it needs to go on.
+        var done = 0
+        let kept = items.filter { item in
+            guard !item.isPrivate, !item.isForAIApps, [.finished, .paused, .handedOff].contains(item.state) else { return false }
+            if item.state != .paused { done += 1 }
+            return item.state == .paused || done <= 50
+        }.compactMap { item in
             let profile = item.profile == Profile.defaultID ? nil : item.profile
             if item.state == .handedOff {
                 // A link sent somewhere else has no file to save; the row is the record.
@@ -247,10 +291,10 @@ final class DownloadManager: NSObject {
                       replaces: item.state == .paused ? item.replaces : nil,
                       partial: item.state == .paused ? item.partial : nil,
                       profile: profile,
-                      handoffLine: item.handoffLine, handedOff: nil)
+                      handoffLine: item.handoffLine, handedOff: nil, finishedAt: item.state == .finished ? item.finishedAt : nil)
             }
         }
-        let stored = Stored(downloads: Array(kept)), url = file
+        let stored = Stored(downloads: kept), url = file
         if waiting { Self.writer.sync { Self.write(stored, to: url) } } else { Self.writer.async { Self.write(stored, to: url) } }
     }
 
@@ -268,9 +312,21 @@ final class DownloadManager: NSObject {
         }
     }
 
-    /// Writes the list now and waits for it: when Zigzag quits.
+    /// Writes the list now and waits for it: when Zigzag quits. The parts of downloads quitting gives up go.
     func finishWriting() {
+        for item in items where isLostAtQuit(item) { discardPartial(item) }
         save(waiting: true)
+    }
+
+    /// Whether quitting gives this download up: one canceled, one the quit sheet said it cancels, or a private one that
+    /// isn't done. A failed one's part stays, as it may be all there is of the file.
+    private func isLostAtQuit(_ item: DownloadItem) -> Bool {
+        switch item.state {
+        case .cancelled: true
+        case .paused, .failed: item.isPrivate
+        case .downloading: !item.isForAIApps && !pausesForQuit(item)
+        case .finished, .handedOff: false
+        }
     }
 
     var activeCount: Int { items.filter { $0.state == .downloading }.count }
@@ -289,14 +345,36 @@ final class DownloadManager: NSObject {
     var yourActiveCount: Int { yourActive.count }
 
     /// What a window lists: a private window its own downloads, a normal window everything else but AI apps'.
-    func items(isPrivate: Bool) -> [DownloadItem] { items.filter { $0.isPrivate == isPrivate && !$0.isForAIApps && !$0.waitsForSheet } }
+    func items(isPrivate: Bool) -> [DownloadItem] {
+        items.filter { $0.isPrivate == isPrivate && !$0.isForAIApps && !$0.waitsForSheet && !$0.isForgotten }
+    }
 
-    /// The last private window closed: its finished downloads leave the list (the files stay in Downloads).
+    /// Goes up as the last private window closes: what was asked for before that shows in no private window after it.
+    private(set) var privateSession = 0
+
+    /// The last private window closed: its downloads leave the list. Finished files stay in Downloads; the parts of
+    /// ones that stopped go. One still coming in goes on, and leaves once it ends.
     func forgetPrivate() {
-        let before = items.count
-        items.filter { $0.isPrivate && $0.state == .paused }.forEach(discardPartial)
-        items.removeAll { $0.isPrivate && $0.state != .downloading }
-        if items.count != before { changed.send(nil) }
+        privateSession += 1
+        let mine = items.filter(\.isPrivate)
+        guard !mine.isEmpty else { return }
+        for item in mine {
+            if item.state == .downloading { item.isForgotten = true } else { drop(item) }
+        }
+        changed.send(nil)
+    }
+
+    /// Takes a private download off the list, with its part if it isn't done.
+    private func drop(_ item: DownloadItem) {
+        discardPartial(item)
+        items.removeAll { $0 === item }
+    }
+
+    /// A private download that outlived its windows leaves once it ends.
+    private func dropIfForgotten(_ item: DownloadItem) {
+        guard item.isForgotten else { return }
+        drop(item)
+        changed.send(nil)
     }
     var overallProgress: Double {
         let active = yourActive
@@ -325,7 +403,7 @@ final class DownloadManager: NSObject {
         let name = FileManager.default.displayName(atPath: folder.path)
         var isFolder: ObjCBool = false
         guard FileManager.default.fileExists(atPath: folder.path, isDirectory: &isFolder) else {
-            if let disk = WebApps.volumeRoot(of: folder.path), !(mounted ?? WebApps.mountedVolumes()).contains(disk) {
+            if isOnMissingDisk(folder, mounted: mounted) {
                 return String(localized: "“\(name)” is on a disk that isn’t connected", comment: "Why a download failed, under its name in the downloads panel: its folder, named in quotes, is on an external disk that isn't connected now, like “Downloads” is on a disk that isn’t connected.")
             }
             return String(localized: "“\(name)” isn’t there anymore", comment: "Why a download failed, under its name in the downloads panel: its folder, named in quotes, was moved or deleted, like “Downloads” isn’t there anymore.")
@@ -337,6 +415,12 @@ final class DownloadManager: NSObject {
             return String(localized: "“\(name)” is read-only", comment: "Why a download failed, under its name in the downloads panel: its folder, named in quotes, can't be saved into, like “Movies” is read-only.")
         }
         return nil
+    }
+
+    /// Whether this file or folder isn't there because its disk isn't connected, also through a link.
+    static func isOnMissingDisk(_ place: URL, mounted: Set<String>? = nil) -> Bool {
+        guard !FileManager.default.fileExists(atPath: place.path), let disk = WebApps.volumeRoot(of: place.path) else { return false }
+        return !(mounted ?? WebApps.mountedVolumes()).contains(disk)
     }
 
     /// Temporary Files for a File handoff (#589), in the system temporary folder, which macOS clears. Never made here.
@@ -378,9 +462,9 @@ final class DownloadManager: NSObject {
     /// A handoff returned `.handedOff`: the sidebar's downloads ring answers, and the Dock when Zigzag is behind.
     let handoffCompleted = Signal<DownloadItem>()
     private var windows: [ObjectIdentifier: NSWindow] = [:]
-    /// The origin at download start; the tab may have navigated by the time the destination is decided, and it
-    /// decides whether cookies may go along.
-    private var origins: [ObjectIdentifier: String] = [:]
+    /// The page's site at download start, and whether you clicked: the tab may have navigated by the time the
+    /// destination is decided, and they decide whether cookies may go along.
+    private var links: [ObjectIdentifier: PageLink] = [:]
     /// The folder the last save sheet was pointed at, to start there next time.
     private var lastFolder: URL?
 
@@ -420,6 +504,7 @@ final class DownloadManager: NSObject {
     func debugChanged(_ item: DownloadItem) { changed.send(item) }
     func debugSetHandoffLine(_ line: String?, of item: DownloadItem) { item.handoffLine = line }
     func debugHasHiddenPage(_ item: DownloadItem) -> Bool { helpers[item.id] != nil }
+    func debugHasResumeData(_ item: DownloadItem) -> Bool { item.resumeData != nil }
     func debugSetFailure(_ failure: String?, of item: DownloadItem) { item.failure = failure }
     /// For tests: writes the saved list now, waiting for it, so a fresh manager can read it.
     func debugSaveNow() { save(waiting: true) }
@@ -433,6 +518,11 @@ final class DownloadManager: NSObject {
         item.speed = speed
     }
     func debugSetDestination(_ url: URL?, of item: DownloadItem) { item.destination = url }
+    func debugSetPartial(_ url: URL?, of item: DownloadItem) {
+        item.partial = url
+        item.part = url
+        notePart(item)
+    }
     /// For tests: lists these downloads instead, and gives back the ones it listed.
     @discardableResult
     func debugReplaceItems(with list: [DownloadItem]) -> [DownloadItem] {
@@ -457,6 +547,7 @@ final class DownloadManager: NSObject {
     /// The last step of `downloadDidFinish`, for a test: the item is finished, and opens if it was promised to.
     func debugFinish(_ item: DownloadItem) {
         item.state = .finished
+        item.finishedAt = Date()
         item.fractionCompleted = 1
         changed.send(item)
         openAndHandOff(item)
@@ -477,7 +568,9 @@ final class DownloadManager: NSObject {
             pendingFileHandoffs[key] = waiting.isEmpty ? nil : waiting
             return nil
         }
-        let pending = waiting.remove(at: index)
+        var pending = waiting.remove(at: index)
+        // Answered at the click, before the server said what the file is.
+        if pending.request.mime.isEmpty { pending.request.mime = (response.mimeType ?? "").lowercased() }
         pendingFileHandoffs[key] = waiting.isEmpty ? nil : waiting
         return pending
     }
@@ -507,7 +600,7 @@ final class DownloadManager: NSObject {
 @discardableResult
     func track(_ download: WKDownload, window: NSWindow?, saveTo destination: URL? = nil, replacing owned: FileIdentity? = nil,
                openedByRule: Bool = false, rulesAlreadyDeclined: Bool = false,
-               addonsFile: ExtensionStore.PublishedAddonsFile? = nil, profile: UUID? = nil) -> DownloadItem {
+               addonsFile: ExtensionStore.PublishedAddonsFile? = nil, link: PageLink? = nil, profile: UUID? = nil, isForgotten: Bool = false) -> DownloadItem {
         let identifier = ObjectIdentifier(download)
         if let addonsFile { addonsFiles[identifier] = addonsFile } else { addonsFiles.removeValue(forKey: identifier) }
         if openedByRule { ruleOpenedDownloads.insert(identifier) } else { ruleOpenedDownloads.remove(identifier) }
@@ -517,12 +610,14 @@ final class DownloadManager: NSObject {
         download.delegate = self
         if let window { windows[ObjectIdentifier(download)] = window }
         let referrer = download.originalRequest?.value(forHTTPHeaderField: "Referer").flatMap { URL(string: $0) }
-        origins[ObjectIdentifier(download)] = SiteOrigin.of(referrer) ?? SiteOrigin.of(download.webView?.url)
+        links[identifier] = PageLink(site: link?.site ?? SiteOrigin.of(referrer) ?? SiteOrigin.of(download.webView?.url),
+                                     wasClicked: link?.wasClicked ?? false)
         let isPrivate = Self.isPrivate(download)
         let item = DownloadItem(filename: download.originalRequest?.url?.lastPathComponent ?? "Download",
                                 sourceURL: download.webView == nil ? nil : download.originalRequest?.url,
                                 isPrivate: isPrivate, profile: profile ?? Profiles.shared.profile(ofPage: download.webView).id)
         item.dataStore = download.webView?.configuration.websiteDataStore
+        item.isForgotten = isForgotten
         item.waitsForSheet = addonsFile == nil && destination == nil && Self.asksWhereToSave
         attach(download, to: item)
         items.insert(item, at: 0)
@@ -535,7 +630,7 @@ final class DownloadManager: NSObject {
 
     private func announce(_ item: DownloadItem, in window: NSWindow?) {
         item.announced = true
-        started.send((item, window))
+        if !item.isForgotten { started.send((item, window)) }
     }
 
     /// Runs `then` on the next turn once `download` no longer waits for Ask Each Time's save sheet: answered,
@@ -566,6 +661,7 @@ final class DownloadManager: NSObject {
     /// Follows a download's progress on its row: the first attempt, or the same row after a resume.
     private func attach(_ download: WKDownload, to item: DownloadItem) {
         item.download = download
+        item.partIdentity = nil
         // A fast download reports hundreds of times a second; the row, the Dock and every window hear of it four
         // times a second, which is as often as anyone can read it. The throttle sends the last sample of a burst
         // when its interval ends, so a download WebKit stops reporting on still shows the progress it reached
@@ -588,6 +684,8 @@ final class DownloadManager: NSObject {
                 item.fractionCompleted = sample.fraction
                 item.completedBytes = sample.completed
                 item.totalBytes = sample.total
+                // Now, as its disk may be gone by the time it stops.
+                if item.partIdentity == nil { self?.notePart(item) }
                 self?.changed.send(item)
             }
         }
@@ -613,11 +711,26 @@ final class DownloadManager: NSObject {
                                rule: handoff.rule, request: handoff.request)
     }
 
-    /// A paused download given up on: the part already downloaded goes too.
+    /// A download given up on: the part already downloaded goes too, never another file that has its name since.
     private func discardPartial(_ item: DownloadItem) {
         item.resumeData = nil
+        item.resumesOnceStopped = false
         helpers[item.id] = nil
-        if let file = item.partial ?? item.destination { try? FileManager.default.removeItem(at: file) }
+        guard let part = item.part else { return }
+        // Still coming in: the file there is the one being written.
+        if item.state == .downloading { notePart(item) }
+        if item.partIdentity?.isSameFile(as: FileIdentity(part)) == true { try? FileManager.default.removeItem(at: part) }
+    }
+
+    /// Notes which file a download's part is, while it's there.
+    private func notePart(_ item: DownloadItem) {
+        if let part = item.part, let identity = FileIdentity(part) { item.partIdentity = identity }
+    }
+
+    /// The transfer stopped: keeps what's needed to go on, if anything, and notes the part it left.
+    private func stopped(_ item: DownloadItem, resumeData: Data?) {
+        item.resumeData = Self.resumeData(of: item, given: resumeData)
+        notePart(item)
     }
 
     func cancel(_ item: DownloadItem) {
@@ -630,13 +743,42 @@ final class DownloadManager: NSObject {
             changed.send(item)
             return
         }
+        stopAsking(item)
         item.download?.cancel { [weak self] data in
             MainActor.assumeIsolated {
-                item.resumeData = data
+                self?.stopped(item, resumeData: data)
                 item.state = .cancelled
                 self?.changed.send(item)
+                self?.dropIfForgotten(item)
             }
         }
+    }
+
+    /// The download stopped: its sign-in or certificate sheet goes with it.
+    private func stopAsking(_ item: DownloadItem) {
+        guard let asking = item.asking else { return }
+        item.asking = nil
+        AuthenticationPrompt.end(asking)
+    }
+
+    /// Takes what a stopped download goes on from, kept aside until more of the file has come.
+    private static func takeResumeData(of item: DownloadItem) -> Data? {
+        let data = item.resumeData
+        item.resumeData = nil
+        item.resumedFrom = data.flatMap { data in partSize(of: item).map { (data, $0) } }
+        return data
+    }
+
+    /// What a download that stopped goes on from. When nothing has come since it was last started, that's what it had
+    /// then: WebKit gives none, or data that counts the part twice.
+    private static func resumeData(of item: DownloadItem, given data: Data?) -> Data? {
+        guard let from = item.resumedFrom, from.size == partSize(of: item) else { return data }
+        return from.data
+    }
+
+    private static func partSize(of item: DownloadItem) -> Int64? {
+        guard let part = item.part else { return nil }
+        return (try? FileManager.default.attributesOfItem(atPath: part.path))?[.size] as? Int64
     }
 
     /// Whether a download can stop for now and go on later: one fetched from a web address. A file the page made
@@ -655,15 +797,32 @@ final class DownloadManager: NSObject {
     /// Stops a download where it is, keeping what's arrived so far when the server lets it go on from there.
     func pause(_ item: DownloadItem) {
         guard canPause(item), let download = item.download else { return }
+        markPaused(item)
+        stopAsking(item)
+        changed.send(item)
+        stop(download, of: item) { [weak self] in
+            self?.changed.send(item)
+            if item.resumesOnceStopped { self?.resume(item) }
+        }
+    }
+
+    private func markPaused(_ item: DownloadItem) {
         item.state = .paused
         item.progressObservation = nil
         item.speed = 0
         item.lastSample = nil
-        changed.send(item)
+    }
+
+    /// Stops the transfer of a paused download; `then` runs once WebKit has given what's needed to go on, if it can.
+    private func stop(_ download: WKDownload, of item: DownloadItem, then: @escaping () -> Void) {
+        item.isStopping = true
+        item.resumesOnceStopped = false
         download.cancel { [weak self] data in
             MainActor.assumeIsolated {
-                item.resumeData = data
-                self?.changed.send(item)
+                item.isStopping = false
+                // Canceled meanwhile, its part is gone and there's nothing to go on from.
+                if item.state == .paused { self?.stopped(item, resumeData: data) }
+                then()
             }
         }
     }
@@ -685,19 +844,15 @@ final class DownloadManager: NSObject {
             self?.save(waiting: true)
             done()
         }
+        // One just paused, with Resume pressed since, stays paused: started again now, it would be left out of what's saved.
+        for item in items { item.resumesOnceStopped = false }
         for item in items where pausesForQuit(item) {
-            item.state = .paused
-            item.progressObservation = nil
-            item.speed = 0
-            item.lastSample = nil
+            markPaused(item)
             guard let download = item.download else { continue }
             countdown.left += 1
-            download.cancel { data in
-                MainActor.assumeIsolated {
-                    item.resumeData = data
-                    countdown.left -= 1
-                    if countdown.left == 0 { finish() }
-                }
+            stop(download, of: item) {
+                countdown.left -= 1
+                if countdown.left == 0 { finish() }
             }
         }
         if countdown.left == 0 { finish(); return }
@@ -707,8 +862,14 @@ final class DownloadManager: NSObject {
     /// Goes on with a paused download in the same row: from where it stopped, or from the start when the server
     /// doesn't allow picking up partway.
     func resume(_ item: DownloadItem) {
-        guard item.state == .paused, let webView = webView(for: item) else { return }
+        guard item.state == .paused else { return }
+        // Without WebKit's answer to the pause it would start over.
+        guard !item.isStopping else { item.resumesOnceStopped = true; return }
+        // Tried without its disk, it would fail and lose what it needs to go on; the row says what it waits for.
+        guard item.missingDisk == nil else { changed.send(item); return }
+        guard let webView = webView(for: item) else { return }
         item.state = .downloading
+        item.startedByYou = true
         changed.send(item)
         let attach: @MainActor (WKDownload) -> Void = { [weak self] download in
             MainActor.assumeIsolated {
@@ -717,20 +878,15 @@ final class DownloadManager: NSObject {
                 self?.changed.send(item)
             }
         }
-        if let data = item.resumeData {
-            item.resumeData = nil
+        if let data = Self.takeResumeData(of: item) {
             webView.resumeDownload(fromResumeData: data, completionHandler: attach)
         } else if let url = item.sourceURL {
             // Starting over: the new copy goes to the same file.
-            if let file = item.partial ?? item.destination { restarts[url] = file }
             item.completedBytes = 0
             item.fractionCompleted = 0
             webView.startDownload(using: URLRequest(url: url), completionHandler: attach)
         }
     }
-
-    /// Downloads started over after a pause, by address, and the file each one already had.
-    private var restarts: [URL: URL] = [:]
 
     /// A web view to resume in: one from a window of the same kind, else a hidden one on the download's own data
     /// store, kept until the download ends.
@@ -807,26 +963,27 @@ final class DownloadManager: NSObject {
     }
 
     /// Fetches a finished file again after it was deleted or moved, in the same place in the list.
-    /// False when it can't be fetched again (not from the web, or a private window that's gone).
+    /// False when it can't be fetched again (not from the web, or a private window that's gone). `window`: where it was
+    /// asked for, which shows it.
     @discardableResult
-    func downloadAgain(_ item: DownloadItem) -> Bool {
+    func downloadAgain(_ item: DownloadItem, in window: NSWindow?) -> Bool {
         guard let url = item.sourceURL, ["http", "https"].contains(url.scheme?.lowercased() ?? ""), let webView = webView(for: item) else { return false }
-        webView.startDownload(using: URLRequest(url: url), completionHandler: replace(item, from: webView))
+        webView.startDownload(using: URLRequest(url: url), completionHandler: replace(item, from: webView, in: window))
         return true
     }
 
     /// Starts a failed or cancelled download again: from where it stopped when the server allows, in the same row
     /// and into the same file (WebKit doesn't ask where to save a resumed download), else from the start, the new
-    /// attempt taking the old row's place.
+    /// attempt taking the old row's place and shown in `window`, where it was asked for.
     @discardableResult
-    func retry(_ item: DownloadItem) -> Bool {
+    func retry(_ item: DownloadItem, in window: NSWindow? = nil) -> Bool {
         // A new attempt hasn't been handed off.
         item.handoffLine = nil
         guard canRetry(item), let webView = webView(for: item) else { return false }
-        if let data = item.resumeData {
-            item.resumeData = nil
+        if let data = Self.takeResumeData(of: item) {
             item.failure = nil
             item.state = .downloading
+            item.startedByYou = true
             changed.send(item)
             webView.resumeDownload(fromResumeData: data) { [weak self] download in
                 MainActor.assumeIsolated {
@@ -836,21 +993,24 @@ final class DownloadManager: NSObject {
                 }
             }
         } else if let url = item.sourceURL {
-            webView.startDownload(using: URLRequest(url: url), completionHandler: replace(item, from: webView))
+            webView.startDownload(using: URLRequest(url: url), completionHandler: replace(item, from: webView, in: window))
         }
         return true
     }
 
     /// The new attempt takes the old row's place, keeping the hidden page it runs on (if any) until it's done.
-    private func replace(_ item: DownloadItem, from webView: WKWebView) -> @MainActor (WKDownload) -> Void {
-        { [weak self] download in
+    private func replace(_ item: DownloadItem, from webView: WKWebView, in window: NSWindow?) -> @MainActor (WKDownload) -> Void {
+        let session = privateSession
+        return { [weak self, weak window] download in
             MainActor.assumeIsolated {
                 guard let self else { return }
                 let helper = self.helpers.removeValue(forKey: item.id)
                 // Started over: the part a failed or cancelled attempt left goes, so its name is free again.
                 if [.failed, .cancelled].contains(item.state) { self.discardPartial(item) }
                 self.items.removeAll { $0 === item }
-                let new = self.track(download, window: webView.window)
+                // The last private window may have closed before WebKit answered.
+                let new = self.track(download, window: window ?? webView.window, isForgotten: item.isPrivate && session != self.privateSession)
+                new.startedByYou = true
                 if let helper { self.helpers[new.id] = helper }
             }
         }
@@ -862,7 +1022,7 @@ final class DownloadManager: NSObject {
         if error.domain == NSURLErrorDomain {
             switch error.code {
             case NSURLErrorNotConnectedToInternet: return String(localized: "You’re offline", comment: "Why a download failed, under its name in the downloads panel.")
-            case NSURLErrorNetworkConnectionLost, NSURLErrorTimedOut, NSURLErrorCannotConnectToHost: return String(localized: "The connection dropped", comment: "Why a download failed, under its name in the downloads panel.")
+            case NSURLErrorNetworkConnectionLost, NSURLErrorTimedOut, NSURLErrorCannotConnectToHost: return String(localized: "The connection dropped", comment: "Why a download failed, under its name in the downloads panel. Also the title of the page Zigzag shows when a page can't load.")
             case NSURLErrorCannotCreateFile, NSURLErrorCannotWriteToFile, NSURLErrorCannotOpenFile:
                 return String(localized: "Couldn’t save it in that folder", comment: "Why a download failed, under its name in the downloads panel.")
             case NSURLErrorBadServerResponse, NSURLErrorResourceUnavailable, NSURLErrorFileDoesNotExist: return String(localized: "The site couldn’t send it", comment: "Why a download failed, under its name in the downloads panel.")
@@ -997,7 +1157,15 @@ final class DownloadManager: NSObject {
 
     /// Temporary Files for an Open rule: Zigzag's own 0700 folder in the system temporary directory, which macOS clears.
     static var openFolder: URL {
-        Paths.privateDirectory("Open Downloads", in: FileManager.default.temporaryDirectory)
+        Paths.privateDirectory(openFolderName, in: FileManager.default.temporaryDirectory)
+    }
+
+    private static let openFolderName = "Open Downloads"
+
+    /// Asked of every finished file, so the folder isn't made for it.
+    private static func isInOpenFolder(_ file: URL) -> Bool {
+        file.deletingLastPathComponent().standardizedFileURL
+            == FileManager.default.temporaryDirectory.appendingPathComponent(openFolderName, isDirectory: true).standardizedFileURL
     }
 
     /// A destination rule's save location, de-duplicated. Nil when a Save rule's folder is gone, so the setting decides
@@ -1063,6 +1231,57 @@ final class DownloadManager: NSObject {
 }
 
 extension DownloadManager: WKDownloadDelegate {
+    /// Certificates and sign-ins are answered as they are for a page; without this WebKit turns each one down. An AI
+    /// app's download asks nobody and goes by its page, so none of your saved sign-ins are offered to it.
+    func download(_ download: WKDownload, respondTo challenge: URLAuthenticationChallenge) async -> (URLSession.AuthChallengeDisposition, URLCredential?) {
+        guard let webView = download.webView, let item = item(for: download) else { return (.performDefaultHandling, nil) }
+        let space = challenge.protectionSpace, store = webView.configuration.websiteDataStore
+        // The server's certificate goes by the page: nothing is asked.
+        if space.authenticationMethod == NSURLAuthenticationMethodServerTrust {
+            return await AuthenticationPrompt.respond(to: challenge, window: nil, store: store, page: webView)
+        }
+        let isOnItsSite = AuthenticationPrompt.mayAnswer(pageHost: webView.url?.host() ?? "", askingHost: space.host)
+        let isYours = item.startedByYou && !item.isForAIApps
+        let window = item.isForAIApps ? nil : isYours ? askingWindow(for: item, download) : webView.window
+        // Over the page only when that's its site's: another site's page isn't the one asking.
+        let page = isYours && !(isOnItsSite && webView.window === window) ? nil : webView
+        let asking = AskingLoad(over: page)
+        item.asking = asking
+        let answer = await AuthenticationPrompt.respond(to: challenge, window: window, store: store, page: page, own: asking)
+        // Stopped meanwhile.
+        guard item.asking === asking else { return answer }
+        item.asking = nil
+        // Only a sign-in is answered so. WebKit would go on without it and save the site's error page as the file.
+        if answer.0 == .cancelAuthenticationChallenge {
+            await stopUnsigned(download, item, wasAsked: window != nil && (page == nil || isOnItsSite || space.isProxy()))
+        }
+        return answer
+    }
+
+    /// Where a download you started asks: the window it was started from, your front one of its kind, or the one it
+    /// first came from. Never one you can't see.
+    private func askingWindow(for item: DownloadItem, _ download: WKDownload) -> NSWindow? {
+        let open = WindowManager.shared.controllers.filter { $0.tabManager.isPrivate == item.isPrivate && $0.window?.isVisible == true }
+        return [windows[ObjectIdentifier(download)], WindowManager.shared.mostRecentlyFocused(open)?.window, item.window, download.webView?.window]
+            .compactMap { $0 }.first(where: \.isVisible)
+    }
+
+    /// Stops a download that has no sign-in. One you went on with is paused again; a new one is canceled, or failed when
+    /// nobody could be asked.
+    private func stopUnsigned(_ download: WKDownload, _ item: DownloadItem, wasAsked: Bool) async {
+        let data = await download.cancel()
+        guard item.download === download, item.state == .downloading else { return }
+        // It has its file only when it was started before. With its private window gone, nobody could go on with it.
+        if item.destination != nil, !item.isForgotten {
+            markPaused(item)
+            stopped(item, resumeData: nil)
+            changed.send(item)
+            return
+        }
+        if wasAsked { item.state = .cancelled }
+        self.download(download, didFailWithError: URLError(.userAuthenticationRequired), resumeData: nil)
+    }
+
     func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String) async -> URL? {
         // Names still to be taken: downloads coming in, and paused ones whose file waits under a temporary name.
         let inProgress = Set(items.filter { $0.state == .downloading || $0.state == .paused }.compactMap { $0.destination?.path })
@@ -1070,9 +1289,9 @@ extension DownloadManager: WKDownloadDelegate {
         let identifier = ObjectIdentifier(download)
         var destination = Self.uniqueDestination(for: name, avoiding: inProgress)
         let window = windows.removeValue(forKey: identifier)
-        let startedAt = origins.removeValue(forKey: identifier)
-        if let url = download.originalRequest?.url, let earlier = restarts.removeValue(forKey: url) {
-            // A paused download started over: it replaces its own partial file.
+        let link = links.removeValue(forKey: identifier)
+        if let item = item(for: download), let earlier = item.partial ?? item.destination {
+            // It has its file already: a paused download started over, which replaces its own partial file.
             try? FileManager.default.removeItem(at: earlier)
             return earlier
         }
@@ -1114,12 +1333,13 @@ extension DownloadManager: WKDownloadDelegate {
             // WebKit's name comes from the response or the link's download name.
             let handoffName = DownloadHandoff.name(for: url, given: suggestedFilename)
             var handoff = DownloadHandoff.Request(url: url, referrer: download.originalRequest?.value(forHTTPHeaderField: "Referer").flatMap { URL(string: $0) },
-                                                  pageOrigin: startedAt ?? SiteOrigin.of(owner.url ?? download.webView?.url),
+                                                  pageOrigin: link?.site ?? SiteOrigin.of(owner.url ?? download.webView?.url),
                                                   filename: handoffName.filename, filenameIsKnown: handoffName.isKnown,
+                                                  mime: (response.mimeType ?? "").lowercased(),
                                                   space: Library.shared.space(owner.spaceID)?.name ?? "",
                                                   dataStore: download.webView?.configuration.websiteDataStore,
                                                   isPrivate: Self.isPrivate(download),
-                                                  window: window, tab: owner)
+                                                  window: window, tab: owner, wasClicked: link?.wasClicked ?? false)
             let decision = await DownloadHandoff.decide(rule, request: handoff, tab: owner, forDownload: true,
                                                          profile: owner.profile.id)
             handoff.place = decision.place
@@ -1200,7 +1420,8 @@ extension DownloadManager: WKDownloadDelegate {
         // Comes in under a temporary name, so a file cut off partway never looks finished.
         var partial = Self.partialFile(for: destination)
         if let replacing {
-            partial = replacing.deletingLastPathComponent().appendingPathComponent(".\(UUID().uuidString)-\(replacing.lastPathComponent).download")
+            partial = replacing.deletingLastPathComponent()
+                .appendingPathComponent(Self.fitting(".\(UUID().uuidString)-\(replacing.lastPathComponent)", extension: "download"))
             destination = partial
         }
         if let item = item(for: download) {
@@ -1209,6 +1430,7 @@ extension DownloadManager: WKDownloadDelegate {
             item.replacesOwned = owned
             item.destination = destination
             item.partial = replacing == nil ? partial : nil
+            item.part = partial
             // Keeps a click on the row made before the place was chosen.
             item.opensWhenFinished = item.opensWhenFinished || opensWhenFinished
             item.fileHandoff = fileHandoff
@@ -1250,6 +1472,7 @@ extension DownloadManager: WKDownloadDelegate {
         let item = DownloadItem(filename: destination.lastPathComponent, sourceURL: source, isPrivate: isPrivate, profile: profile)
         item.destination = destination
         item.state = .finished
+        item.finishedAt = Date()
         item.fractionCompleted = 1
         item.totalBytes = Int64(data.count)
         item.completedBytes = item.totalBytes
@@ -1372,7 +1595,9 @@ extension DownloadManager: WKDownloadDelegate {
             }
             item.partial = nil
         }
+        item.part = nil
         item.state = .finished
+        item.finishedAt = Date()
         item.fractionCompleted = 1
         item.progressObservation = nil
         // The file's real size: a download that had to start over after a pause counts its first bytes twice.
@@ -1386,9 +1611,10 @@ extension DownloadManager: WKDownloadDelegate {
             if !item.isForAIApps { DistributedNotificationCenter.default().post(name: .init("com.apple.DownloadFileFinished"), object: destination.path) }
         }
         // Before `changed`: where the panel opens on it, DockProgress's "Downloaded" toast stays away.
-        if !item.isForAIApps { finished.send(item) }
+        if !item.isForAIApps, !item.isForgotten { finished.send(item) }
         changed.send(item)
         openAndHandOff(item)
+        dropIfForgotten(item)
     }
 
     /// A handoff returned `.handedOff`: a URL handoff gets a row of its own (a link, its rule's line, and no file),
@@ -1409,10 +1635,11 @@ extension DownloadManager: WKDownloadDelegate {
             record.state = .handedOff
             record.handoffLine = line
             record.window = request.window
-            items.insert(record, at: 0)
+            record.isForgotten = request.isPrivate && request.privateSession != privateSession
+            if !record.isForgotten { items.insert(record, at: 0) }
         }
         changed.send(record)
-        handoffCompleted.send(record)
+        if !record.isForgotten { handoffCompleted.send(record) }
         DockProgress.requestHandoffAttention()
         return record
     }
@@ -1432,7 +1659,8 @@ extension DownloadManager: WKDownloadDelegate {
     /// A finished download opens if it was promised to and goes to its File handoff, each once the file is where it
     /// stays: one in Temporary Files that isn't handed off moves to Downloads first.
     private func openAndHandOff(_ item: DownloadItem) {
-        // A retried download that lost its handoff doesn't stay in Temporary Files.
+        // A retried download that lost its handoff doesn't stay in Temporary Files, nor one for an Open rule that won't
+        // open anymore (paused at a quit).
         if item.fileHandoff == nil { moveOutOfHandoffFolder(item) }
         let opensAfterHandoff = item.fileHandoff != nil && Self.isInHandoffFolder(item.destination)
         if item.opensWhenFinished, !opensAfterHandoff { openWhenFinished(item) }
@@ -1463,7 +1691,8 @@ extension DownloadManager: WKDownloadDelegate {
 
     /// Moves a finished file out of Temporary Files into the downloads folder.
     private func moveOutOfHandoffFolder(_ item: DownloadItem) {
-        guard let file = item.destination, Self.isInHandoffFolder(file) else { return }
+        guard let file = item.destination,
+              Self.isInHandoffFolder(file) || (!item.opensWhenFinished && Self.isInOpenFolder(file)) else { return }
         let target = Self.uniqueDestination(for: file.lastPathComponent)
         guard (try? FileManager.default.moveItem(at: file, to: target)) != nil else { return }
         item.destination = target
@@ -1484,9 +1713,10 @@ extension DownloadManager: WKDownloadDelegate {
         }
         Task { @MainActor in
             // Read once: the bytes checked against AMO's sha256 are the bytes unpacked.
-            let data = ExtensionStore.readPackage(at: file)
+            let data = await ExtensionStore.package(at: file)
             try? FileManager.default.removeItem(at: file)
-            guard let data, ExtensionStore.matchesPublishedHash(data, sha256: pending.hash) else {
+            let hash = pending.hash
+            guard let data, await Task.detached(priority: .userInitiated, operation: { ExtensionStore.matchesPublishedHash(data, sha256: hash) }).value else {
                 Self.noticeCouldNotAdd(String(localized: "This extension’s package doesn’t match the one the Firefox Add-ons store publishes, so it wasn’t installed.",
                                               comment: "Shown when an .xpi downloaded from addons.mozilla.org doesn't match the sha256 the store publishes for it."), in: host)
                 return
@@ -1497,10 +1727,20 @@ extension DownloadManager: WKDownloadDelegate {
                 Self.noticeCouldNotAdd(error.message, in: host)
             case .success(let install):
                 ExtensionSheet.offer(install, in: profile, over: host, onInstalled: { result in
-                    if case .failure(let error) = result { Self.noticeCouldNotAdd(error.message, in: host) }
+                    switch result {
+                    case .success(let name): Self.sayAdded(name, in: window?.windowController as? BrowserWindowController)
+                    case .failure(let error): Self.noticeCouldNotAdd(error.message, in: host)
+                    }
                 })
             }
         }
+    }
+
+    /// An add-on from Firefox Add-ons is in, said as for one from the Chrome Web Store.
+    static func sayAdded(_ name: String, in controller: BrowserWindowController?) {
+        guard let controller else { return }
+        Toast.show(String(localized: "Added \(name)", comment: "Toast after an extension is added. The name is the extension's."),
+                   symbol: "checkmark.circle", duration: 2, in: controller)
     }
 
     static func noticeCouldNotAdd(_ message: String, in host: NSView) {
@@ -1547,32 +1787,30 @@ extension DownloadManager: WKDownloadDelegate {
             try? FileManager.default.removeItem(at: pending.file)
         }
         // A failed or cancelled download never reaches the destination decision; clear its state here.
-        origins.removeValue(forKey: ObjectIdentifier(download))
+        links.removeValue(forKey: ObjectIdentifier(download))
         windows.removeValue(forKey: ObjectIdentifier(download))
         chosenDestinations.removeValue(forKey: ObjectIdentifier(download))
         ownedDestinations.removeValue(forKey: ObjectIdentifier(download))
         addonsFiles.removeValue(forKey: ObjectIdentifier(download))
         guard let item = item(for: download) else { return }
+        stopAsking(item)
         // Failed before Ask Each Time's sheet: listed now, so the failure is seen.
         item.waitsForSheet = false
         // Pausing cancels the transfer underneath; the row stays paused, with what's needed to go on.
-        if item.state == .paused { return }
+        if item.state == .paused || item.isStopping { return }
         // A File handoff never runs for a failed or cancelled download.
         failFileHandoff(item)
         helpers[item.id] = nil
-        item.resumeData = resumeData
         item.progressObservation = nil
-        // Gave up (not paused): the hidden file goes, and the file it would have replaced stays as it was.
-        if item.replaces != nil, resumeData == nil, let temporary = item.destination {
-            try? FileManager.default.removeItem(at: temporary)
-        }
-        // Nothing to go on from: the part under the temporary name goes too.
-        if resumeData == nil, let partial = item.partial { try? FileManager.default.removeItem(at: partial) }
+        stopped(item, resumeData: resumeData)
+        // Nothing to go on from: its part goes, and a file it would have replaced stays as it was.
+        if item.resumeData == nil { discardPartial(item) }
         if item.state != .cancelled {
             item.state = .failed
             item.failure = Self.failure(error, savingInto: item.destination?.deletingLastPathComponent())
             Diagnostics.note("Download failed", site: item.sourceURL?.host(), Diagnostics.describe(error as NSError), isPrivate: item.isPrivate)
         }
         changed.send(item)
+        dropIfForgotten(item)
     }
 }

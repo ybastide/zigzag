@@ -96,6 +96,117 @@ import WebKit
         #expect(archive.entries.isEmpty)
     }
 
+    /// The name and icon you gave a tab are its own again, also once its page has said its title.
+    @Test func aTabComesBackWithTheNameAndIconYouGaveIt() throws {
+        let space = Library.shared.spaces[0].id
+        let manager = TabManager(spaceID: space)
+        defer { manager.allTabs.forEach { $0.close() }; manager.invalidate() }
+        var renamed = entry("https://example.com/tax", nil, space: space, title: "Tax forms")
+        renamed.customTitle = "Tax forms"
+        renamed.customIcon = "doc.text"
+        // As kept on disk, and one from before names were kept.
+        let old = Data(#"{"id":"\#(UUID())","url":"https://example.com/old","title":"Old","spaceID":"\#(space)","archivedAt":0}"#.utf8)
+        #expect(try JSONDecoder().decode(ArchivedTab.self, from: old).customTitle == nil)
+        renamed = try JSONDecoder().decode(ArchivedTab.self, from: JSONEncoder().encode(renamed))
+        let restored = manager.restore(renamed, from: TabArchive(file: nil, entries: [renamed]))
+        #expect(restored.customTitle == "Tax forms")
+        #expect(restored.customIcon == "doc.text")
+        #expect(restored.displayTitle == "Tax forms")
+    }
+
+    /// The same page archived in two profiles is in both Archives: archiving, opening and putting back in one leaves
+    /// the other's.
+    @Test func eachProfileHasItsOwnArchive() {
+        let library = Library.shared
+        let mine = library.spaces[0].id, info = library.addProfile(name: "Archive test")
+        let theirs = library.addSpace(name: "Archive test", profile: info.id).id
+        defer {
+            library.removeProfile(info.id)
+            library.finishedRemovingProfile(info.id)
+        }
+        let page = "https://example.com/both", url = URL(string: page)!
+        let archive = TabArchive(file: nil, entries: [])
+        archive.add(contentsOf: [entry(page, nil, space: mine), entry(page, nil, space: theirs)])
+        #expect(Set(archive.entries.map(\.spaceID)) == [mine, theirs])
+        // Archived again in one: still once there.
+        archive.add(entry(page, nil, space: theirs, title: "Newer"))
+        #expect(archive.entries.count == 2)
+        #expect(archive.remove(url: url, inProfileOf: theirs)?.title == "Newer")
+        #expect(archive.entries.map(\.spaceID) == [mine])
+        archive.putBack([entry(page, nil, space: theirs)])
+        #expect(Set(archive.entries.map(\.spaceID)) == [mine, theirs])
+        #expect(archive.remove(url: URL(string: "https://example.com/never")!, inProfileOf: mine) == nil)
+    }
+
+    /// A private window keeps nothing, so a page opened there from the Archive stays in it.
+    @Test func aPrivateWindowLeavesTheArchiveAlone() {
+        let manager = TabManager(isPrivate: true)
+        defer { manager.allTabs.forEach { $0.close() }; manager.invalidate() }
+        let tab = entry("https://example.com/private", nil, space: Library.shared.spaces[0].id)
+        let archive = TabArchive(file: nil, entries: [tab])
+        let restored = manager.restore(tab, from: archive)
+        #expect(restored.url == tab.url)
+        #expect(archive.entries.map(\.url) == [tab.url])
+        TabArchive.shared.add(tab)
+        defer { TabArchive.shared.remove(url: tab.url, inProfileOf: tab.spaceID) }
+        #expect(manager.takeFromArchive(tab.url) == nil)
+        #expect(TabArchive.shared.entries.contains { $0.url == tab.url })
+    }
+
+    /// Stands in for the browser: answers the Archive page from `titles`, each one's ID its title, and keeps what it asked for.
+    private final class Browser: NSObject, WKScriptMessageHandlerWithReply {
+        let titles = ["News", "GitHub", "Recipes"]
+        var asked: [[String: Any]] = []
+
+        func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage,
+                                   replyHandler: @escaping @MainActor @Sendable (Any?, String?) -> Void) {
+            guard let body = message.body as? [String: Any], let action = body["action"] as? String else { replyHandler(nil, "?"); return }
+            asked.append(body)
+            guard action == "list" else { replyHandler(true, nil); return }
+            let query = (body["query"] as? String ?? "").lowercased()
+            let items = titles.filter { query.isEmpty || $0.lowercased().contains(query) }.map {
+                ["id": $0, "url": "https://example.com/", "title": $0, "site": "example.com", "space": "", "time": 0] as [String: Any]
+            }
+            replyHandler(["on": true, "any": true, "days": items.isEmpty ? [] : [["title": "Today", "items": items] as [String: Any]]] as [String: Any], nil)
+        }
+
+        func asked(_ action: String) -> [[String: Any]] { asked.filter { $0["action"] as? String == action } }
+    }
+
+    /// Return before the search typed is drawn restores its first match, never a tab of the list shown before (#1057):
+    /// at once, then with the search on its way.
+    @Test func returnRightAfterTypingRestoresTheMatch() async throws {
+        let browser = Browser()
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        configuration.userContentController.addScriptMessageHandler(browser, contentWorld: .page, name: ArchivePage.Bridge.messageName)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 900, height: 700), configuration: configuration)
+        window.contentView = webView
+        webView.loadHTMLString(ArchivePage.html(for: webView), baseURL: nil)
+        func rows() async throws -> Int? {
+            try await webView.callAsyncJavaScript("return document.querySelectorAll('#list .row').length", contentWorld: .page) as? Int
+        }
+        for _ in 0..<200 where try await rows() != 3 { try await Task.sleep(for: .milliseconds(25)) }
+        for (title, wait) in [("GitHub", 0), ("Recipes", 120)] {
+            let restored = browser.asked("restore").count
+            _ = try await webView.callAsyncJavaScript("""
+                query.focus(); query.value = '\(title)'; query.dispatchEvent(new Event('input'));
+                if (\(wait)) await new Promise((r) => setTimeout(r, \(wait)));
+                query.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+                """, contentWorld: .page)
+            for _ in 0..<200 where browser.asked("restore").count == restored { try await Task.sleep(for: .milliseconds(25)) }
+            #expect(browser.asked("restore").last?["id"] as? String == title)
+        }
+        #expect(browser.asked("restore").count == 2)
+        // ⌘F: the page's own field, its text chosen to type over.
+        ArchivePage.focusSearch(in: webView)
+        let field = try await webView.callAsyncJavaScript("return [document.activeElement.id, query.selectionStart, query.selectionEnd].join()", contentWorld: .page) as? String
+        #expect(field == "query,0,7")
+        withExtendedLifetime(window) {}
+    }
+
     /// The page's policy: one script, allowed by its nonce, and nothing loaded from anywhere else (#881).
     @Test func thePageRunsUnderItsPolicy() {
         let page = ArchivePage.html(for: WKWebView(frame: .zero), nonce: "n0nce")

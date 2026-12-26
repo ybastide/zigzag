@@ -12,8 +12,9 @@ final class AddressDrop {
         if let url = urls.first(where: { ["http", "https", "file"].contains($0.scheme?.lowercased() ?? "") }) { return .init(url: url) }
         guard urls.isEmpty, let text = text?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
         // Text broken over lines is one search, words apart.
-        let words = text.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: " ")
-        if let destination = CommandRanker.destination(from: words) {
+        let lines = text.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        let words = lines.joined(separator: " ")
+        if lines.count == 1, let destination = CommandRanker.destination(from: words) {
             return ["http", "https", "file"].contains(destination.url.scheme?.lowercased() ?? "") ? destination : nil
         }
         return .init(url: engine.searchURL(words))
@@ -74,7 +75,7 @@ final class AddressDrop {
         Tokens.Motion.withoutAnimation {
             ring.frame = view.bounds
             ring.cornerRadius = layer.cornerRadius
-            ring.borderColor = view.cgColor(Tokens.Color.accent)
+            ring.borderColor = view.cgColor(Brand.Theme.for(view).accent)
         }
         let fade = CABasicAnimation(keyPath: "opacity")
         fade.fromValue = ring.presentation()?.opacity ?? ring.opacity

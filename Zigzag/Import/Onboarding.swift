@@ -29,13 +29,12 @@ final class OnboardingView: NSView {
         surface.showsWatermark = false
         addSubview(surface)
         SitesPicker.preload()
-        PageShots.shared.start()
         show(Self.resumeOnBring ? .bring : .hello, animated: false)
         Self.resumeOnBring = false
     }
 
     required init?(coder: NSCoder) { fatalError() }
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
 
     private var shell: StepPage?
     private var keyMonitor: Any?
@@ -55,7 +54,12 @@ final class OnboardingView: NSView {
     #if DEBUG
     /// For the debug bridge: Continue (or Import) on the current step, and the import step's choices.
     func debugNext() { _ = shell?.pressNext() }
+    func debugKey(_ event: NSEvent) -> Bool { handleKey(event) }
+    /// For tests: what Continue does with the step's answers, staying on it.
+    func debugCommit() { shell?.debugContent.commit {} }
     func debugChoose(_ name: String, on: Bool) { (shell?.debugContent as? BringPicker)?.debugChoose(name, on: on) }
+    /// For tests: macOS's panel answered with Allow for the named browser.
+    func debugAllowed(_ name: String) { (shell?.debugContent as? BringPicker)?.debugAllowed(name) }
     /// For tests: a chosen file coming over, or done with `summary`, without reading it.
     func debugBring(_ file: URL, summary: ImportCoordinator.Summary? = nil) { (shell?.debugContent as? BringPicker)?.debugBring(file, summary: summary) }
     #endif
@@ -64,6 +68,8 @@ final class OnboardingView: NSView {
         guard let window, event.window === window, event.modifierFlags.intersection([.command, .option, .control]).isEmpty else { return false }
         let responder = window.firstResponder
         if responder is NSText || responder is InteractiveView || (responder as? NSTextInputClient)?.hasMarkedText() == true { return false }
+        // Held a moment too long, it presses once, not the next step's button too.
+        if event.isARepeat, [36, 76, 53].contains(event.keyCode) { return true }
         switch event.keyCode {
         case 36, 76: return (page as? HelloPage)?.pressStart() ?? shell?.pressNext() ?? false
         case 53: return shell?.pressBack() ?? false
@@ -177,16 +183,12 @@ final class OnboardingView: NSView {
 
 // MARK: - The step layout
 
-/// One step's choice (left), and the picture of what it does (right).
+/// One step's choice.
 class StepContent: NSView {
     var onChange: (() -> Void)?
     var primaryTitle: String { String(localized: "Continue", comment: "Main button of a step in the welcome window.") }
     var primaryEnabled: Bool { true }
     var isBusy: Bool { false }
-    /// What the step shows on the right: a Zigzag window that changes as you choose.
-    let preview = LiveBrowser()
-    /// A picture of its own instead of the window, when the window wouldn't explain this step.
-    var picture: NSView? { nil }
     /// The main button: do what the step needs, then call `done` to move on (now, or once it's finished).
     func commit(_ done: @escaping () -> Void) { done() }
     /// How tall the step's choice wants to be on the card at this width; the card shrinks or scrolls past that.
@@ -195,11 +197,10 @@ class StepContent: NSView {
     var isQuestion: Bool { false }
     /// Called by a question once it's answered.
     var onAnswer: (() -> Void)?
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
 }
 
-/// Every step the same way: on the left, progress, a title and one line, the choice, and Back · Skip · Continue;
-/// on the right, on the brand's blue, a Zigzag window showing what your choice does, so it explains itself.
+/// Every step the same way: progress, a title and one line, the choice, and Back, Skip and Continue.
 private final class StepPage: NSView {
     var onBack: (() -> Void)?
     var onNext: (() -> Void)?
@@ -237,16 +238,29 @@ private final class StepPage: NSView {
         }
         (dots + [card, back, skip, next] as [NSView]).forEach { addSubview($0) }
         back.onClick = { [weak self] _ in self?.onBack?() }
-        skip.onClick = { [weak self] _ in self?.onNext?() }
+        skip.onClick = { [weak self] _ in
+            guard let self, self.takesPress() else { return }
+            self.onNext?()
+        }
         next.onClick = { [weak self] _ in
-            guard let self else { return }
+            guard let self, self.takesPress() else { return }
             self.content.commit { [weak self] in self?.onNext?() }
             self.refresh()
         }
     }
 
+    /// When the step came up, or its Continue or Skip was last pressed.
+    private var lastPress = Date.distantPast
+
+    /// One press per step: a double-click never answers the step that comes up under it, as in the guide.
+    private func takesPress() -> Bool {
+        guard Date().timeIntervalSince(lastPress) > 0.6 else { return false }
+        lastPress = Date()
+        return true
+    }
+
     required init?(coder: NSCoder) { fatalError() }
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
 
     #if DEBUG
     /// For the debug bridge: the step's own content.
@@ -264,6 +278,7 @@ private final class StepPage: NSView {
         body = Onboard.subtitle(bodyText)
         content = newContent
         index = newIndex
+        lastPress = Date()
         [title, body].forEach { addSubview($0) }
         card.addSubview(newContent)
         newContent.onChange = { [weak self] in self?.refresh() }
@@ -531,7 +546,7 @@ private final class HelloPage: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
 
     /// Return: as a click on Get Started.
     func pressStart() -> Bool { start.accessibilityPerformPress() }
@@ -601,7 +616,7 @@ private final class DataToggle: InteractiveView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
 
     var fittingWidth: CGFloat { ceil(Tokens.Space.x3 + 10 + Tokens.Space.x1 + label.inkWidth + Tokens.Space.x3) }
 
@@ -678,7 +693,7 @@ private final class OptionRow: InteractiveView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
 
     private func refresh() {
         Onboard.tintCheckbox(box, on: isOn)
@@ -720,7 +735,14 @@ private final class BrowserRow: InteractiveView {
     var isLocked = false { didSet { refresh() } }
     var onChange: (() -> Void)?
     var onFix: ((ImportProblem.Fix) -> Void)?
-    var state = State.idle { didSet { refresh() } }
+    var state = State.idle {
+        didSet {
+            if case .done(let summary) = state { came = summary }
+            refresh()
+        }
+    }
+    /// What has come over from it so far, for a Try Again to add to.
+    private(set) var came: ImportCoordinator.Summary?
     /// macOS keeps this browser's files private until you allow Zigzag (macOS 27 does this for Chrome and others).
     private(set) var needsAccess = false
 
@@ -789,9 +811,7 @@ private final class BrowserRow: InteractiveView {
             if isPrivate {
                 // Found before starting, so it's fixed first instead of failing midway. A browser you use stays
                 // checked: Import asks for the OK, then carries on, rather than quietly leaving it behind.
-                self.needsAccess = true
-                self.detail.stringValue = String(localized: "Needs your OK once", comment: "Under a browser’s name in the welcome window: macOS has to allow reading it first.")
-                self.fixKind = .fullDiskAccess
+                self.needAccess()
                 self.onChange?()
             } else {
                 self.detail.stringValue = text.replacingOccurrences(of: " Passwords come from the Passwords app.", with: "")
@@ -801,7 +821,17 @@ private final class BrowserRow: InteractiveView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
+
+    /// macOS keeps its files private: the row asks for the OK, whether that was found before importing or by it.
+    func needAccess() {
+        needsAccess = true
+        isCounted = true
+        detail.stringValue = String(localized: "Needs your OK once", comment: "Under a browser’s name in the welcome window: macOS has to allow reading it first.")
+        problem.stringValue = ""
+        fixKind = .fullDiskAccess
+        state = .idle
+    }
 
     private static func isSafari(_ source: ImportCoordinator.Source) -> Bool { if case .safari = source.kind { true } else { false } }
 
@@ -1022,8 +1052,6 @@ private final class BrowserRow: InteractiveView {
 /// The browsers on this Mac, each with a checkbox, what it holds, and how its import went. Anything macOS keeps
 /// private says so before you start, with the fix beside it.
 private final class BringPicker: StepContent {
-    private let arrow = IntoZigzag()
-    override var picture: NSView? { arrow }
     private let list = ColorView(color: .clear)
     private var rows: [BrowserRow] = []
     private var separators: [ColorView] = []
@@ -1040,6 +1068,10 @@ private final class BringPicker: StepContent {
     private let signIns = OptionRow(String(localized: "Stay signed in to your sites", comment: "Row with a checkbox in the welcome window’s import step: bring over the sites you’re signed in to."),
                                     detail: String(localized: "Brings over your sign-ins from this Mac. Nothing leaves it.", comment: "Under Stay signed in to your sites, in the welcome window’s import step."))
     private var isImporting = false
+    /// What the import now running opens with the Mac's password.
+    private var unlocking: ImportCoordinator.Choice = []
+    /// The rows still to bring over, with what to bring from each. One at a time: two at once could save the same login twice.
+    private var queue: [(row: BrowserRow, choice: ImportCoordinator.Choice)] = []
     /// Many browsers or profiles: the list scrolls inside its box instead of running into the buttons.
     private let scroll = NSScrollView()
 
@@ -1168,9 +1200,9 @@ private final class BringPicker: StepContent {
     /// Import was pressed while a checked browser still needed macOS's OK: it goes ahead once that's given.
     private var importAfterAccess = false
 
-    /// Chosen and not yet imported. A row that came over with a problem is retried from its own fix, never by
+    /// Chosen and not yet started. A row that came over with a problem is retried from its own fix, never by
     /// importing everything from it again.
-    private var waiting: [BrowserRow] { rows.filter { row in if case .done = row.state { false } else { row.isChosen } } }
+    private var waiting: [BrowserRow] { rows.filter { row in if case .idle = row.state { row.isChosen } else { false } } }
     private var choice: ImportCoordinator.Choice {
         var choice: ImportCoordinator.Choice = pills.reduce(into: []) { r, p in if p.1.isOn { r.insert(p.0) } }
         if signIns.isOn { choice.insert(.signIns) }
@@ -1189,17 +1221,20 @@ private final class BringPicker: StepContent {
         refresh()
     }
 
+    /// A browser's files as just allowed in macOS's panel.
+    func debugAllowed(_ name: String) { rows.first { $0.source.name == name }?.recheckAccess() }
+
     func debugBring(_ file: URL, summary: ImportCoordinator.Summary?) {
         let row = rows.first { $0.source.name == file.lastPathComponent } ?? addFile(file)
         isImporting = summary == nil
         row.state = summary.map { BrowserRow.State.done($0) } ?? .working
+        if !isImporting, !queue.isEmpty { bringQueued() }
         refresh()
     }
     #endif
 
     private func refresh() {
         pills.forEach { $0.1.isHidden = true }
-        arrow.show(rows.filter(\.isChosen).map(\.source.icon))
         rows.forEach { $0.isLocked = isImporting }
         let problems = rows.contains { if case .done(let s) = $0.state { !s.problems.isEmpty } else { false } }
         let broughtAny = rows.contains { if case .done(let s) = $0.state { s.broughtAny } else { false } }
@@ -1207,10 +1242,11 @@ private final class BringPicker: StepContent {
         [emptyHeading, emptyNote, chooseFile].forEach { $0.isHidden = !rows.isEmpty }
         // One line: with sign-ins too, it says the one prompt covers both rather than listing them.
         hint.stringValue = isImporting
-            ? (choice.contains(.signIns) ? String(localized: "macOS will ask for your Mac’s password once. Type it, then click Allow.",
-                                                  comment: "Welcome window’s import step while importing. Allow is macOS's own button.")
-                                         : String(localized: "macOS will ask for your Mac’s password to open your passwords. Type it, then click Allow.",
-                                                  comment: "Import window while importing from Chrome or a browser like it. Allow is macOS's own button."))
+            ? (unlocking.contains(.signIns) ? String(localized: "macOS will ask for your Mac’s password once. Type it, then click Allow.",
+                                                     comment: "Welcome window’s import step while importing. Allow is macOS's own button.")
+                : unlocking.contains(.passwords) ? String(localized: "macOS will ask for your Mac’s password to open your passwords. Type it, then click Allow.",
+                                                          comment: "Import window while importing from Chrome or a browser like it. Allow is macOS's own button.")
+                : "")
             : !problems ? ""
             : broughtAny ? String(localized: "Not everything came over yet.", comment: "Welcome window’s import step when something didn’t come over.")
             : String(localized: "Nothing came over yet.", comment: "Welcome window’s import step when nothing came over because of a problem, explained under each browser.")
@@ -1218,15 +1254,22 @@ private final class BringPicker: StepContent {
         onChange?()
     }
 
+    /// Brings these over, after any still coming.
     private func run(_ rows: [BrowserRow], only: ImportCoordinator.Choice? = nil) {
-        isImporting = true
-        arrow.set(.importing)
-        rows.forEach { $0.state = .waiting }
-        refresh()
         let choice = only ?? self.choice
-        let started = Date()
+        if !isImporting { unlocking = [] }
+        unlocking.formUnion(ImportCoordinator.behindKeychain(rows.map(\.source), choice))
+        rows.forEach { $0.state = .waiting }
+        queue += rows.map { ($0, choice) }
+        if !isImporting { bringQueued() }
+        refresh()
+    }
+
+    private func bringQueued() {
+        isImporting = true
         Task { @MainActor in
-            for row in rows {
+            while !self.queue.isEmpty {
+                let (row, choice) = self.queue.removeFirst()
                 row.state = .working
                 var wanted = choice.intersection(row.source.offers)
                 let isSafari: Bool = { if case .safari = row.source.kind { true } else { false } }()
@@ -1234,7 +1277,8 @@ private final class BringPicker: StepContent {
                 // Safari's passwords live in the Passwords app, Orion's in its own Keychain, which only they can
                 // read; the row says how to bring them.
                 if isSafari || isOrion { wanted.remove(.passwords) }
-                let summary = await ImportCoordinator.run(row.source, wanted)
+                var summary = await ImportCoordinator.run(row.source, wanted)
+                if let earlier = row.came { summary.add(earlier: earlier) }
                 row.state = .done(summary)
                 if isSafari, choice.contains(.passwords), summary.problems.isEmpty {
                     row.note(String(localized: "Safari’s passwords are in the Passwords app. Export them there, then use Import a password file.", comment: "Under Safari in the welcome window. Passwords is Apple’s app; Import a password file is a link here."))
@@ -1247,13 +1291,7 @@ private final class BringPicker: StepContent {
                 }
                 self.needsLayout = true
             }
-            // A quick import still shows the wave for two full rounds, so it reads as work done, not a flicker.
-            let shortest = IntoZigzag.wave * 2
-            let elapsed = Date().timeIntervalSince(started)
-            if elapsed < shortest { try? await Task.sleep(for: .seconds(shortest - elapsed)) }
             self.isImporting = false
-            let failed = rows.contains { if case .done(let s) = $0.state { !s.problems.isEmpty } else { false } }
-            self.arrow.set(failed ? .idle : .done)
             self.refresh()
         }
     }
@@ -1266,6 +1304,13 @@ private final class BringPicker: StepContent {
             if case .done(let summary) = row.state { only = ImportCoordinator.Choice.retrying(summary.problems, else: choice) }
             run([row], only: only)
         case .fullDiskAccess:
+            // Import went ahead before macOS's no was known: it's done over once the OK is given.
+            if case .done = row.state {
+                row.needAccess()
+                row.isChosen = true
+                importAfterAccess = true
+                refresh()
+            }
             allow(row)
         case .primaryPassword, .exportFromApplePasswords:
             // These need a password or an export file; the Import window walks through both.
@@ -1407,199 +1452,6 @@ private final class BringPicker: StepContent {
     }
 }
 
-/// The import step's picture: the browsers you've picked, the way across, and Zigzag. While importing, dots
-/// run along the way across; when it's done, Zigzag gets a check.
-final class IntoZigzag: NSView {
-    enum State { case idle, importing, done }
-    /// One round of the importing wave, in seconds.
-    static let wave: Double = 1.6
-    #if DEBUG
-    static weak var shown: IntoZigzag?
-    #endif
-    private var sources: [NSImageView] = []
-    private let zigzag = NSImageView()
-    private var dots: [CALayer] = []
-    private let badge = NSImageView()
-    private let caption = Label("", font: Tokens.Font.title(.semibold), color: Brand.ribbon)
-    private var state = State.idle
-
-    override init(frame: NSRect) {
-        super.init(frame: frame)
-        wantsLayer = true
-        zigzag.image = NSApp.applicationIconImage
-        zigzag.wantsLayer = true
-        #if DEBUG
-        Self.shown = self
-        #endif
-        badge.image = Tokens.Symbol.image("checkmark.circle.fill", size: 38)
-        badge.contentTintColor = Tokens.Color.success
-        badge.wantsLayer = true
-        badge.isHidden = true
-        caption.alignment = .center
-        [zigzag, badge, caption].forEach { addSubview($0) }
-        for _ in 0..<3 {
-            let dot = CALayer()
-            dot.backgroundColor = Brand.ribbon.withAlphaComponent(0.6).cgColor
-            dot.cornerRadius = 4
-            layer?.addSublayer(dot)
-            dots.append(dot)
-        }
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-    override var isFlipped: Bool { true }
-
-    func show(_ icons: [NSImage]) {
-        sources.forEach { $0.removeFromSuperview() }
-        sources = icons.map { image in
-            let view = NSImageView(image: image)
-            view.imageScaling = .scaleProportionallyUpOrDown
-            addSubview(view)
-            return view
-        }
-        needsLayout = true
-    }
-
-    func set(_ new: State) {
-        guard new != state else { return }
-        state = new
-        // One wave rolls toward Zigzag over and over while it works: every dot is already moving, each a step
-        // behind the one before.
-        let period = Self.wave
-        let now = CACurrentMediaTime()
-        // Where each dot is right now, so finishing fades from there instead of snapping.
-        let showing = dots.map { $0.presentation()?.opacity ?? $0.opacity }
-        for (i, dot) in dots.enumerated() {
-            dot.removeAllAnimations()
-            guard new == .importing else { continue }
-            // A ripple: each dot swells and fades in turn, overlapping the next, then all three rest a moment
-            // before the next ripple, so it breathes instead of chasing its tail.
-            let samples = 64
-            let start = Double(i) * 0.17, width = 0.42
-            let bump = (0...samples).map { k -> Double in
-                let t = (Double(k) / Double(samples) - start) / width
-                guard t > 0, t < 1 else { return 0 }
-                return 0.5 - 0.5 * cos(2 * .pi * t)
-            }
-            let glow = CAKeyframeAnimation(keyPath: "opacity")
-            glow.values = bump.map { 0.25 + 0.75 * $0 }
-            let grow = CAKeyframeAnimation(keyPath: "transform.scale")
-            grow.values = bump.map { 1 + 0.3 * $0 }
-            let both = CAAnimationGroup()
-            // With Reduce Motion, the dots only glow in turn; nothing swells.
-            both.animations = Tokens.Motion.reduceMotion ? [glow] : [glow, grow]
-            both.duration = period
-            both.repeatCount = .infinity
-            both.timingFunction = CAMediaTimingFunction(name: .linear)
-            both.beginTime = now
-            dot.add(both, forKey: "run")
-        }
-        caption.stringValue = new == .importing ? String(localized: "Bringing it over…", comment: "Title of the Import window while importing.")
-            : new == .done ? String(localized: "All in Zigzag", comment: "Welcome window’s import step, once everything came over.") : ""
-        badge.isHidden = true
-        if new == .done {
-            // Each browser glides into Zigzag and fades, one after another; then Zigzag gets a little pop.
-            let target = zigzag.frame
-            for (k, view) in sources.enumerated() {
-                DispatchQueue.main.asyncAfter(deadline: .now() + Double(k) * 0.07) {
-                    NSAnimationContext.runAnimationGroup({ ctx in
-                        ctx.duration = Tokens.Motion.large
-                        ctx.timingFunction = Tokens.Motion.easeOut
-                        if !Tokens.Motion.reduceMotion { view.animator().frame = target.insetBy(dx: 26, dy: 26) }
-                        view.animator().alphaValue = 0
-                    }, completionHandler: { MainActor.assumeIsolated { view.removeFromSuperview() } })
-                }
-            }
-            // The wave fades out where it is, rather than vanishing mid-step.
-            for (dot, from) in zip(dots, showing) {
-                let out = CABasicAnimation(keyPath: "opacity")
-                out.fromValue = from
-                out.toValue = 0
-                out.duration = Tokens.Motion.large
-                out.timingFunction = Tokens.Motion.easeOut
-                dot.add(out, forKey: "out")
-                dot.opacity = 0
-            }
-            let delay = 0.45 + Double(max(sources.count - 1, 0)) * 0.07
-            sources = []
-            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-                guard let self, let layer = self.zigzag.layer else { return }
-                NSAnimationContext.runAnimationGroup { ctx in
-                    ctx.duration = Tokens.Motion.reduceMotion ? 0 : Tokens.Motion.large
-                    ctx.timingFunction = Tokens.Motion.easeOut
-                    ctx.allowsImplicitAnimation = true
-                    self.layoutSubtreeIfNeeded()
-                }
-                guard !Tokens.Motion.reduceMotion else { self.needsLayout = true; return }
-                let pop = CABasicAnimation(keyPath: "transform.scale")
-                pop.fromValue = 0.9
-                pop.toValue = 1
-                pop.duration = Tokens.Motion.large
-                pop.timingFunction = Tokens.Motion.easeOut
-                layer.add(pop, forKey: "pop")
-                self.needsLayout = true
-            }
-            return
-        }
-        if new == .done, let layer = badge.layer, !Tokens.Motion.reduceMotion {
-            // The check lands once, eased out, no bounce.
-            layer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
-            let pop = CABasicAnimation(keyPath: "transform.scale")
-            pop.fromValue = 0.6
-            pop.toValue = 1
-            pop.duration = Tokens.Motion.large
-            pop.timingFunction = Tokens.Motion.easeOut
-            layer.add(pop, forKey: "pop")
-        }
-        needsLayout = true
-    }
-
-    override func layout() {
-        super.layout()
-        // Every icon the same size: the browsers in a little fanned stack, then the way across, then Zigzag.
-        let size: CGFloat = 104, way: CGFloat = 96
-        // Every browser you picked, however many: the stack tightens to keep the row inside the panel.
-        let room = bounds.width - 64 - way - size - size
-        let step = sources.count > 1 ? min(30, max(10, room / CGFloat(sources.count - 1))) : 0
-        let stack = sources.isEmpty ? 0 : size + CGFloat(sources.count - 1) * step
-        let row = sources.isEmpty ? size : stack + way + size
-        var x = round((bounds.width - row) / 2)
-        let top = round(bounds.height / 2 - size / 2) - 16
-        for (k, view) in sources.enumerated() {
-            view.frame = NSRect(x: x + CGFloat(k) * step, y: top, width: size, height: size)
-            view.wantsLayer = true
-            // A slight fan: each one turned a touch, the newest flat on top.
-            let turn = CGFloat(sources.count - 1 - k) * -0.06
-            view.frameCenterRotation = turn * 180 / .pi
-        }
-        x += stack
-        let mid = top + size / 2
-        Tokens.Motion.withoutAnimation {
-            for (i, dot) in dots.enumerated() {
-                dot.isHidden = sources.isEmpty && state != .done
-                dot.frame = CGRect(x: x + (way - 8 * 3 - 12 * 2) / 2 + CGFloat(i) * 20, y: mid - 4, width: 8, height: 8)
-                dot.opacity = state == .importing ? 0.2 : state == .done ? 0 : 0.6
-            }
-        }
-        if !sources.isEmpty { x += way }
-        zigzag.frame = NSRect(x: x, y: top, width: size, height: size)
-        // Done: the dots give way to one check, halfway across.
-        badge.frame = NSRect(x: x - way / 2 - 20, y: mid - 20, width: 40, height: 40)
-        caption.frame = NSRect(x: 0, y: top + size + 28, width: bounds.width, height: caption.lineHeight)
-        if state == .done {
-            let check = NSTextAttachment()
-            let symbol = NSImage(systemSymbolName: "checkmark.circle.fill", accessibilityDescription: nil)?
-                .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: Tokens.TypeSize.title, weight: .semibold).applying(.init(paletteColors: [.white, Tokens.Color.success])))
-            check.image = symbol
-            let text = NSMutableAttributedString(attachment: check)
-            text.append(NSAttributedString(string: "  " + String(localized: "All in Zigzag", comment: "Welcome window’s import step, once everything came over."), attributes: [.font: Tokens.Font.title(.semibold), .foregroundColor: Brand.ribbon]))
-            let style = NSMutableParagraphStyle(); style.alignment = .center
-            text.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: text.length))
-            caption.attributedStringValue = text
-        }
-    }
-}
-
 // MARK: - Tiles
 
 /// A square you tap to pick: an icon over a name, and a check when it's picked. Light on the blue.
@@ -1641,7 +1493,7 @@ private final class PickTile: InteractiveView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
 
     private func refresh() {
         // Quiet at rest, a soft accent wash and a check when picked: the icon does the talking.
@@ -1810,56 +1662,40 @@ final class SitesPicker: StepContent {
         return Array((have + pinned + rest).prefix(12))
     }
     private var tiles: [(PickTile, URL, String)] = []
+    /// The sites that were favorites already as the step opened.
+    private var had: Set<URL> = []
+    /// The sites picked since, in the order you picked them, as their favorites then stand.
+    private var picks: [(url: URL, name: String)] = []
 
     override init(frame: NSRect) {
         super.init(frame: frame)
-        let have = Set(Library.shared.favorites.map { TabManager.normalize($0.url) })
+        let have = Set(Library.shared.favorites(in: Profile.defaultID).map { TabManager.normalize($0.url) })
         for site in Self.sites {
             let tile = PickTile(name: site.name)
             tile.isPicked = have.contains(TabManager.normalize(site.url))
-            tile.onToggle = { [weak self] in self?.showPicked() }
+            if tile.isPicked { had.insert(site.url) }
+            tile.onToggle = { [weak self, weak tile] in
+                self?.picks.removeAll { $0.url == site.url }
+                if tile?.isPicked == true { self?.picks.append((site.url, site.name)) }
+            }
             addSubview(tile)
             tiles.append((tile, site.url, site.name))
             loadIcon(tile, site: site.url, app: site.appURL, explicit: site.icon, bundled: site.bundled)
         }
-        preview.page = .blank
-        preview.tabs = [String(localized: "New Tab", comment: "A tab’s title before it has a page, in the sidebar.")]
-        preview.favoritesView.onReorder = { [weak self] bookmark, index in
-            guard let self, let from = self.order.firstIndex(where: { $0.id == bookmark.id }) else { return }
-            self.order.remove(at: from)
-            self.order.insert(bookmark, at: min(index, self.order.count))
-            self.preview.liveFavorites = self.order
-        }
-        // Icons can still be arriving; the window catches up.
-        for delay in [0.4, 1.2, 2.5] { DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in self?.showPicked() } }
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
-    private var picked: [(URL, String)] { tiles.filter { $0.0.isPicked }.map { ($0.1, $0.2) } }
-
-    /// Picked sites in the order you've arranged them (drag them in the window on the right).
-    private var order: [Bookmark] = []
-    private var ids: [URL: UUID] = [:]
-
-    /// The window on the right gains each site you pick as a favorite, as you pick it.
-    private func showPicked() {
-        let picked = tiles.filter { $0.0.isPicked }
-        let urls = Set(picked.map(\.1))
-        order.removeAll { !urls.contains($0.url) }
-        for (_, url, name) in picked where !order.contains(where: { $0.url == url }) {
-            let id = ids[url] ?? UUID()
-            ids[url] = id
-            order.append(Bookmark(id: id, url: url, title: name))
-        }
-        preview.liveFavorites = order
-        onChange?()
-    }
     override var primaryTitle: String { String(localized: "Continue", comment: "Main button of a step in the welcome window.") }
 
     override func commit(_ done: @escaping () -> Void) {
-        let have = Set(Library.shared.favorites.map { TabManager.normalize($0.url) })
-        for bookmark in order where !have.contains(TabManager.normalize(bookmark.url)) { _ = Library.shared.addFavorite(url: bookmark.url, title: bookmark.title, in: Profile.defaultID) }
+        let favorites = Library.shared.favorites(in: Profile.defaultID)
+        let have = Set(favorites.map { TabManager.normalize($0.url) })
+        for pick in picks where !have.contains(TabManager.normalize(pick.url)) { _ = Library.shared.addFavorite(url: pick.url, title: pick.name, in: Profile.defaultID) }
+        // One that was a favorite already and is picked no more goes.
+        let unpicked = Set(tiles.filter { had.contains($0.1) && !$0.0.isPicked }.map { TabManager.normalize($0.1) })
+        let gone = favorites.filter { unpicked.contains(TabManager.normalize($0.url)) }.map(\.id)
+        if !gone.isEmpty { Library.shared.removeBookmarks(gone) }
         done()
     }
 
@@ -1883,12 +1719,12 @@ final class SitesPicker: StepContent {
 
 // MARK: - Ads
 
-/// Two clear answers, one picked, over a page that shows the difference: with ads, banners and a pop-up crowd
-/// the article; blocked, it's just the article.
+/// Two clear answers, one picked.
 private final class AdsPicker: StepContent {
     private let yes = Onboard.outline(String(localized: "Block Ads", comment: "Answer in the welcome window’s ad blocking step."))
     private let no = Onboard.outline(String(localized: "Show Ads", comment: "Answer in the welcome window’s ad blocking step."))
-    private var block = true { didSet { Onboard.mark(chosen: block ? yes : no, other: block ? no : yes) } }
+    /// What's set now: Back to this step shows the answer already given.
+    private var block = ContentBlocker.isEnabled { didSet { Onboard.mark(chosen: block ? yes : no, other: block ? no : yes) } }
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -1911,252 +1747,6 @@ private final class AdsPicker: StepContent {
     override func layout() {
         super.layout()
         Onboard.layoutAnswers([yes, no], in: bounds)
-    }
-}
-
-/// The window on the right of every step: a drawing of Zigzag in your space's color that shows what each choice
-/// does: the favorites you pick, the extensions you add, a page with or without ads.
-final class LiveBrowser: NSView {
-    enum Page: Equatable { case blank, wikipedia, news(ads: Bool) }
-    var favorites: [NSImage]? { didSet { needsDisplay = true } }
-    /// Favorites drawn with a ring: the ones you just picked.
-    var highlightsFavorites = false { didSet { needsDisplay = true } }
-    var extensions: [NSImage] = [] { didSet { needsDisplay = true } }
-    /// Zigzag's own favorites grid, for the step where you pick them: it looks and drags exactly like the app's.
-    let favoritesView = FavoritesView()
-    var liveFavorites: [Bookmark]? {
-        didSet {
-            favoritesView.isHidden = liveFavorites == nil
-            favoritesView.reload(favorites: (liveFavorites ?? []).map { ($0, partners: []) }, selectedID: nil)
-            needsLayout = true
-            needsDisplay = true
-        }
-    }
-    private let side: CGFloat = 170
-    private var shotsToken: SignalToken?
-    var page: Page = .wikipedia { didSet { needsDisplay = true } }
-    var tabs = ["Wikipedia", String(localized: "Recipes", comment: "A sample tab’s title in the welcome window’s picture of Zigzag."),
-                String(localized: "Trip ideas", comment: "A sample tab’s title in the welcome window’s picture of Zigzag.")] { didSet { needsDisplay = true } }
-    private var background: NSColor = SpaceColor.sky.background
-    /// Where a gradient ends, which way it runs, how grainy, and whether it's see-through: the frame as the real one draws it.
-    private var background2: NSColor?
-    private var angle: Double = 90
-    private var grain: Double = 0
-    private var texture: String?
-    private var glass = false
-    private var accent: NSColor = Brand.Theme.brand.accent
-    private var isDark = false
-
-    override init(frame: NSRect) {
-        super.init(frame: frame)
-        wantsLayer = true
-        layer?.shadowColor = NSColor.black.cgColor
-        layer?.shadowOpacity = 0.35
-        layer?.shadowRadius = 30
-        layer?.shadowOffset = CGSize(width: 0, height: -16)
-        favoritesView.isHidden = true
-        addSubview(favoritesView)
-        shotsToken = PageShots.shared.changed.observe { [weak self] in self?.needsDisplay = true }
-        refreshColors()
-    }
-
-    override func layout() {
-        super.layout()
-        favoritesView.frame = NSRect(x: 12, y: 64, width: side - 24, height: max(favoritesView.preferredHeight, 1))
-    }
-
-    required init?(coder: NSCoder) { fatalError() }
-    override var isFlipped: Bool { true }
-
-    /// Takes on the first space's color and look.
-    func refreshColors() {
-        let space = Library.shared.spaces.first
-        let look = space?.readableAppearance
-        appearance = look == "dark" ? NSAppearance(named: .darkAqua) : look == "light" ? NSAppearance(named: .aqua) : nil
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            self.isDark = self.effectiveAppearance.isDark
-            self.glass = space?.isSeeThrough == true
-            let bg = space?.frameColor ?? SpaceColor.sky.background
-            self.background = bg.usingColorSpace(.sRGB) ?? bg
-            self.background2 = space?.frameColor2.map { $0.usingColorSpace(.sRGB) ?? $0 }
-            self.angle = space?.gradientAngle ?? 90
-            self.grain = space?.grain ?? 0
-            self.texture = space?.texture
-            self.accent = Brand.Theme.of(space).accent.usingColorSpace(.sRGB) ?? Brand.Theme.brand.accent
-        }
-        needsDisplay = true
-    }
-
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        refreshColors()
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        let shape = NSBezierPath(roundedRect: bounds, xRadius: 12, yRadius: 12)
-        shape.addClip()
-        let ink = isDark ? NSColor.white : NSColor.black
-        if let background2, let gradient = NSGradient(starting: background, ending: background2) {
-            // Flipped, so 90° runs top to bottom, as in the window.
-            gradient.draw(in: bounds, angle: CGFloat(angle))
-        } else {
-            // Glass lets the backdrop behind this little window through, washed white or smoked.
-            background.setFill()
-            bounds.fill(using: glass ? .sourceOver : .copy)
-        }
-        if grain > 0.01, let context = NSGraphicsContext.current?.cgContext {
-            // The space's own texture at the window's strength (`SpaceFrameView.setGrain`).
-            context.saveGState()
-            context.setAlpha(CGFloat(min(grain, 1)) * 0.18)
-            MaterialImages.texture(texture).setFill()
-            bounds.fill(using: .sourceOver)
-            context.restoreGState()
-        }
-        func box(_ r: NSRect, _ color: NSColor, _ radius: CGFloat) {
-            color.setFill()
-            NSBezierPath(roundedRect: r, xRadius: radius, yRadius: radius).fill()
-        }
-        func text(_ string: String, _ point: NSPoint, size: CGFloat, weight: NSFont.Weight = .regular, color: NSColor, width: CGFloat = 200) {
-            let style = NSMutableParagraphStyle()
-            style.lineBreakMode = .byTruncatingTail
-            NSAttributedString(string: string, attributes: [.font: NSFont.systemFont(ofSize: size, weight: weight), .foregroundColor: color, .paragraphStyle: style])
-                .draw(with: NSRect(x: point.x, y: point.y, width: width, height: size * 1.4), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
-        }
-        let pad: CGFloat = 12
-        for (i, c) in [NSColor.systemRed, .systemYellow, .systemGreen].enumerated() {
-            c.setFill()
-            NSBezierPath(ovalIn: NSRect(x: pad + CGFloat(i) * 14, y: 13, width: 9, height: 9)).fill()
-        }
-        // Address field, with extension icons at its end once you've added some.
-        let address = NSRect(x: pad, y: 32, width: side - pad * 2, height: 24)
-        box(address, ink.withAlphaComponent(0.07), 7)
-        let label: String = { switch page { case .news: "thedailyfield.com"; case .wikipedia: "wikipedia.org"; case .blank: String(localized: "Search or enter address", comment: "Placeholder of the address field, in the welcome window’s picture of Zigzag.") } }()
-        text(label, NSPoint(x: address.minX + 8, y: address.minY + 5), size: 10.5, color: ink.withAlphaComponent(0.5), width: address.width - 16)
-        // Favorites: the sites you picked, with their own icons.
-        let favs = liveFavorites != nil ? [] : favorites ?? Library.shared.favorites.prefix(8).compactMap { FaviconStore.shared.cachedIcon(for: $0.url) }
-        let slots = liveFavorites != nil ? 0 : max(4, min(favs.count, 8))
-        let cols = 4
-        let favW = (side - pad * 2 - CGFloat(cols - 1) * 5) / CGFloat(cols)
-        var y: CGFloat = 64
-        if liveFavorites != nil { y += favoritesView.preferredHeight + 8 - 37 }
-        for i in 0..<slots {
-            let r = NSRect(x: pad + CGFloat(i % cols) * (favW + 5), y: y + CGFloat(i / cols) * 37, width: favW, height: 32)
-            box(r, ink.withAlphaComponent(0.06), 8)
-            if i < favs.count {
-                if highlightsFavorites {
-                    accent.setStroke()
-                    let ring = NSBezierPath(roundedRect: r.insetBy(dx: 0.75, dy: 0.75), xRadius: 8, yRadius: 8)
-                    ring.lineWidth = 1.5
-                    ring.stroke()
-                }
-                favs[i].draw(in: NSRect(x: r.midX - 8, y: r.midY - 8, width: 16, height: 16))
-            }
-        }
-        y += CGFloat(max(1, (slots + cols - 1) / cols)) * 37 + 8
-        text(Library.shared.spaces.first?.name ?? String(localized: "Personal", comment: "Name of the first space, in the welcome window’s picture of Zigzag."), NSPoint(x: pad + 2, y: y), size: 9.5, weight: .semibold, color: ink.withAlphaComponent(0.5))
-        y += 18
-        for (i, title) in tabs.enumerated() {
-            let r = NSRect(x: pad - 3, y: y + CGFloat(i) * 26, width: side - pad * 2 + 6, height: 23)
-            if i == 0 { box(r, isDark ? NSColor.white.withAlphaComponent(0.12) : NSColor.white.withAlphaComponent(0.85), 7) }
-            box(NSRect(x: r.minX + 7, y: r.midY - 4, width: 8, height: 8), i == 0 ? accent : ink.withAlphaComponent(0.25), 2)
-            text(title, NSPoint(x: r.minX + 22, y: r.minY + 5), size: 11, weight: i == 0 ? .medium : .regular,
-                 color: ink.withAlphaComponent(i == 0 ? 0.85 : 0.6), width: r.width - 28)
-        }
-        var extensionPanel: NSRect?
-        if !extensions.isEmpty {
-            // Where the app keeps them: site controls, from the button at the end of the address.
-            let button = NSRect(x: address.maxX - 22, y: address.minY + 4, width: 16, height: 16)
-            box(button, accent.withAlphaComponent(0.2), 4)
-            extensionPanel = NSRect(x: address.minX, y: address.maxY + 8, width: 236, height: 150)
-        }
-        // The page.
-        let pageRect = NSRect(x: side, y: 10, width: bounds.width - side - 10, height: bounds.height - 20)
-        let pageInk = isDark ? NSColor.white : NSColor.black
-        box(pageRect, isDark ? NSColor(white: 0.12, alpha: 1) : .white, 9)
-        NSGraphicsContext.current?.saveGraphicsState()
-        NSBezierPath(roundedRect: pageRect, xRadius: 9, yRadius: 9).addClip()
-        let px = pageRect.minX + 22
-        let shot: PageShots.Shot? = { switch page { case .wikipedia: .wikipedia; case .news(let ads): ads ? .adsShown : .adsBlocked; case .blank: nil } }()
-        if let shot, let image = PageShots.shared.images[shot] {
-            // The real page, scaled to the window's width, from the top.
-            let scale = max(pageRect.width / image.size.width, pageRect.height / image.size.height)
-            image.draw(in: NSRect(x: pageRect.minX, y: pageRect.minY, width: image.size.width * scale, height: image.size.height * scale),
-                       from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
-            if case .news(false) = page {
-                let badge = NSRect(x: pageRect.minX + 16, y: pageRect.maxY - 42, width: 180, height: 26)
-                box(badge, accent, 8)
-                text(String(localized: "Ads and trackers blocked", comment: "Badge on a sample page in the welcome window’s picture of Zigzag."), NSPoint(x: badge.minX + 12, y: badge.minY + 6), size: 10.5, weight: .semibold, color: .white, width: 170)
-            }
-        } else {
-        switch page {
-        case .blank:
-            break
-        case .wikipedia:
-            text("Wikipedia", NSPoint(x: px, y: pageRect.minY + 20), size: 18, weight: .semibold, color: pageInk.withAlphaComponent(0.85), width: pageRect.width - 44)
-            text(String(localized: "The free encyclopedia", comment: "Wikipedia’s tagline, on a sample page in the welcome window’s picture of Zigzag."), NSPoint(x: px, y: pageRect.minY + 46), size: 11, color: pageInk.withAlphaComponent(0.5), width: pageRect.width - 44)
-            for (k, w) in [0.9, 0.82, 0.86, 0.64].enumerated() {
-                box(NSRect(x: px, y: pageRect.minY + 76 + CGFloat(k) * 13, width: (pageRect.width - 44) * w, height: 6), pageInk.withAlphaComponent(0.12), 3)
-            }
-            let card = NSRect(x: px, y: pageRect.minY + 142, width: pageRect.width - 44, height: pageRect.height - 162)
-            box(card, accent.withAlphaComponent(0.16), 9)
-            box(NSRect(x: card.minX + 14, y: card.minY + 14, width: 78, height: 22), accent, 6)
-            text(String(localized: "Read more", comment: "A button on a sample news page in the welcome window’s picture of Zigzag."), NSPoint(x: card.minX + 23, y: card.minY + 18), size: 10, weight: .semibold, color: .white, width: 70)
-        case .news(let ads):
-            text(String(localized: "Today’s news", comment: "Heading of a sample news page in the welcome window’s picture of Zigzag."), NSPoint(x: px, y: pageRect.minY + 20), size: 18, weight: .semibold, color: pageInk.withAlphaComponent(0.85), width: pageRect.width - 44)
-            for (k, w) in [0.92, 0.84, 0.88, 0.7, 0.9, 0.8, 0.86, 0.6, 0.88, 0.75].enumerated() {
-                box(NSRect(x: px, y: pageRect.minY + 58 + CGFloat(k) * 15 + (k > 4 ? 12 : 0), width: (pageRect.width - 44) * w, height: 6), pageInk.withAlphaComponent(0.12), 3)
-            }
-            if ads {
-                func ad(_ r: NSRect, _ c: NSColor) {
-                    box(r, c, 6)
-                    text(String(localized: "AD", comment: "Label on a sample ad in the welcome window’s picture of Zigzag."), NSPoint(x: r.minX + 8, y: r.minY + 6), size: 10, weight: .heavy, color: .white.withAlphaComponent(0.9))
-                }
-                ad(NSRect(x: px, y: pageRect.minY + 50, width: pageRect.width - 44, height: 40), NSColor.systemOrange)
-                ad(NSRect(x: pageRect.maxX - 140, y: pageRect.minY + 110, width: 118, height: 110), NSColor.systemPink)
-                ad(NSRect(x: pageRect.minX, y: pageRect.maxY - 34, width: pageRect.width, height: 34), NSColor.systemPurple)
-                NSColor.black.withAlphaComponent(0.25).setFill()
-                pageRect.fill()
-                let popup = NSRect(x: pageRect.midX - 100, y: pageRect.midY - 50, width: 200, height: 96)
-                box(popup, .white, 12)
-                ad(NSRect(x: popup.minX + 14, y: popup.minY + 14, width: popup.width - 28, height: 40), NSColor.systemBlue)
-                box(NSRect(x: popup.minX + 14, y: popup.minY + 66, width: 100, height: 8), NSColor(white: 0.85, alpha: 1), 3)
-            } else {
-                let badge = NSRect(x: pageRect.maxX - 196, y: pageRect.maxY - 40, width: 180, height: 26)
-                box(badge, accent.withAlphaComponent(0.14), 8)
-                text(String(localized: "Ads and trackers blocked", comment: "Badge on a sample page in the welcome window’s picture of Zigzag."), NSPoint(x: badge.minX + 12, y: badge.minY + 6), size: 10.5, weight: .semibold, color: accent, width: 170)
-            }
-        }
-        }
-        NSGraphicsContext.current?.restoreGraphicsState()
-        if let panel = extensionPanel {
-            NSGraphicsContext.current?.saveGraphicsState()
-            let shadow = NSShadow()
-            shadow.shadowColor = NSColor.black.withAlphaComponent(0.2)
-            shadow.shadowBlurRadius = 12
-            shadow.shadowOffset = NSSize(width: 0, height: -4)
-            shadow.set()
-            box(panel, isDark ? NSColor(white: 0.17, alpha: 1) : .white, 10)
-            NSGraphicsContext.current?.restoreGraphicsState()
-            // As the app's site controls draw it: the site, its extensions, then its switches.
-            let inset = panel.minX + 14
-            if let favicon = FaviconStore.shared.cachedIcon(for: URL(string: "https://www.wikipedia.org")!) {
-                favicon.draw(in: NSRect(x: inset, y: panel.minY + 12, width: 16, height: 16))
-            }
-            text("wikipedia.org", NSPoint(x: inset + 24, y: panel.minY + 11), size: 11.5, weight: .semibold, color: pageInk.withAlphaComponent(0.85))
-            text(String(localized: "Secure connection", comment: "In the site panel, in the welcome window’s picture of Zigzag."), NSPoint(x: inset + 24, y: panel.minY + 26), size: 9.5, color: pageInk.withAlphaComponent(0.45))
-            box(NSRect(x: inset, y: panel.minY + 46, width: panel.width - 28, height: 1), pageInk.withAlphaComponent(0.08), 0)
-            text(String(localized: "Extensions", comment: "Heading in the site panel, in the welcome window’s picture of Zigzag."), NSPoint(x: inset, y: panel.minY + 54), size: 9.5, weight: .semibold, color: pageInk.withAlphaComponent(0.45))
-            for (k, icon) in extensions.prefix(6).enumerated() {
-                let r = NSRect(x: inset + CGFloat(k) * 32, y: panel.minY + 70, width: 28, height: 28)
-                box(r, pageInk.withAlphaComponent(0.06), 8)
-                icon.draw(in: r.insetBy(dx: 5, dy: 5))
-            }
-            text(String(localized: "Block ads and trackers", comment: "Switch in the site panel, in the welcome window’s picture of Zigzag."), NSPoint(x: inset, y: panel.minY + 112), size: 10.5, color: pageInk.withAlphaComponent(0.75))
-            let toggle = NSRect(x: panel.maxX - 14 - 26, y: panel.minY + 110, width: 26, height: 16)
-            box(toggle, accent, 8)
-            NSColor.white.setFill()
-            NSBezierPath(ovalIn: NSRect(x: toggle.maxX - 14, y: toggle.minY + 2, width: 12, height: 12)).fill()
-        }
     }
 }
 
@@ -2196,5 +1786,5 @@ private final class ReadyPicker: StepContent {
 
 /// A clip view whose content starts at the top, so a scrolling list reads top-down.
 final class FlippedClipView: NSClipView {
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
 }

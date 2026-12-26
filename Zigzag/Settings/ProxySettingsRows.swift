@@ -9,6 +9,24 @@ final class ProxySettingsRows: NSObject {
     private(set) var profile = Profile.defaultID
     private var token: SignalToken?
 
+    /// What's kept for a profile.
+    private struct Kept: Equatable {
+        var proxy = ProxySetting()
+        var signIn: ProxySignIns.SignIn?
+        var dns = SecureDNSSetting()
+        /// What each of `fields` says, in their order.
+        var texts: [String] {
+            [proxy.host, proxy.port.map(String.init) ?? "", proxy.bypass.joined(separator: ", "), signIn?.username ?? "", signIn?.password ?? "", dns.custom]
+        }
+
+        static func of(_ profile: UUID) -> Kept {
+            Kept(proxy: ProxySettings.setting(for: profile), signIn: ProxySignIns.signIn(for: profile), dns: ProxySettings.secureDNS(for: profile))
+        }
+    }
+
+    /// The profile's, as the rows last showed or saved it.
+    private var shown = Kept()
+
     private let mode = SlidingSwitch([.text(String(localized: "System", comment: "A choice for Proxy in Settings › Network: pages use the Mac's own proxy settings.")),
                                       .text(String(localized: "Direct", comment: "A choice for Proxy in Settings › Network: pages connect with no proxy, even when the Mac's settings name one.")),
                                       .text(String(localized: "Manual", comment: "A choice for Proxy in Settings › Network: pages go through a proxy server you enter."))])
@@ -18,6 +36,7 @@ final class ProxySettingsRows: NSObject {
     private let username = ProxySettingsRows.field(String(localized: "Optional", comment: "Placeholder of the proxy's username and password fields in Settings › Network: they can be left empty."), width: 200)
     private let password = ProxySettingsRows.field(String(localized: "Optional", comment: "Placeholder of the proxy's username and password fields in Settings › Network: they can be left empty."), width: 200, secure: true)
     private let bypass = ProxySettingsRows.field("localhost, *.example.com", width: 280)
+    private var fields: [FilledField] { [host, port, bypass, username, password, dnsAddress] }
 
     private(set) lazy var modeRow = FormRow(title: String(localized: "Proxy", comment: "A setting in Settings › Network: how this profile's pages connect, through the Mac's proxy settings, directly, or through a server you enter."),
                                             control: mode)
@@ -31,9 +50,11 @@ final class ProxySettingsRows: NSObject {
                                            detail: String(localized: "The username and password are kept in your Keychain on this Mac only.", comment: "Explanation under the proxy's Username in Settings › Network."),
                                            control: username)
     private lazy var passwordRow = FormRow(title: String(localized: "Password", comment: "Label of the proxy's password field in Settings › Network."), control: password)
-    private lazy var bypassRow = FormRow(title: String(localized: "Don’t use the proxy for", comment: "A setting in Settings › Network, with Manual chosen: addresses that connect directly instead of through the proxy."),
-                                         detail: String(localized: "Separate addresses with commas. *.example.com also covers its subdomains.", comment: "Explanation under “Don’t use the proxy for” in Settings › Network."),
-                                         control: bypass)
+    private(set) lazy var bypassRow = FormRow(title: String(localized: "Don’t use the proxy for", comment: "A setting in Settings › Network, with Manual chosen: addresses that connect directly instead of through the proxy."),
+                                         detail: Self.bypassDetail, control: bypass)
+    private static var bypassDetail: String {
+        String(localized: "Separate addresses with commas. *.example.com also covers its subdomains.", comment: "Explanation under “Don’t use the proxy for” in Settings › Network.")
+    }
     private var manualRows: [FormRow] { [kindRow, serverRow, usernameRow, passwordRow, bypassRow] }
 
     private let dns = DropdownButton()
@@ -61,9 +82,13 @@ final class ProxySettingsRows: NSObject {
         kind.onChange = { [weak self] _ in self?.save() }
         for field in [host, port, bypass] { watch(field, action: #selector(serverChanged)) }
         for field in [username, password] { watch(field, action: #selector(signInChanged)) }
+        // Two placeholders say the same; VoiceOver says which field it is.
+        for (row, field) in [(serverRow, host), (usernameRow, username), (passwordRow, password), (bypassRow, bypass), (dnsAddressRow, dnsAddress)] {
+            field.field.setAccessibilityLabel(row.titleText)
+        }
         token = ProxySettings.changed.observe { [weak self] id in
             guard let self, id == self.profile else { return }
-            self.refreshDetails()
+            self.follow()
         }
     }
 
@@ -82,24 +107,39 @@ final class ProxySettingsRows: NSObject {
         field.field.cell?.sendsActionOnEndEditing = true
     }
 
-    /// Shows a profile's setting.
+    /// Shows a profile's setting. What's being typed is kept for the one it was typed for.
     func show(profile id: UUID) {
+        if id != profile, fields.contains(where: { $0.field.currentEditor() != nil }) { group.window?.makeFirstResponder(nil) }
         profile = id
-        let setting = ProxySettings.setting(for: id)
-        mode.selectedIndex = ProxySetting.Mode.allCases.firstIndex(of: setting.mode) ?? 0
-        kind.selectedIndex = [ProxyServer.Kind.http, .https, .socks5].firstIndex(of: setting.kind) ?? 0
-        host.stringValue = setting.host
-        port.stringValue = setting.port.map(String.init) ?? ""
-        bypass.stringValue = setting.bypass.joined(separator: ", ")
-        let signIn = ProxySignIns.signIn(for: id)
-        username.stringValue = signIn?.username ?? ""
-        password.stringValue = signIn?.password ?? ""
-        host.isInvalid = false
-        port.isInvalid = false
-        let secureDNS = ProxySettings.secureDNS(for: id)
-        dns.selectedIndex = SecureDNSSetting.Mode.allCases.firstIndex(of: secureDNS.mode) ?? 0
-        dnsAddress.stringValue = secureDNS.custom
-        dnsAddress.isInvalid = false
+        shown = Kept.of(id)
+        showChoices()
+        for (field, text) in zip(fields, shown.texts) {
+            field.stringValue = text
+            field.isInvalid = false
+        }
+        refreshDetails()
+    }
+
+    private func showChoices() {
+        mode.selectedIndex = ProxySetting.Mode.allCases.firstIndex(of: shown.proxy.mode) ?? 0
+        kind.selectedIndex = [ProxyServer.Kind.http, .https, .socks5].firstIndex(of: shown.proxy.kind) ?? 0
+        dns.selectedIndex = SecureDNSSetting.Mode.allCases.firstIndex(of: shown.dns.mode) ?? 0
+    }
+
+    /// The setting changed, maybe in another window's Settings: what's new shows here, except over what's being typed.
+    private func follow() {
+        let before = shown
+        shown = Kept.of(profile)
+        guard shown != before else { return refreshDetails() }
+        showChoices()
+        for (field, (text, old)) in zip(fields, zip(shown.texts, before.texts)) where text != old {
+            if let editor = field.field.currentEditor() {
+                if editor.string == old { editor.string = text }
+            } else {
+                field.stringValue = text
+                field.isInvalid = false
+            }
+        }
         refreshDetails()
     }
 
@@ -117,7 +157,7 @@ final class ProxySettingsRows: NSObject {
     private func choseDNS(_ index: Int) {
         var setting = ProxySettings.secureDNS(for: profile)
         setting.mode = SecureDNSSetting.Mode.allCases[max(0, index)]
-        ProxySettings.setSecureDNS(setting, for: profile)
+        keep(setting)
         refreshDetails()
         // Custom with no address yet: straight into the field to type one.
         if setting.mode == .custom, setting.resolver == nil {
@@ -133,9 +173,14 @@ final class ProxySettingsRows: NSObject {
         if !dnsAddress.isInvalid {
             var setting = ProxySettings.secureDNS(for: profile)
             setting.custom = valid?.absoluteString ?? ""
-            ProxySettings.setSecureDNS(setting, for: profile)
+            keep(setting)
         }
         refreshDetails()
+    }
+
+    private func keep(_ setting: SecureDNSSetting) {
+        shown.dns = setting
+        ProxySettings.setSecureDNS(setting, for: profile)
     }
 
     private func choseMode(_ index: Int) {
@@ -151,6 +196,7 @@ final class ProxySettingsRows: NSObject {
     @objc private func signInChanged() {
         let name = username.stringValue.trimmingCharacters(in: .whitespaces)
         ProxySignIns.set(name.isEmpty ? nil : ProxySignIns.SignIn(username: name, password: password.stringValue), for: profile)
+        shown.signIn = ProxySignIns.signIn(for: profile)
         ProxySettings.signInChanged(for: profile)
     }
 
@@ -171,6 +217,7 @@ final class ProxySettingsRows: NSObject {
             setting.host = validHost ?? ""
             setting.port = validPort
         }
+        shown.proxy = setting
         ProxySettings.set(setting, for: profile)
         refreshDetails()
     }
@@ -203,6 +250,11 @@ final class ProxySettingsRows: NSObject {
         } else {
             serverDetail = ""
         }
+        let unusable = ProxyRules.unusable(setting.bypass)
+        bypass.isInvalid = !unusable.isEmpty
+        let bypassDetail = unusable.isEmpty ? Self.bypassDetail
+            : String(localized: "Not used: \(ListFormatter.localizedString(byJoining: unusable)). Only single addresses and names work here, like 192.168.1.1 or *.example.com.",
+                     comment: "Under “Don’t use the proxy for” in Settings › Network when some of what was entered can't be used. The placeholder is those entries, like 192.168.0.0/16 and 10.*.")
         let custom = ProxySettings.secureDNS(for: profile).mode == .custom
         if dnsAddressRow.isAvailable != custom {
             dnsAddressRow.isAvailable = custom
@@ -212,10 +264,11 @@ final class ProxySettingsRows: NSObject {
         let dnsAddressDetail = dnsAddress.isInvalid
             ? String(localized: "Enter an https address, like https://dns.example/dns-query.", comment: "Under DNS server in Settings › Network when the address can't be used.")
             : ""
-        if modeRow.detailText != modeDetail || serverRow.detailText != serverDetail || dnsRow.detailText != dnsDetail
+        if modeRow.detailText != modeDetail || serverRow.detailText != serverDetail || bypassRow.detailText != bypassDetail || dnsRow.detailText != dnsDetail
             || dnsAddressRow.detailText != dnsAddressDetail { changed = true }
         modeRow.detailText = modeDetail
         serverRow.detailText = serverDetail
+        bypassRow.detailText = bypassDetail
         dnsRow.detailText = dnsDetail
         dnsAddressRow.detailText = dnsAddressDetail
         if changed { onLayoutChange?() }

@@ -168,6 +168,12 @@ enum ProblemReport {
         }.value
     }
 
+    /// Clearing history: a report written since then goes too, as it names the sites you were on.
+    nonisolated static func forget(since date: Date?, at report: URL = file) {
+        guard let written = (try? FileManager.default.attributesOfItem(atPath: report.path))?[.modificationDate] as? Date else { return }
+        if date.map({ written >= $0 }) ?? true { try? FileManager.default.removeItem(at: report) }
+    }
+
     /// Everything but the crash reports: versions, the Mac, what's open and the settings that matter.
     static var openNow: String {
         var lines = ["Lacet problem report", "Written \(Date().formatted(date: .abbreviated, time: .standard))", ""]
@@ -447,7 +453,7 @@ final class ReportChannelList: NSView, FormSheetSizing {
     }
 
     required init?(coder: NSCoder) { fatalError() }
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
 
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
@@ -522,7 +528,7 @@ final class ReportChannelRow: InteractiveView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
 
     /// Where the words start: past the icon by the row's inset.
     var textX: CGFloat { CardRow.inset + Tokens.Symbol.row + CardRow.inset }

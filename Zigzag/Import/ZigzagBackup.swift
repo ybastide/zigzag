@@ -2,8 +2,8 @@ import AppKit
 import UniformTypeIdentifiers
 
 /// A Zigzag backup (File › Export Your Data…): one JSON file with spaces, pinned tabs, folders, splits, favorites,
-/// profiles, site rules, and optionally open tabs, history and settings. Restored from File › Import, merged into
-/// what's here without making copies. Never passwords, cookies or sign-ins.
+/// bookmarks, profiles, site rules, and optionally open tabs, history and settings. Restored from File › Import, merged
+/// into what's here without making copies. Never passwords, cookies or sign-ins.
 struct ZigzagBackup {
     nonisolated static let formatName = "Zigzag Backup"
     nonisolated static let currentVersion = 1
@@ -34,6 +34,8 @@ struct ZigzagBackup {
     /// Image icons (`image:` names) and space pictures, by the name they're kept under.
     var pageIcons: [String: Data] = [:]
     var backgrounds: [String: Data] = [:]
+    /// Each profile's bookmarks, of those that have any; nil in a backup from before they were carried.
+    var bookmarks: [BookmarkStore.Stored.Profile]? = nil
 
     var openTabs: [SpaceTabs]? = nil
     var history: [ProfileHistory]? = nil
@@ -108,13 +110,13 @@ struct ZigzagBackup {
         guard header.version <= currentVersion else { return .failure(.newer) }
         // A sound backup reads in one go, without touching every entry.
         if var backup = try? decoder.decode(ZigzagBackup.self, from: data) {
-            let skipped = backup.removeNonWebAddresses() + backup.removePicturesPastLimits()
+            let skipped = backup.removeUnusableAddresses() + backup.removePicturesPastLimits()
             return .success(Decoded(backup: backup, skippedEntries: skipped))
         }
         guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return .failure(.unreadable) }
         var reader = TolerantBackupReader(decoder: decoder)
         guard var backup = reader.read(object, format: header.format, version: header.version) else { return .failure(.unreadable) }
-        let skipped = backup.removeNonWebAddresses() + backup.removePicturesPastLimits()
+        let skipped = backup.removeUnusableAddresses() + backup.removePicturesPastLimits()
         return .success(Decoded(backup: backup, skippedEntries: reader.skipped + skipped))
     }
 
@@ -135,18 +137,33 @@ struct ZigzagBackup {
         return before - pageIcons.count - backgrounds.count
     }
 
-    /// A `URL` decodes from any string, relative ones included; a backup only carries web pages, as
-    /// `BookmarkAddress.canBookmark` has it, so anything else is left out and counted (#838).
-    nonisolated private mutating func removeNonWebAddresses() -> Int {
+    /// Whether a pinned page or favorite can have this address: a web page, or what else a tab shows
+    /// (Zigzag's own pages, an empty tab, a file), never a relative address or a script.
+    nonisolated private static func canPin(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased() else { return false }
+        return BookmarkAddress.canBookmark(url) || !["http", "https", "javascript"].contains(scheme)
+    }
+
+    /// A `URL` decodes from any string, relative ones included. Pinned pages and favorites keep what `canPin` allows,
+    /// open tabs and History web pages, as `BookmarkAddress.canBookmark` has it, and bookmarks those and the files an
+    /// extension can bookmark; the rest is left out and counted (#838).
+    nonisolated private mutating func removeUnusableAddresses() -> Int {
         var dropped = 0
         for index in spaces.indices {
             let before = spaces[index].bookmarks.count
-            spaces[index].bookmarks.removeAll { !BookmarkAddress.canBookmark($0.url) }
+            spaces[index].bookmarks.removeAll { !Self.canPin($0.url) }
             dropped += before - spaces[index].bookmarks.count
         }
         let favoritesBefore = favorites.count
-        favorites.removeAll { !BookmarkAddress.canBookmark($0.url) }
+        favorites.removeAll { !Self.canPin($0.url) }
         dropped += favoritesBefore - favorites.count
+        for index in (bookmarks ?? []).indices {
+            let unusable = (bookmarks?[index].tree.allPages ?? []).filter { page in
+                page.url.map { !BookmarkAddress.canBookmark($0) && !$0.isFileURL } ?? false
+            }.map(\.id)
+            bookmarks?[index].tree.remove(unusable)
+            dropped += unusable.count
+        }
         if let openTabs {
             self.openTabs = openTabs.compactMap { space in
                 var rows: [[Page]] = []
@@ -196,11 +213,11 @@ struct ZigzagBackup {
         let decoder: JSONDecoder
         var skipped = 0
 
-        /// Sections `encoded()` always writes. Missing or null ones count as skipped; optional open tabs, History and
-        /// settings may be left out and do not. A header with no section key at all is not a backup.
+        /// Sections `encoded()` always writes. Missing or null ones count as skipped; optional bookmarks, open tabs,
+        /// History and settings may be left out and do not. A header with no section key at all is not a backup.
         private static let requiredSections = ["profiles", "spaces", "spaceProfiles", "favorites", "favoriteProfiles",
                                                "favoriteSplits", "siteRoutes", "pageIcons", "backgrounds"]
-        private static let contentSections = Set(requiredSections + ["openTabs", "history", "settings"])
+        private static let contentSections = Set(requiredSections + ["bookmarks", "openTabs", "history", "settings"])
 
         func decodeValue<T: Decodable>(_ type: T.Type, from object: Any?) -> T? {
             guard let object, !(object is NSNull) else { return nil }
@@ -265,6 +282,9 @@ struct ZigzagBackup {
             backup.siteRoutes = array(SiteRoutes.Route.self, from: object["siteRoutes"]) { Self.sanitizeRoute(&$0) }
             backup.pageIcons = dictionary(Data.self, from: object["pageIcons"])
             backup.backgrounds = dictionary(Data.self, from: object["backgrounds"])
+            if !Self.isMissing(object["bookmarks"]) {
+                backup.bookmarks = array(BookmarkStore.Stored.Profile.self, from: object["bookmarks"]) { Self.sanitizeBookmarks(&$0, decoder: decoder) }
+            }
             backup.openTabs = readOpenTabs(from: object["openTabs"])
             backup.history = readHistory(from: object["history"])
             backup.settings = readSettings(from: object["settings"])
@@ -375,6 +395,13 @@ struct ZigzagBackup {
             return removed
         }
 
+        private static func sanitizeBookmarks(_ dict: inout [String: Any], decoder: JSONDecoder) -> Int {
+            guard var tree = dict["tree"] as? [String: Any] else { return 0 }
+            let removed = filterArray(BookmarkItem.self, in: &tree, key: "items", decoder: decoder)
+            dict["tree"] = tree
+            return removed
+        }
+
         private static func filterArray<T: Decodable>(_ type: T.Type, in dict: inout [String: Any], key: String, decoder: JSONDecoder) -> Int {
             guard let value = dict[key] else { return 0 }
             if value is NSNull { dict.removeValue(forKey: key); return 0 }
@@ -404,9 +431,9 @@ struct ZigzagBackup {
 
     // MARK: Making one
 
-    /// What a backup is made of here, read on the main actor: the library, settings and tabs, and only the *names* of
-    /// the pictures and the profiles whose History it carries. `prepared` reads those and encodes it off the main
-    /// actor, so what makes exporting a long History slow never holds up the window (#839).
+    /// What a backup is made of here, read on the main actor: the library, bookmarks, settings and tabs, and only the
+    /// *names* of the pictures and the profiles whose History it carries. `prepared` reads those and encodes it off the
+    /// main actor, so what makes exporting a long History slow never holds up the window (#839).
     nonisolated struct Draft: Sendable {
         var backup: ZigzagBackup
         /// Image icon names, as `PageImageIcon.name(of:)` gives them.
@@ -427,8 +454,9 @@ struct ZigzagBackup {
         case encoding
     }
 
-    /// Everything a backup is made of that can be read at once: the library, settings, open tabs, and the names of the
-    /// pictures it carries. `pagesOnly` leaves out settings and pictures entirely, for the bookmarks file.
+    /// Everything a backup is made of that can be read at once: the library, bookmarks, settings, open tabs, and the
+    /// names of the pictures it carries. `pagesOnly` leaves out bookmarks, settings and pictures entirely, for the
+    /// bookmarks file.
     static func draft(library: Library = .shared, managers: [TabManager], openTabs: Bool, history: Bool, pagesOnly: Bool = false,
                       defaults: UserDefaults = .standard, iconFolder: URL = PageImageIcon.folder,
                       backgroundFolder: URL = SpaceBackground.folder) -> Draft {
@@ -449,6 +477,8 @@ struct ZigzagBackup {
         var draft = Draft(backup: backup, iconFolder: iconFolder, backgroundFolder: backgroundFolder)
         guard !pagesOnly else { return draft }
 
+        backup.bookmarks = contents.directory.all.map { BookmarkStore.Stored.Profile(profile: $0.id, tree: BookmarkStore.shared.tree($0.id)) }
+            .filter { $0.tree.count > 0 }
         var icons = contents.favorites.compactMap(\.icon) + contents.spaces.flatMap { $0.bookmarks.compactMap(\.icon) + [$0.icon].compactMap { $0 } }
         backup.settings = settings(from: defaults, profiles: Set(contents.directory.all.map(\.id)))
         backup.settings?.searchEngine = library.searchEngine
@@ -568,6 +598,7 @@ struct ZigzagBackup {
         SpaceHeaderView.shownKey, TabListOptions.labelKey, TabListOptions.newTabKey, AddressOptions.fullKey, AddressOptions.wideKey, AddressOptions.starKey,
         EmptyPageOptions.searchKey,
         // Tabs and windows
+        TabSleep.afterKey, WheelGlide.key, TouchPinch.key, PaneStrips.key, MiniChromeAutohide.key, MiniPlayer.docksKey,
         "ControlTabOrder", "VimKeys", "NestsOpenedLinks", "WindowsShareTabs", "ArchiveTabsAfter", "SleepsBusyTabs", "NewTabPlace", "NewTabPlaceOtherwise",
         "PictureInPictureFollowsTabs", "PictureInPictureWhenLeaving", "FullScreenFills", "SwipeBetweenPages", "OffersToPinWanderedPage",
         "CommandBarPosition", "InPageMini", "LinkPreviewPresentation", "LinkPreviewActivation.popover", "LinkPreviewActivation.inPageMini",

@@ -21,11 +21,21 @@ final class Updater {
         get { UserDefaults.standard.object(forKey: betaKey) as? Bool ?? isBeta }
         set {
             UserDefaults.standard.set(newValue, forKey: betaKey)
-            // Look again at once, on the feed just chosen. Turned off, the check drops a beta waiting to install (`found`).
-            shared.fetchesAfterCycle = true
-            shared.feedChanged = true
-            shared.whenSparkleIsFree({ shared.fetchAgain() }, tries: .max)
+            shared.feedChosen()
         }
+    }
+
+    /// Looks again at once, on the feed just chosen. Turned off, the check drops a beta waiting to install (`found`).
+    private func feedChosen() {
+        fetchesAfterCycle = true
+        feedChanged = true
+        whenSparkleIsFree({ self.fetchAgain() }, tries: .max)
+    }
+
+    /// A restored backup wrote these settings: the updater's own take effect as their switches in Settings do.
+    static func settingsRestored(_ keys: Set<String>) {
+        if keys.contains(betaKey) { shared.feedChosen() }
+        if keys.contains(automaticKey) { shared.automaticChanged(installsAutomatically) }
     }
 
     /// Sparkle's own setting, kept in defaults; Info.plist turns it on.
@@ -659,14 +669,16 @@ private final class QuietUserDriver: NSObject, SPUUserDriver {
     func dismissUpdateInstallation() {}
 }
 
-/// Copies of your data from before each update: spaces, pins, favorites, open tabs and history. The last three
-/// are kept. Logins, cookies and passwords live with macOS and WebKit, outside any update's reach, so they're not
-/// part of it.
+/// Copies of your data from before each update: spaces, pins, favorites, bookmarks, open tabs and history. The last
+/// three are kept. Logins, cookies and passwords live with macOS and WebKit, outside any update's reach, so they're
+/// not part of it.
 nonisolated enum UpdateBackup {
     private static let files = ["Library.json", "Profiles.json", "Session.json", "Downloads.json", "History.sqlite", "History.sqlite-wal", "History.sqlite-shm"]
     /// Left as it is when a backup from before there were profiles is put back: without it every space would land
     /// on the first profile, away from the sign-ins and extensions it had.
     private static let keptWhenNotInBackup: Set<String> = ["Profiles.json"]
+    /// Copied with `files`, but a restore adds what's missing from it to today's instead of replacing them.
+    private static let bookmarksFile = "Bookmarks.json"
     private static let historyFiles = ["History.sqlite", "History.sqlite-wal", "History.sqlite-shm"]
     private static let kept = 3
 
@@ -677,9 +689,9 @@ nonisolated enum UpdateBackup {
         return ids.filter { UUID(uuidString: $0) != nil }.sorted().flatMap { id in historyFiles.map { "Profiles/\(id)/\($0)" } }
     }
 
-    /// A removed profile goes from every backup too: its history, and its name in the backup's own lists, with
-    /// the favorites that were its. Putting a backup back then never brings back an emptied profile, or what the
-    /// removal said was gone for good; the spaces it had come back on the first profile, as they are now.
+    /// A removed profile goes from every backup too: its history, its bookmarks, and its name in the backup's own
+    /// lists, with the favorites that were its. Putting a backup back then never brings back an emptied profile, or
+    /// what the removal said was gone for good; the spaces it had come back on the first profile, as they are now.
     ///
     /// Returns false when any backup or file could not be changed and verified by reading it back. The caller then
     /// keeps the removal in `ProfileDirectory.deleting`, so the next launch tries again.
@@ -721,6 +733,19 @@ nonisolated enum UpdateBackup {
                     if let profiles = json[list] as? [[String: Any]], profiles.contains(where: { $0["id"] as? String == id }) { ok = false }
                 }
             }
+        } catch { ok = false }
+
+        let bookmarks = backup.appendingPathComponent(bookmarksFile)
+        do {
+            // A damaged copy can't be put back, and may still hold the profile's: it goes whole.
+            if let data = try? Data(contentsOf: bookmarks), !((try? JSONSerialization.jsonObject(with: data)) is [String: Any]) {
+                try fm.removeItem(at: bookmarks)
+            }
+            try edit(bookmarks) { json in
+                if let profiles = json["profiles"] as? [[String: Any]] { json["profiles"] = profiles.filter { $0["profile"] as? String != id } }
+            }
+            if fm.fileExists(atPath: bookmarks.path), let profiles = try read(bookmarks)["profiles"] as? [[String: Any]],
+               profiles.contains(where: { $0["profile"] as? String == id }) { ok = false }
         } catch { ok = false }
 
         guard !favorites.isEmpty else { return ok }
@@ -835,7 +860,8 @@ nonisolated enum UpdateBackup {
     static func updatedFromBuild(defaults: UserDefaults = .standard) -> String? { defaults.string(forKey: updatedFromKey) }
 
     /// Named for when it was made and the version it was made from, when that's known. Whole or not at all: a
-    /// file that can't be copied leaves no backup. The last three of each kind are kept.
+    /// file that can't be copied leaves no backup, but for the bookmarks, which a restore only adds from. The last
+    /// three of each kind are kept.
     @discardableResult
     static func make(from version: String?, beforeRestoring: Bool = false, in root: URL = Paths.support) -> URL? {
         let name = [stamp.string(from: Date()), version, beforeRestoring ? beforeRestore : nil].compactMap { $0 }.joined(separator: " ")
@@ -852,6 +878,8 @@ nonisolated enum UpdateBackup {
                 return nil
             }
         }
+        let bookmarks = target.appendingPathComponent(bookmarksFile)
+        if (try? manager.copyItem(at: root.appendingPathComponent(bookmarksFile), to: bookmarks)) == nil { try? manager.removeItem(at: bookmarks) }
         // A backup a restore is waiting to put back is never the one that goes.
         let asked = try? String(contentsOf: folder(in: root).appendingPathComponent(restoreMarker), encoding: .utf8)
         let sameKind = all(in: root).filter { $0.lastPathComponent.hasSuffix(beforeRestore) == beforeRestoring && $0.lastPathComponent != asked }
@@ -862,9 +890,9 @@ nonisolated enum UpdateBackup {
     /// Puts the newest backup back the next time Zigzag starts, before anything reads your data, then restarts
     /// Zigzag so that's now. False, without restarting, when the restore couldn't be asked for.
     @MainActor @discardableResult
-    static func restoreLatestAndRelaunch(in root: URL = Paths.support, relaunch restart: (@MainActor () -> Void)? = nil) -> Bool {
+    static func restoreLatestAndRelaunch(in root: URL = Paths.support, restart: @MainActor (URL) -> Void = openAgain) -> Bool {
         guard let latest = restorable(in: root), askToRestore(latest.lastPathComponent, in: root) else { return false }
-        (restart ?? relaunch)()
+        relaunch(restoring: true, restart: restart)
         return true
     }
 
@@ -881,7 +909,7 @@ nonisolated enum UpdateBackup {
 
     /// Bytes the data a backup copies takes now: what the backup before a restore needs.
     static func dataSize(in root: URL = Paths.support) -> Int64 {
-        (files + profileFiles(in: root)).reduce(0) { $0 + PreviousApp.size(of: root.appendingPathComponent($1)) }
+        (files + [bookmarksFile] + profileFiles(in: root)).reduce(0) { $0 + PreviousApp.size(of: root.appendingPathComponent($1)) }
     }
 
     /// The newest backup with spaces made as `version` was updated from: the data that version last had.
@@ -893,11 +921,16 @@ nonisolated enum UpdateBackup {
         }
     }
 
-    /// Quits and opens Zigzag again, as when a restore or a new language needs a fresh start.
-    @MainActor static func relaunch() {
-        let app = Bundle.main.bundleURL
-        AppDelegate.quitConfirmed = true
-        // The new copy waits for this one to finish saving before it starts reading.
+    /// Quits and opens Zigzag again at `app`, as when a restore, a new language or a move to Applications needs it,
+    /// with what's open now back after it (`UpdateRelaunch`).
+    @MainActor static func relaunch(at app: URL = Bundle.main.bundleURL, restoring: Bool = false,
+                                    restart: @MainActor (URL) -> Void = openAgain) {
+        UpdateRelaunch.prepare(restoring: restoring)
+        restart(app)
+    }
+
+    /// The new copy waits for this one to finish saving before it starts reading.
+    @MainActor static func openAgain(_ app: URL) {
         let task = Process()
         task.executableURL = URL(fileURLWithPath: "/bin/sh")
         // The path and process go in as arguments, never into the script itself.
@@ -959,13 +992,40 @@ nonisolated enum UpdateBackup {
         for file in files where !keptWhenNotInBackup.contains(file) && !manager.fileExists(atPath: source.appendingPathComponent(file).path) {
             try? manager.removeItem(at: root.appendingPathComponent(file))
         }
+        let outcome: RestoreOutcome = addBackBookmarks(from: source, in: root) ? .restored : .partlyRestored
         // The other profiles' histories too, when the backup knows of profiles; one from before them leaves the
         // profiles as they are, history and all.
-        guard manager.fileExists(atPath: source.appendingPathComponent("Profiles.json").path) else { return .restored }
+        guard manager.fileExists(atPath: source.appendingPathComponent("Profiles.json").path) else { return outcome }
         for file in profileFiles(in: root) where !manager.fileExists(atPath: source.appendingPathComponent(file).path) {
             try? manager.removeItem(at: root.appendingPathComponent(file))
         }
-        return .restored
+        return outcome
+    }
+
+    /// Adds the backup's bookmarks that aren't among today's; all of them when today's file is gone or can't be read.
+    /// False when the backup's can't be read or they couldn't be written.
+    private static func addBackBookmarks(from backup: URL, in root: URL) -> Bool {
+        let copy = backup.appendingPathComponent(bookmarksFile)
+        // A backup from before bookmarks were copied has none.
+        guard FileManager.default.fileExists(atPath: copy.path) else { return true }
+        guard let data = try? Data(contentsOf: copy), let kept = JSONStore.decode(BookmarkStore.Stored.self, from: data),
+              kept.version <= BookmarkStore.Stored.currentVersion else { return false }
+        let file = root.appendingPathComponent(bookmarksFile)
+        var now = BookmarkStore.Stored(profiles: [])
+        if FileManager.default.fileExists(atPath: file.path) {
+            let read = JSONStore.loadVersioned(BookmarkStore.Stored.self, from: file)
+            // A newer Zigzag's stays as it is.
+            guard read.status != .newer else { return true }
+            if let value = read.value { now = value }
+        }
+        for profile in kept.profiles {
+            if let i = now.profiles.firstIndex(where: { $0.profile == profile.profile }) {
+                _ = BookmarkExchange.mergeAdded(profile.tree, into: &now.profiles[i].tree)
+            } else {
+                now.profiles.append(profile)
+            }
+        }
+        return JSONStore.saveVersioned(now, to: file)
     }
 }
 
@@ -1205,7 +1265,7 @@ nonisolated enum PreviousApp {
                     setAside(swapped.outgoing)
                     onMain {
                         skip(build: running)
-                        UpdateBackup.relaunch()
+                        UpdateBackup.relaunch(restoring: true)
                     }
                 }
             }

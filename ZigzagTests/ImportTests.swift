@@ -2,6 +2,8 @@ import AppKit
 import Foundation
 import Testing
 import SQLite3
+import os
+import WebKit
 @testable import Zigzag
 
 /// Known answers made outside Zigzag (Python's PBKDF2 and openssl), so these check Chromium's real scheme,
@@ -147,6 +149,43 @@ struct CSVImportTests {
         #expect(try logins("\"url\",\"username\",\"password\",\"httpRealm\",\"formActionOrigin\",\"guid\",\"timeCreated\",\"timeLastUsed\",\"timePasswordChanged\"\n\"https://a.test\",\"u\",\"p\",,\"https://a.test\",\"{1}\",\"1\",\"1\",\"1\"").0 == .firefox)
         #expect(try logins("folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp\n,,login,A,,,0,https://a.test,u,p,").0 == .bitwarden)
         #expect(try logins("url,username,password,totp,extra,name,grouping,fav\nhttps://a.test,u,p,,,A,,0").0 == .lastPass)
+    }
+
+    /// A website typed as "twitter.com" is one, over http where the address bar opens it so; what isn't a website is still
+    /// left out and counted.
+    @Test(arguments: [
+        ("twitter.com", "https://twitter.com"), ("Example.com/login", "https://example.com"), ("nas.local:5000/login", "http://nas.local:5000"),
+        ("localhost:3000", "http://localhost:3000"), ("192.168.1.1", "http://192.168.1.1"),
+        ("http://old.test/a", "http://old.test"), ("HTTPS://Caps.test", "https://caps.test"),
+        ("me@mail.com", nil), ("*.wild.com", nil), ("n/a", nil), ("version 3.5", nil), ("androidapp://com.app", nil), ("com.facebook.katana", nil),
+    ] as [(String, String?)])
+    func aWebsiteWithoutItsSchemeComesOver(cell: String, origin: String?) throws {
+        // KeePassXC's columns.
+        let file = "\"Group\",\"Title\",\"Username\",\"Password\",\"URL\",\"Notes\"\n\"Root\",\"A\",\"u\",\"p\",\"\(cell)\",\"\"\n"
+        guard case .success(let (_, batch)) = CSVImporter.parse(file) else { Issue.record("didn't parse"); return }
+        #expect(batch.logins.map { Origin($0.url)?.description } == (origin.map { [$0] } ?? []))
+        #expect(batch.problems.count == (origin == nil ? 1 : 0))
+    }
+
+    /// Bitwarden's one cell for all of a login's addresses gives a login for each; a comma in a path parts nothing.
+    @Test(arguments: [
+        ("https://a.test,https://b.test", ["https://a.test", "https://b.test"]),
+        ("https://a.test/login,example.com", ["https://a.test", "https://example.com"]),
+        ("example.com, 192.168.1.1", ["https://example.com", "http://192.168.1.1"]),
+        ("https://a.test/login,https://www.a.test,http://a.test", ["https://a.test", "http://a.test"]),
+        ("androidapp://com.app,https://a.test/", ["https://a.test"]),
+        ("https://maps.test/@31.2,121.5,17z?hl=en", ["https://maps.test"]),
+        ("https://maps.test/@31.2,121.5,14.75z", ["https://maps.test"]),
+        ("https://maps.test/@40.7,-74.0,17.5z/data=!3m1", ["https://maps.test"]),
+        ("https://a.test/docs/1,index.html", ["https://a.test"]),
+        ("https://a.test/go?to=1,2&next=http://c.test/", ["https://a.test"]),
+        ("https://a.test,", ["https://a.test"]),
+    ])
+    func eachOfABitwardenLoginsWebsitesComesOver(cell: String, origins: [String]) throws {
+        let (format, logins) = try logins("folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp\n,,login,A,,,0,\"\(cell)\",u,p,otpauth://totp/x")
+        #expect(format == .bitwarden)
+        #expect(logins.map { Origin($0.url)?.description } == origins)
+        #expect(logins.allSatisfy { $0.username == "u" && $0.password.matches(SecretString("p")) && $0.otpAuth == "otpauth://totp/x" })
     }
 
     @Test func leavesOutRowsWithoutAWebsiteOrPassword() {
@@ -626,6 +665,41 @@ struct ImportAgainTests {
         #expect(store.importVisits(visits + [(URL(string: "https://example.net/")!, "Net", 1, Date())]).imported == 1)
     }
 
+    /// Each browser's history is read to its end, so what's left out over the cap can be counted and said.
+    @Test func aLongHistoryIsReadToItsEnd() throws {
+        let root = try FileManager.default.scratchFolder("ImportAgainTests")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let pages = 50_003
+        func write(_ table: String, _ columns: [String], to path: String) throws -> URL {
+            let file = root.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            var db: OpaquePointer?
+            #expect(sqlite3_open(file.path, &db) == SQLITE_OK)
+            defer { sqlite3_close(db) }
+            #expect(sqlite3_exec(db, """
+            CREATE TABLE \(table) AS WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < \(pages))
+            SELECT 'https://long.test/' || i AS \(columns[0]), 'Page' AS \(columns[1]), 1 AS \(columns[2]),
+                   13300000000000000 + i AS \(columns[3]), 0 AS hidden FROM n
+            """, nil, nil, nil) == SQLITE_OK)
+            return file
+        }
+        let chromium = ["url", "title", "visit_count", "last_visit_time"]
+        _ = try write("urls", chromium, to: "Chrome/Default/History")
+        let chrome = try #require(ChromiumImporter.browsers.first { $0.name == "Chrome" })
+        #expect(ChromiumImporter.read(chrome, [.history], in: root.appendingPathComponent("Chrome")).history.count == pages)
+
+        _ = try write("urls", chromium, to: "Arc/User Data/Default/History")
+        #expect(try ArcImporter.readHistory(apart: [:], root: root.appendingPathComponent("Arc"))[nil]?.count == pages)
+
+        _ = try write("moz_places", ["url", "title", "visit_count", "last_visit_date"], to: "Firefox/main/places.sqlite")
+        try Data("[Profile0]\nPath=main\n".utf8).write(to: root.appendingPathComponent("Firefox/profiles.ini"))
+        let firefox = try #require(FirefoxImporter.browsers.first { $0.name == "Firefox" })
+        #expect(FirefoxImporter.read(firefox, [.history], in: root.appendingPathComponent("Firefox")).history.count == pages)
+
+        let orion = try write("history_items", ["URL", "TITLE", "VISIT_COUNT", "LAST_VISIT_TIME"], to: "Orion/history")
+        #expect(OrionImporter.history(at: orion).count == pages)
+    }
+
     /// History that failed to go in says so, and one over the cap says how many pages were left out.
     @Test func aHistoryImportSaysWhatItCouldAndCouldntAdd() {
         var failed = ImportCoordinator.Summary(source: "Chrome")
@@ -737,6 +811,43 @@ struct ImportStopTests {
         #expect(view.debugSubtitleText.contains("nothing to remove"))
     }
 
+    /// The import finishes while the question is up: the finished screen waits for the answer, so Undo It still takes
+    /// everything back, and Keep What Came or Cancel shows what came.
+    @Test func anImportEndingUnderTheQuestionWaitsForItsAnswer() async throws {
+        let before = Library.shared.snapshot
+        defer { Library.shared.restore(before) }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 560, height: 560), styleMask: [.titled], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        for answer in [ConfirmSheet.Choice.confirm, .cancel, .alternate] {
+            let view = ImportView(presentation: .window, detect: { [] })
+            window.contentView = view
+            let undo = ImportUndo()
+            let mark = undo.mark()
+            let space = Library.shared.addSpace(name: "Imported \(UUID().uuidString)")
+            undo.record(since: mark)
+            view.debugBeginImporting(summaries: [summary("Arc", bookmarks: 86)], undo: undo)
+            view.debugAskToStop()
+            view.debugImportEnded()
+            #expect(view.debugStage == .importing)
+            let sheet = try #require(view.subviews.last as? ConfirmSheet)
+            switch answer {
+            case .confirm: sheet.debugConfirm()
+            case .cancel: sheet.debugCancel()
+            case .alternate: sheet.debugAlternate()
+            }
+            for _ in 0..<200 where view.debugStage != .done { try? await Task.sleep(for: .milliseconds(10)) }
+            #expect(view.debugStage == .done)
+            if answer == .alternate {
+                #expect(view.debugTitleText == "Import stopped")
+                #expect(view.debugSubtitleText.contains("Removed what came over"))
+                #expect(Library.shared.space(space.id) == nil)
+            } else {
+                #expect(view.debugTitleText == "You’re all set")
+            }
+        }
+    }
+
     /// Bookmarks take back only the pages and folders they added, where they are still as the import left them.
     @Test func bookmarksUndoRemovesAddedPagesAndFolders() async throws {
         await BookmarkStoreTests.loaded()
@@ -819,17 +930,17 @@ struct ImportStopTests {
     }
 
     /// History takes back exactly what the import added, and puts back a visit it changed.
-    @Test func historyUndoTakesBackOnlyTheImportsRows() {
+    @Test func historyUndoTakesBackOnlyTheImportsRows() async {
         let store = HistoryStore(path: ":memory:")
         let old = URL(string: "https://old.test/")!, fresh = URL(string: "https://new.test/")!
         #expect(store.importVisits([(old, "Old", 3, Date(timeIntervalSince1970: 1_000))]).imported == 1)
-        let (result, changes) = store.importVisitsRecording([
+        let (result, changes) = await store.importVisits([
             (old, "Imported Old", 5, Date(timeIntervalSince1970: 2_000)),
             (fresh, "New", 1, Date(timeIntervalSince1970: 2_000)),
-        ])
+        ], recording: true)
         #expect(result.imported == 1)
         #expect(changes.count == 2)
-        let back = store.undoImport(changes)
+        let back = await store.undoImport(changes)
         #expect(back.restored == 2)
         #expect(back.skipped == 0)
         let left = Dictionary(uniqueKeysWithValues: store.recent(limit: 10).map { ($0.url, $0) })
@@ -844,8 +955,8 @@ struct ImportStopTests {
         let undo = ImportUndo()
         // Visited just now, so what other tests visited doesn't push it out of the newest ten.
         var summary = ImportCoordinator.Summary(source: "Arc")
-        ImportCoordinator.applyArcHistory([nil: [(url, "Arc History", 1, Date())]],
-                                          into: profile, undo: undo, summary: &summary)
+        await ImportCoordinator.applyArcHistory([nil: [(url, "Arc History", 1, Date())]],
+                                                into: profile, undo: undo, summary: &summary)
         #expect(summary.history == 1)
         #expect(profile.history.recent(limit: 10).contains { $0.url == url })
         let report = await undo.undo()
@@ -853,13 +964,68 @@ struct ImportStopTests {
         #expect(!profile.history.recent(limit: 10).contains { $0.url == url })
     }
 
+    /// What's waiting on the main thread runs before a browser's history is all in: the window answers meanwhile.
+    @Test func theWindowAnswersWhileHistoryIsWritten() async {
+        let site = "while-writing-\(UUID().uuidString.lowercased()).test"
+        let visits = (0..<2_000).map { (URL(string: "https://\(site)/\($0)")!, "Page \($0)", 1, Date()) }
+        let undo = ImportUndo()
+        var summary = ImportCoordinator.Summary(source: "Arc")
+        let answered = OSAllocatedUnfairLock(initialState: false)
+        DispatchQueue.main.async { answered.withLock { $0 = true } }
+        await ImportCoordinator.applyArcHistory([nil: visits], into: Profiles.shared.default, undo: undo, summary: &summary)
+        #expect(answered.withLock { $0 })
+        #expect(summary.history == 2_000)
+        _ = await undo.undo()
+    }
+
+    /// Undo It on a long history doesn't hold up the window either.
+    @Test func theWindowAnswersWhileHistoryIsTakenBack() async {
+        let site = "taken-back-\(UUID().uuidString.lowercased()).test"
+        let visits = (0..<2_000).map { (URL(string: "https://\(site)/\($0)")!, "Page \($0)", 1, Date()) }
+        let undo = ImportUndo()
+        var summary = ImportCoordinator.Summary(source: "Arc")
+        await ImportCoordinator.applyArcHistory([nil: visits], into: Profiles.shared.default, undo: undo, summary: &summary)
+        #expect(summary.history == 2_000)
+        let answered = OSAllocatedUnfairLock(initialState: false)
+        DispatchQueue.main.async { answered.withLock { $0 = true } }
+        let report = await undo.undo()
+        #expect(answered.withLock { $0 })
+        #expect(report.takenBack.count == 1 && report.stayed.isEmpty)
+        #expect(!Profiles.shared.default.history.recent(limit: 100).contains { $0.url.host() == site })
+    }
+
+    /// Spaces and pins are back as they were before history is, so quitting during a long one leaves none behind.
+    @Test func spacesAreTakenBackBeforeHistory() async {
+        let before = Library.shared.snapshot
+        let history = Profiles.shared.default.history, told = history.onRemove
+        defer {
+            history.onRemove = told
+            Library.shared.restore(before)
+        }
+        let undo = ImportUndo()
+        let mark = undo.mark()
+        let space = Library.shared.addSpace(name: "Imported \(UUID().uuidString)")
+        undo.record(since: mark)
+        var summary = ImportCoordinator.Summary(source: "Arc")
+        let page = URL(string: "https://before-history-\(UUID().uuidString.lowercased()).test/")!
+        await ImportCoordinator.applyArcHistory([nil: [(page, "Page", 1, Date())]], into: Profiles.shared.default, undo: undo, summary: &summary)
+        var spaceWasGone: Bool?
+        history.onRemove = { removed in
+            if removed?.contains(page) == true { spaceWasGone = Library.shared.space(space.id) == nil }
+            told?(removed)
+        }
+        let report = await undo.undo()
+        #expect(spaceWasGone == true)
+        #expect(report.takenBack.count == 2 && report.stayed.isEmpty)
+    }
+
     /// A page visited again since the import is newer than what came over, so it stays.
-    @Test func historyUndoLeavesAPageVisitedAgain() {
+    @Test func historyUndoLeavesAPageVisitedAgain() async {
         let store = HistoryStore(path: ":memory:")
         let url = URL(string: "https://again.test/")!
-        let (_, changes) = store.importVisitsRecording([(url, "Imported", 1, Date(timeIntervalSince1970: 1_000))])
+        let (_, changes) = await store.importVisits([(url, "Imported", 1, Date(timeIntervalSince1970: 1_000))], recording: true)
         #expect(store.importVisits([(url, "Later", 4, Date(timeIntervalSince1970: 3_000))]).imported == 0)
-        let back = store.undoImport(changes)
+        let back = await store.undoImport(changes)
         #expect(back.restored == 0 && back.skipped == 1)
         #expect(store.recent(limit: 1).first?.title == "Later")
     }
@@ -901,6 +1067,445 @@ struct ImportStopTests {
         _ = pinned
         #expect(report.takenBack.contains { $0.contains("space") })
         #expect(report.takenBack.contains { $0.contains("bookmark") })
+    }
+
+    /// A profile the import made goes too, but not with a bookmark the import didn't bring (#1057).
+    @Test func aProfileWithABookmarkOfYoursStays() async throws {
+        await BookmarkStoreTests.loaded()
+        let library = Library.shared, store = BookmarkStore.shared, before = store.snapshot
+        let undo = ImportUndo(), mark = undo.mark()
+        let empty = library.addProfile(name: "Imported Home").id, work = library.addProfile(name: "Imported Work").id
+        undo.record(since: mark)
+        defer {
+            store.restore(before)
+            for id in [empty, work] {
+                library.removeProfile(id)
+                library.finishedRemovingProfile(id)
+            }
+        }
+        store.update(work) { tree in tree.add(.page(URL(string: "https://mine.test/")!, title: "Mine"), to: tree.bar) }
+        // Removing a store before WebKit has started crashes in WebKit.
+        _ = WKWebsiteDataStore.nonPersistent()
+        let report = await undo.undo()
+        #expect(library.directory.profile(empty) == nil)
+        #expect(library.directory.profile(work) != nil)
+        #expect(store.tree(work).allPages.map(\.title) == ["Mine"])
+        #expect(report.stayed == ["A profile made for the import stays."])
+    }
+
+    /// A pinned page, a favorite and two Bookmarks taken back are "4 bookmarks", never "2 bookmarks" twice.
+    @Test func pinsAndBookmarksTakenBackAreOneNumber() async {
+        await BookmarkStoreTests.loaded()
+        let before = Library.shared.snapshot, bookmarksBefore = BookmarkStore.shared.snapshot
+        defer {
+            Library.shared.restore(before)
+            BookmarkStore.shared.restore(bookmarksBefore)
+        }
+        let undo = ImportUndo(), profile = UUID()
+        let mark = undo.mark()
+        let space = Library.shared.addSpace(name: "Imported \(UUID().uuidString)")
+        Library.shared.addBookmark(url: URL(string: "https://example.com/pinned")!, title: "Pinned", to: space.id)
+        Library.shared.addFavorite(url: URL(string: "https://example.com/favorite-\(space.id)")!, title: "Favorite", in: Profile.defaultID)
+        undo.record(since: mark)
+        let pages = ["one", "two"].map { BookmarkExchange.Incoming(url: URL(string: "https://\($0).test/")!, title: $0, folders: []) }
+        undo.recordBookmarks(profile: profile, added: await BookmarkExchange.importPages(pages, into: profile, in: nil))
+        let report = await undo.undo()
+        #expect(report.takenBack.filter { $0.contains("bookmark") } == ["4 bookmarks"])
+        #expect(report.stayed.isEmpty)
+    }
+}
+
+/// Try Again in the Import window: one browser's import run once more, from the finished screen.
+@MainActor
+struct ImportRetryTests {
+    /// A finished import of a made-up file that isn't there, so trying again reads nothing.
+    private func finished(_ summary: (inout ImportCoordinator.Summary) -> Void, data: ImportCoordinator.Choice) -> ImportView {
+        let file = ImportCoordinator.fileSource(FileManager.default.temporaryDirectory.appendingPathComponent("zigzag-retry-\(UUID().uuidString).csv"))
+        let view = ImportView(presentation: .window, detect: { [file] })
+        var came = ImportCoordinator.Summary(source: file.name)
+        summary(&came)
+        view.debugFinish(file.name, came, data: data)
+        return view
+    }
+
+    private func button(_ title: String, in view: ImportView) -> PillButton? {
+        view.selfAndDescendants(of: PillButton.self).first { $0.title == title && !$0.isHidden }
+    }
+
+    private func done(_ view: ImportView) async -> Bool {
+        for _ in 0..<500 where view.debugStage != .done { try? await Task.sleep(for: .milliseconds(10)) }
+        return view.debugStage == .done
+    }
+
+    private static let locked = ImportProblem(message: "It stayed locked.", fix: .retry, retries: ImportCoordinator.Choice.history.rawValue)
+
+    /// The window shows the import again, with Stop where Show Passwords was, not over it.
+    @Test func tryAgainLooksLikeImporting() async throws {
+        let view = finished({ $0.passwords = 5; $0.problems = [Self.locked] }, data: [.passwords, .history])
+        ImportLayoutTests.expectNothingPiled(ImportLayoutTests.laidOut(view))
+        #expect(button("Show Passwords", in: view) != nil)
+        #expect(try #require(button("Try Again", in: view)).accessibilityPerformPress())
+        #expect(view.debugStage == .importing)
+        ImportLayoutTests.expectNothingPiled(ImportLayoutTests.laidOut(view))
+        #expect(button("Stop", in: view) != nil && button("Show Passwords", in: view) == nil)
+        #expect(view.debugTitleText == "Bringing it over…" && view.debugPrimaryTitle == "Importing…")
+        let ended = await done(view)
+        #expect(ended)
+        ImportLayoutTests.expectNothingPiled(ImportLayoutTests.laidOut(view))
+    }
+
+    /// The passwords come the second time: the bookmarks of the first still count, once, and only what still stands
+    /// in the way is left of the problems.
+    @Test func aLaterRunAddsToTheFirst() {
+        var first = ImportCoordinator.Summary(source: "Chrome")
+        (first.passwords, first.updatedPasswords, first.keptPasswords, first.bookmarks) = (2, 1, 4, 86)
+        (first.history, first.spaces, first.tabs, first.signedInSites, first.extensions) = (300, 3, 5, 9, 2)
+        first.notes = ["Left out."]
+        first.problems = [Self.locked]
+        var second = ImportCoordinator.Summary(source: "Chrome")
+        (second.passwords, second.keptPasswords, second.signedInSites) = (210, 6, 7)
+        second.notes = ["Left out.", "Signed out."]
+        second.add(earlier: first)
+        #expect(second.passwords == 212 && second.updatedPasswords == 1 && second.keptPasswords == 6)
+        #expect(second.bookmarks == 86 && second.history == 300 && second.spaces == 3 && second.tabs == 5)
+        #expect(second.signedInSites == 9 && second.extensions == 2)
+        #expect(second.notes == ["Left out.", "Signed out."])
+        #expect(second.problems.isEmpty)
+    }
+
+    /// Trying again and getting nowhere still says what came the first time.
+    @Test func tryAgainKeepsWhatCameBefore() async throws {
+        let view = finished({ $0.bookmarks = 86; $0.problems = [Self.locked] }, data: [.bookmarks, .history])
+        #expect(try #require(button("Try Again", in: view)).accessibilityPerformPress())
+        let ended = await done(view)
+        #expect(ended)
+        #expect(view.debugTitleText == "Not everything came over yet")
+        #expect(view.selfAndDescendants(of: NSTextField.self).contains { $0.stringValue.contains("86 bookmarks") })
+    }
+
+    /// A browser macOS kept private says "then try again": the button for that is beside the one to System Settings.
+    @Test func aPrivateBrowserCanBeTriedAgain() async throws {
+        let kept = ImportProblem(message: "macOS keeps it private.", fix: .fullDiskAccess)
+        let view = finished({ $0.problems = [kept] }, data: [.bookmarks, .history])
+        #expect(button("Open System Settings", in: view) != nil)
+        ImportLayoutTests.expectNothingPiled(ImportLayoutTests.laidOut(view))
+        #expect(try #require(button("Try Again", in: view)).accessibilityPerformPress())
+        #expect(view.debugStage == .importing)
+        let ended = await done(view)
+        #expect(ended)
+        #expect(button("Open System Settings", in: view) == nil)
+    }
+
+    /// Kept private, a browser is brought over whole, extensions too, as nothing of it was read. Arc's sidebar or
+    /// history alone runs only that part again.
+    @Test func whatAPrivateBrowserBringsAgain() {
+        let all: ImportCoordinator.Choice = [.passwords, .bookmarks, .history, .tabs, .openTabs, .extensions]
+        let kept = ImportProblem(message: "", fix: .fullDiskAccess)
+        #expect(ImportCoordinator.Choice.retrying([kept], else: all) == all)
+        let denied = NSError(domain: NSCocoaErrorDomain, code: NSFileReadNoPermissionError)
+        let history = ArcImporter.historyProblem(denied), tabs = DiaImporter.problem(denied)
+        #expect(history.fix == .fullDiskAccess && tabs.fix == .fullDiskAccess)
+        #expect(ImportCoordinator.Choice.retrying([history], else: all) == .history)
+        #expect(ImportCoordinator.Choice.retrying([tabs], else: all) == [.bookmarks, .tabs, .openTabs])
+        #expect(ImportCoordinator.Choice.retrying([history, kept], else: all) == all)
+        // Any other problem never asks about extensions a second time.
+        #expect(ImportCoordinator.Choice.retrying([ImportProblem(message: "", fix: .retry)], else: all) == all.subtracting(.extensions))
+    }
+
+    /// A stopped import hides its extensions; tried again, the window lists them, with why one couldn't be added.
+    @Test func tryAgainAfterAStopListsTheExtensions() async throws {
+        let file = ImportCoordinator.fileSource(FileManager.default.temporaryDirectory.appendingPathComponent("zigzag-retry-\(UUID().uuidString).csv"))
+        let view = ImportView(presentation: .window, detect: { [file] })
+        var arc = ImportCoordinator.Summary(source: "Arc")
+        // Not an ID the Chrome Web Store has, so it fails without a download.
+        arc.foundExtensions = [ChromiumExtensions.Found(id: "none", name: "Dark Reader", source: "Arc")]
+        view.debugBeginImporting(summaries: [arc])
+        var kept = ImportCoordinator.Summary(source: file.name)
+        kept.problems = [ImportProblem(message: "macOS keeps it private.", fix: .fullDiskAccess)]
+        view.debugFinish(file.name, kept, data: [.bookmarks, .extensions])
+        view.debugFinishStopped()
+        #expect(view.debugExtensionsRowHidden)
+        #expect(try #require(button("Try Again", in: view)).accessibilityPerformPress())
+        let ended = await done(view)
+        #expect(ended)
+        #expect(!view.debugExtensionsRowHidden)
+        #expect(view.selfAndDescendants(of: NSTextField.self).contains { $0.stringValue.contains("Dark Reader") })
+    }
+}
+
+/// The welcome's steps, each opened on its own with nothing read from this Mac's browsers.
+@MainActor
+struct WelcomeStepTests {
+    private static func open(_ step: OnboardingView.Step, sources: [ImportCoordinator.Source] = []) -> (view: OnboardingView, window: NSWindow) {
+        let detect = OnboardingView.detectSources
+        defer { OnboardingView.detectSources = detect }
+        OnboardingView.detectSources = { sources }
+        let size = NSSize(width: 1000, height: 660)
+        let window = NSWindow(contentRect: NSRect(origin: NSPoint(x: -6000, y: 200), size: size), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let view = OnboardingView(frame: NSRect(origin: .zero, size: size))
+        window.contentView = view
+        view.show(step, animated: false)
+        view.layoutSubtreeIfNeeded()
+        return (view, window)
+    }
+
+    private static func button(_ title: String, in view: OnboardingView) -> PillButton? {
+        view.selfAndDescendants(of: PillButton.self).first { $0.title == title && !$0.isHidden }
+    }
+
+    private static func says(_ words: String, in view: OnboardingView) -> Bool {
+        view.selfAndDescendants(of: NSTextField.self).contains { $0.stringValue.contains(words) && !$0.isHidden }
+    }
+
+    /// Whether the step comes to say `words`.
+    private static func said(_ words: String, in view: OnboardingView) async -> Bool {
+        for _ in 0..<1000 where !says(words, in: view) { try? await Task.sleep(for: .milliseconds(10)) }
+        return says(words, in: view)
+    }
+
+    /// Continue is back once an import ended.
+    private static func ended(_ view: OnboardingView) async -> Bool {
+        for _ in 0..<1000 where button("Continue", in: view)?.isEnabled != true { try? await Task.sleep(for: .milliseconds(10)) }
+        return button("Continue", in: view)?.isEnabled == true
+    }
+
+    private static func missing() -> URL {
+        FileManager.default.temporaryDirectory.appendingPathComponent("zigzag-welcome-\(UUID().uuidString).csv")
+    }
+
+    /// Long enough on a step for its buttons to take a press.
+    private static func settle() async { try? await Task.sleep(for: .milliseconds(700)) }
+
+    /// Return held on one step's Continue opens the next step and stops there, and so does Esc going back.
+    @Test func aHeldReturnGoesOneStep() async throws {
+        let (view, window) = Self.open(.sites)
+        defer { window.close() }
+        func key(_ code: UInt16, _ typed: String, held: Bool) throws -> NSEvent {
+            try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                          windowNumber: window.windowNumber, context: nil, characters: typed, charactersIgnoringModifiers: typed,
+                                          isARepeat: held, keyCode: code))
+        }
+        try #require(try key(36, "\r", held: false).window === window)
+        await Self.settle()
+        #expect(view.debugKey(try key(36, "\r", held: false)))
+        #expect(view.step == .ads)
+        await Self.settle()
+        #expect(view.debugKey(try key(36, "\r", held: true)))
+        #expect(view.step == .ads)
+        #expect(view.debugKey(try key(53, "\u{1b}", held: false)))
+        #expect(view.step == .sites)
+        #expect(view.debugKey(try key(53, "\u{1b}", held: true)))
+        #expect(view.step == .sites)
+    }
+
+    /// The second click of a double-click on Continue, or a click on Skip right after it, answers nothing.
+    @Test func aDoubleClickOnContinueGoesOneStep() async throws {
+        let (view, window) = Self.open(.bring)
+        defer { window.close() }
+        await Self.settle()
+        for _ in 0..<2 { #expect(try #require(Self.button("Continue", in: view)).accessibilityPerformPress()) }
+        #expect(view.step == .sites)
+        #expect(try #require(Self.button("Skip", in: view)).accessibilityPerformPress())
+        #expect(view.step == .sites)
+        await Self.settle()
+        #expect(try #require(Self.button("Skip", in: view)).accessibilityPerformPress())
+        #expect(view.step == .ads)
+    }
+
+    /// Back on Block ads? the answer already given is the one picked, so Continue keeps it.
+    @Test func backKeepsTheAdsAnswer() {
+        let blocking = ContentBlocker.isEnabled
+        defer { ContentBlocker.isEnabled = blocking }
+        for answer in [false, true] {
+            ContentBlocker.isEnabled = answer
+            let (view, window) = Self.open(.ads)
+            defer { window.close() }
+            view.debugCommit()
+            #expect(ContentBlocker.isEnabled == answer)
+        }
+    }
+
+    /// Back on the sites, one unpicked is no favorite anymore; those without a tile and those still picked stay.
+    @Test func anUnpickedSiteIsNoFavorite() throws {
+        let library = Library.shared, before = library.snapshot
+        defer { library.restore(before) }
+        let gmail = URL(string: "https://mail.google.com")!, other = URL(string: "https://example.com/\(UUID().uuidString)")!
+        library.removeBookmarks(library.favorites.filter { TabManager.normalize($0.url) == TabManager.normalize(gmail) }.map(\.id))
+        let kept = library.addFavorite(url: other, title: "Other", in: Profile.defaultID)
+        func tile(_ view: OnboardingView) throws -> InteractiveView {
+            try #require(view.selfAndDescendants(of: InteractiveView.self).first { $0.accessibilityLabel() == "Gmail" })
+        }
+        func isFavorite() -> Bool { library.favorites(in: Profile.defaultID).contains { $0.url == gmail } }
+
+        let (first, firstWindow) = Self.open(.sites)
+        defer { firstWindow.close() }
+        #expect(try tile(first).accessibilityPerformPress())
+        first.debugCommit()
+        #expect(isFavorite())
+
+        let (again, againWindow) = Self.open(.sites)
+        defer { againWindow.close() }
+        again.debugCommit()
+        #expect(isFavorite())
+        #expect(try tile(again).accessibilityPerformPress())
+        again.debugCommit()
+        #expect(!isFavorite())
+        #expect(library.favorites.contains { $0.id == kept.id })
+    }
+
+    /// The line about the Mac's password shows only for what macOS will ask about: Chrome's and its kin's passwords
+    /// and sign-ins, never a file's, Safari's or Firefox's.
+    @Test func thePasswordLineShowsOnlyWhereMacOSAsks() async throws {
+        let line = "macOS will ask for your Mac’s password", id = UUID().uuidString
+        // Like Chrome, with no folder on this Mac: without its passwords, nothing asks the Keychain.
+        let browser = ChromiumImporter.Browser(name: "Made Up", bundleID: "none.\(id)", root: "zigzag-none-\(id)",
+                                               keychainService: "Zigzag Test \(id)", keychainAccount: "None")
+        let chrome = ImportCoordinator.Source(kind: .chromium(browser), name: "Made Up", bundleID: nil)
+        for (source, asks) in [(chrome, true), (ImportCoordinator.fileSource(Self.missing()), false)] {
+            let (view, window) = Self.open(.bring, sources: [source])
+            defer { window.close() }
+            view.debugChoose(source.name, on: true)
+            view.debugChoose("Passwords", on: false)
+            #expect(!Self.says(line, in: view))
+            view.debugCommit()
+            #expect(Self.button("Importing…", in: view) != nil)
+            #expect(Self.says(line, in: view) == asks)
+            let ended = await Self.ended(view)
+            #expect(ended)
+            #expect(!Self.says(line, in: view))
+        }
+
+        func source(_ name: String) throws -> ImportCoordinator.Source {
+            ImportCoordinator.Source(kind: .chromium(try #require(ChromiumImporter.browsers.first { $0.name == name })), name: name, bundleID: nil)
+        }
+        let safari = ImportCoordinator.Source(kind: .safari, name: "Safari", bundleID: nil)
+        let firefox = ImportCoordinator.Source(kind: .firefox(try #require(FirefoxImporter.browsers.first)), name: "Firefox", bundleID: nil)
+        let all: ImportCoordinator.Choice = [.passwords, .bookmarks, .history, .signIns]
+        #expect(ImportCoordinator.behindKeychain([safari, firefox, try source("Comet"), ImportCoordinator.fileSource(Self.missing())], all) == [])
+        #expect(ImportCoordinator.behindKeychain([safari, try source("Chrome")], all) == [.passwords, .signIns])
+        #expect(ImportCoordinator.behindKeychain([try source("Chrome")], [.bookmarks, .history]) == [])
+    }
+
+    /// Trying again and getting nowhere doesn't say nothing came over when the first time brought bookmarks.
+    @Test func tryAgainKeepsWhatCameBefore() async throws {
+        let (view, window) = Self.open(.bring)
+        defer { window.close() }
+        let file = Self.missing()
+        var came = ImportCoordinator.Summary(source: file.lastPathComponent)
+        came.bookmarks = 86
+        came.problems = [ImportProblem(message: "It stayed locked.", fix: .retry, retries: ImportCoordinator.Choice.history.rawValue)]
+        view.debugBring(file, summary: came)
+        #expect(Self.says("Not everything came over yet.", in: view))
+        #expect(try #require(Self.button("Try Again", in: view)).accessibilityPerformPress())
+        let ended = await Self.ended(view)
+        #expect(ended)
+        #expect(!Self.says("It stayed locked.", in: view))
+        #expect(Self.says("Not everything came over yet.", in: view))
+    }
+
+    /// The moment the last browser is done, so is the step: no wait on top of a quick import.
+    @Test func aQuickImportIsOverAtOnce() async throws {
+        let (view, window) = Self.open(.bring)
+        defer { window.close() }
+        let file = Self.missing()
+        var came = ImportCoordinator.Summary(source: file.lastPathComponent)
+        came.problems = [ImportProblem(message: "It stayed locked.", fix: .retry, retries: ImportCoordinator.Choice.history.rawValue)]
+        view.debugBring(file, summary: came)
+        #expect(try #require(Self.button("Try Again", in: view)).accessibilityPerformPress())
+        #expect(Self.button("Importing…", in: view) != nil)
+        for _ in 0..<1000 where !Self.says("isn’t a password export", in: view) { try? await Task.sleep(for: .milliseconds(10)) }
+        #expect(Self.says("isn’t a password export", in: view))
+        #expect(Self.button("Continue", in: view)?.isEnabled == true)
+    }
+
+    /// Import pressed before macOS's no was known: Allow Access asks for the OK, and the import goes ahead once it's given.
+    @Test func allowingAccessBringsTheBrowserOver() async throws {
+        let (view, window) = Self.open(.bring)
+        defer { window.close() }
+        let file = Self.missing()
+        var came = ImportCoordinator.Summary(source: file.lastPathComponent)
+        came.problems = [ImportProblem(message: "macOS keeps it private.", fix: .fullDiskAccess)]
+        view.debugBring(file, summary: came)
+        view.debugChoose("Passwords", on: false)
+        // A file has no panel of macOS's, so the test answers in its place.
+        #expect(try #require(Self.button("Allow Access", in: view)).accessibilityPerformPress())
+        #expect(Self.says("Needs your OK once", in: view) && !Self.says("macOS keeps it private.", in: view))
+        #expect(Self.button("Import", in: view) != nil)
+        view.debugAllowed(file.lastPathComponent)
+        let ended = await Self.ended(view)
+        #expect(ended)
+        // It ran: the file that isn't there is what's in the way now.
+        let ran = await Self.said("isn’t a password export", in: view)
+        #expect(ran)
+    }
+
+    /// Allowed or tried again while another browser is still coming over, one waits its turn, and the other isn't
+    /// started again.
+    @Test func aFixDuringAnImportWaitsItsTurn() async throws {
+        for fix in [ImportProblem.Fix.fullDiskAccess, .retry] {
+            let (view, window) = Self.open(.bring)
+            defer { window.close() }
+            let failed = Self.missing(), other = Self.missing()
+            var came = ImportCoordinator.Summary(source: failed.lastPathComponent)
+            came.problems = [ImportProblem(message: "It stayed private.", fix: fix, retries: ImportCoordinator.Choice.history.rawValue)]
+            view.debugBring(failed, summary: came)
+            view.debugBring(other)
+            view.debugChoose("Passwords", on: false)
+            #expect(try #require(Self.button(fix == .retry ? "Try Again" : "Allow Access", in: view)).accessibilityPerformPress())
+            if fix == .fullDiskAccess { view.debugAllowed(failed.lastPathComponent) }
+            let waits = await Self.said("Waiting", in: view)
+            #expect(waits)
+            // Long enough for either file to be read, had one been started.
+            try? await Task.sleep(for: .milliseconds(300))
+            #expect(Self.says("Waiting", in: view) && !Self.says("isn’t a password export", in: view))
+            #expect(Self.button("Importing…", in: view) != nil)
+            // The other one is done: now it's this one's turn.
+            came = ImportCoordinator.Summary(source: other.lastPathComponent)
+            came.bookmarks = 86
+            view.debugBring(other, summary: came)
+            #expect(Self.button("Importing…", in: view) != nil)
+            let ended = await Self.ended(view)
+            #expect(ended)
+            let ran = await Self.said("isn’t a password export", in: view)
+            #expect(ran)
+            #expect(Self.says("86 bookmarks", in: view))
+        }
+    }
+}
+
+/// Choose File… in the Import window.
+@MainActor
+struct ImportFileTests {
+    private static func missing(_ kind: String) -> URL {
+        FileManager.default.temporaryDirectory.appendingPathComponent("zigzag-file-\(UUID().uuidString).\(kind)")
+    }
+
+    private func button(_ title: String, in view: ImportView) -> PillButton? {
+        view.selfAndDescendants(of: PillButton.self).first { $0.title == title && !$0.isHidden }
+    }
+
+    /// A backup takes a moment to read: the window says so, and nothing else can be started meanwhile.
+    @Test func aBackupBeingReadHoldsTheButtons() async throws {
+        let view = ImportView(presentation: .window, detect: { ImportLayoutTests.files(1) })
+        view.debugPick(Self.missing("zigzagbackup"))
+        #expect(view.debugStage == .choose)
+        #expect(try #require(button("Reading the Backup…", in: view)).isEnabled == false)
+        #expect(try #require(button("Choose File…", in: view)).isEnabled == false)
+        ImportLayoutTests.expectNothingPiled(ImportLayoutTests.laidOut(view))
+        // There is no such file, so it ends without restoring anything.
+        for _ in 0..<500 where view.debugStage != .done { try? await Task.sleep(for: .milliseconds(10)) }
+        #expect(view.debugStage == .done)
+        #expect(view.debugPrimaryTitle == "Done")
+    }
+
+    /// A file chosen while an import runs doesn't start another beside it.
+    @Test func aFileDuringAnImportStartsNothing() {
+        let view = ImportView(presentation: .window, detect: { [] })
+        view.debugBeginImporting()
+        view.debugPick(Self.missing("csv"))
+        #expect(view.debugListedSources.isEmpty)
+        #expect(view.debugStage == .importing)
     }
 }
 

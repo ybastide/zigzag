@@ -245,6 +245,8 @@ final class CommandBarController: NSObject, NSTextFieldDelegate {
     private(set) var mode: Mode = .newTab
     /// The page New Split View opens beside, taken when its bar opens.
     private weak var splitTab: Tab?
+    /// The tab whose address ⌘L edits, taken when its bar opens; nil in a window with no page.
+    private var editedTab: UUID?
     private var suggestions: [String] = []
     private let fetcher = SuggestionFetcher()
     /// History's pages and sites for what's typed, read off the main thread; they join the list as they arrive.
@@ -259,6 +261,8 @@ final class CommandBarController: NSObject, NSTextFieldDelegate {
     private var linkList: (text: String, links: [LinkList.Link])?
     /// What a paste is putting in the field, line breaks and all, until the field says it changed.
     private var pasted: String?
+    /// The field's text while it holds words pasted from several lines, edited or not: a search, not an address with spaces.
+    private var pastedLines: String?
     /// Whether a list of links can open from here: where a browser window's tabs open one by one, not in a split's, a
     /// Mini's, History's or a site's own search.
     private var takesLinkLists: Bool { controller != nil && !isScoped && (mode == .newTab || mode == .editCurrent) }
@@ -360,9 +364,11 @@ final class CommandBarController: NSObject, NSTextFieldDelegate {
         let title = destination != nil ? String(localized: "Paste and Go", comment: "Item in the command bar field's right-click menu: opens the copied address.")
                             : String(localized: "Paste and Search", comment: "Item in the command bar field's right-click menu: searches for the copied text.")
         return [SidebarMenus.Item(title) { [weak self] in
+            guard let self else { return }
+            let search = scope?.url(for: text).map(CommandResult.Kind.searchOn) ?? .search(text)
             // Straight to the page or the search, never a suggestion listed for what was typed before.
-            self?.activate(CommandResult(kind: destination.map { .open($0.url, httpFallback: $0.httpFallback) } ?? .search(text),
-                                         title: "", detail: ""), modifiers: [])
+            activate(CommandResult(kind: destination.map { .open($0.url, httpFallback: $0.httpFallback) } ?? search,
+                                   title: "", detail: ""), modifiers: [])
         }]
     }
 
@@ -392,17 +398,25 @@ final class CommandBarController: NSObject, NSTextFieldDelegate {
         // A different place to open from is a fresh bar: it moves there.
         if isVisible, anchor !== self.anchor { dismiss(restoringFocus: false) }
         self.anchor = mode == .editCurrent ? anchor : nil
+        // New Tab chosen again: what's in its bar stays.
+        let keeps = isVisible && mode == .newTab && self.mode == .newTab && (!typed.isEmpty || isScoped)
         // A fresh bar, or a different one (⌘L over ⌘T): no leftover site scope, and no hint from the last thing typed.
         if !isVisible || mode != self.mode {
             typed = ""
             field.stringValue = ""
-            setScope(nil)
+            setScope(nil, animated: false)
         }
         if !isVisible || mode != self.mode { isForEmptyWindow = mode == .newTab && host.commandBarTab == nil }
         if mode != .split { splitTab = nil } else if mode != self.mode || !isVisible { splitTab = host.commandBarTab }
+        editedTab = mode == .editCurrent ? host.commandBarTab?.id : nil
         self.mode = mode
         fetcher.isPrivate = host.commandBarIsPrivate
         fetcher.profile = host.commandBarProfile.id
+        if keeps {
+            if field.currentEditor() == nil { host.window?.makeFirstResponder(field) }
+            applySpaceTheme()
+            return
+        }
         let opening = !isVisible
         if opening { standsOnField = host.commandBarStandsOnField && !isAnchored }
         if !isVisible {
@@ -502,9 +516,13 @@ final class CommandBarController: NSObject, NSTextFieldDelegate {
         if restoringFocus { host.commandBarRestoreFocus() }
     }
 
-    /// A page arrived another way (from Zigzag Mini, dragged in): close the empty window's bar.
+    /// A page came to the front another way (from Zigzag Mini, dragged in, another tab chosen), or a space with none:
+    /// the empty window's bar closes for a page, and one editing an address closes for anything but its own tab, or
+    /// Return would open that address here.
     func pageArrived() {
-        if isVisible, isForEmptyWindow { dismiss(restoringFocus: false) }
+        let tab = host?.commandBarTab
+        guard isVisible, (isForEmptyWindow && tab != nil) || (mode == .editCurrent && tab?.id != editedTab) else { return }
+        dismiss(restoringFocus: false)
     }
 
     func reposition() {
@@ -890,7 +908,8 @@ final class CommandBarController: NSObject, NSTextFieldDelegate {
         var results = CommandRanker.results(for: query, manager: host.commandBarTabs, profile: host.commandBarProfile, suggestions: suggestions, history: pages,
                                             editingCurrent: mode == .editCurrent, historyOnly: mode == .history,
                                             leavingOutFailed: controller == nil, sources: sources,
-                                            minis: sources.openTabs && mode != .split ? MiniWindowController.switchable.filter { $0 !== host.commandBarTab } : [])
+                                            minis: sources.openTabs && mode != .split ? MiniWindowController.switchable.filter { $0 !== host.commandBarTab } : [],
+                                            severalLines: pastedLines == typed)
         #if DEBUG
         CommandBarTiming.log("results", typed: typed, source: source, start: resultsStarted, rows: results.count)
         #endif
@@ -915,13 +934,14 @@ final class CommandBarController: NSObject, NSTextFieldDelegate {
             }
             // Nothing typed yet: the site itself and where you've been on it, so the bar doesn't empty out at Tab.
             if q.isEmpty {
-                let domain = (scope.home.host() ?? "").split(separator: ".").suffix(2).joined(separator: ".")
+                let site = SiteIdentity(url: scope.home)?.site ?? ""
                 var seen = Set([TabManager.normalize(scope.home)])
                 results = [CommandResult(kind: .open(scope.home), title: scope.name, detail: CommandRanker.displayURL(scope.home),
                                          icon: FaviconStore.shared.cachedIcon(for: scope.home), symbol: "globe")]
-                for entry in (sources.history ? history.pages(for: domain, limit: 12) ?? [] : []) where results.count < 6 {
+                // Far more than it shows: History finds the text in other addresses too, x.com in netflix.com.
+                for entry in (sources.history ? history.pages(for: site, limit: 60) ?? [] : []) where results.count < 6 {
                     let key = TabManager.normalize(entry.url)
-                    guard entry.url.host()?.hasSuffix(domain) == true, entry.url.path.count > 1, !SearchFolding.isSearchResultsPage(entry.url),
+                    guard SiteIdentity(url: entry.url)?.site == site, entry.url.path.count > 1, !SearchFolding.isSearchResultsPage(entry.url),
                           seen.insert(key).inserted else { continue }
                     results.append(CommandResult(kind: .history(entry.url), title: entry.title.isEmpty ? CommandRanker.displayURL(entry.url) : entry.title,
                                                  detail: CommandRanker.displayURL(entry.url), icon: SiteIcons.shownIcon(for: entry.url, privateStore: host.commandBarTabs?.privateStore)))
@@ -932,7 +952,12 @@ final class CommandBarController: NSObject, NSTextFieldDelegate {
         if let completionURL, !typed.isEmpty {
             let top = CommandResult(kind: .open(completionURL), title: CommandRanker.displayURL(completionURL), detail: "",
                                     icon: SiteIcons.shownIcon(for: completionURL, privateStore: host.commandBarTabs?.privateStore), symbol: "globe")
-            results.removeAll { $0.kind == .open(completionURL) || $0.title == top.title }
+            // A row for the same address goes; the search for text that may be words too ("nas:5000") stays.
+            let mayBeWords = CommandRanker.destination(from: typed)?.mayBeWords == true
+            results.removeAll { row in
+                if mayBeWords, row.kind == .search(typed) { return false }
+                return row.kind == .open(completionURL) || row.title == top.title || row.title == completion?.text
+            }
             results.insert(top, at: 0)
             // Already open in another tab? Enter still opens what you typed; switching to that tab is the row under it,
             // one ↓ away, so neither ever happens by surprise.
@@ -1104,14 +1129,21 @@ final class CommandBarController: NSObject, NSTextFieldDelegate {
     }
     #endif
 
-    private func setScope(_ site: SiteSearch?) { applyScope(site: site, keyword: nil) }
+    /// `animated` false: the last site's name goes at once, for a bar that opens afresh.
+    private func setScope(_ site: SiteSearch?, animated: Bool = true) { applyScope(site: site, keyword: nil, animated: animated) }
+
+    /// Esc, or Backspace with nothing typed: back to what was typed before, with suggestions for it.
+    private func leaveScope() {
+        setScope(nil)
+        fetchSuggestions()
+    }
 
     /// Into an extension's keyword. `text`: what followed the keyword and its space; `typedBefore`: what Esc gives back.
     private func setKeyword(_ keyword: OmniboxKeyword, text: String = "", typedBefore: String) {
         applyScope(site: nil, keyword: keyword, text: text, typedBefore: typedBefore)
     }
 
-    private func applyScope(site: SiteSearch?, keyword next: OmniboxKeyword?, text: String = "", typedBefore: String? = nil) {
+    private func applyScope(site: SiteSearch?, keyword next: OmniboxKeyword?, text: String = "", typedBefore: String? = nil, animated: Bool = true) {
         let named = site?.name ?? next?.name
         let entering = named != nil && !isScoped, leaving = named == nil && isScoped
         let before = field.frame
@@ -1121,7 +1153,14 @@ final class CommandBarController: NSObject, NSTextFieldDelegate {
             endKeyword()
             keyword = next
         }
-        if leaving { fadeOutChip() } else { chip.isHidden = named == nil }
+        if leaving, animated {
+            fadeOutChip()
+        } else {
+            chip.isHidden = named == nil
+            // One still fading out ends here, or the next name would stay invisible.
+            chip.layer?.removeAnimation(forKey: "hide")
+            chip.layer?.opacity = 1
+        }
         // The site's name in the space's accent, then a hairline, as a page heads itself ("zigzag | history"):
         // no capsule, no brand color.
         let theme = Brand.Theme.for(panel)
@@ -1141,6 +1180,7 @@ final class CommandBarController: NSObject, NSTextFieldDelegate {
             // Back to exactly what you'd typed, cursor at its end: Tab by mistake costs nothing.
             field.stringValue = typedBeforeScope
             typed = typedBeforeScope
+            suggestions = []
             (field.currentEditor() as? NSTextView)?.selectedRange = NSRange(location: (typedBeforeScope as NSString).length, length: 0)
         }
         let font = field.font ?? Tokens.Font.title(.regular)
@@ -1154,8 +1194,8 @@ final class CommandBarController: NSObject, NSTextFieldDelegate {
         let icon = next != nil ? omniboxInput?.icon : nil
         fieldIcon.image = icon ?? Tokens.Symbol.image("magnifyingglass", size: Tokens.TypeSize.title)
         refreshHint()
-        refreshResults(animated: true, source: "scope")
-        if entering || leaving { animateScope(entering: entering, fieldFrom: before) }
+        refreshResults(animated: animated, source: "scope")
+        if animated, entering || leaving { animateScope(entering: entering, fieldFrom: before) }
     }
 
     // MARK: Extension keywords
@@ -1305,6 +1345,9 @@ final class CommandBarController: NSObject, NSTextFieldDelegate {
             setKeyword(entered.keyword, text: entered.rest, typedBefore: String(text.prefix { $0 != " " }))
             return
         }
+        let severalLines = pasted?.trimmingCharacters(in: .whitespacesAndNewlines).contains(where: \.isNewline) == true
+        let keepsLines = pastedLines == typed && text.contains(" ") && pasted.map { !LinkList.isOnly($0, in: text) } ?? true
+        pastedLines = severalLines || keepsLines ? text : nil
         typed = text
         completion = nil
         completionAsked = nil
@@ -1329,9 +1372,15 @@ final class CommandBarController: NSObject, NSTextFieldDelegate {
         }
         refreshHint()
         refreshResults(animated: true, source: "typed")
+        fetchSuggestions()
+    }
+
+    /// Asks the search engine for suggestions for what's typed.
+    private func fetchSuggestions() {
         // Searching history stays on this Mac: nothing you type there goes to the search engine. Nor does a list of links.
         guard mode != .history, linkList == nil else { fetcher.cancel(); return }
-        fetcher.fetch(text) { [weak self] list in
+        let text = typed
+        fetcher.fetch(text, severalLines: pastedLines == text) { [weak self] list in
             guard let self, self.isVisible, self.typed == text else { return }
             self.suggestions = list
             self.mergeArrived(source: "suggestions")
@@ -1415,7 +1464,7 @@ final class CommandBarController: NSObject, NSTextFieldDelegate {
             select(0)
             return true
         case #selector(NSResponder.cancelOperation(_:)) where isScoped:
-            setScope(nil)
+            leaveScope()
             return true
         case #selector(NSResponder.cancelOperation(_:)):
             // The first Esc takes back the completion, leaving what you typed; the next closes the bar.
@@ -1445,7 +1494,7 @@ final class CommandBarController: NSObject, NSTextFieldDelegate {
             step(-1)
             return true
         case #selector(NSResponder.deleteBackward(_:)) where isScoped && field.stringValue.isEmpty:
-            setScope(nil)
+            leaveScope()
             return true
         // → and End take the completion as typed, caret after it. (End scrolls a text view rather than moving the caret.)
         case #selector(NSResponder.moveRight(_:)), #selector(NSResponder.moveToEndOfLine(_:)), #selector(NSResponder.moveToRightEndOfLine(_:)),
@@ -1592,7 +1641,7 @@ final class CommandBarController: NSObject, NSTextFieldDelegate {
         // ⌥↩ on Switch to Tab: a second copy of that page in a new tab instead.
         let forceNew = modifiers.contains(.option)
         let inCurrent = editing
-        func open(_ url: URL, search: Bool = false, httpFallback: Bool = false) {
+        func open(_ url: URL, search: Bool = false, httpFallback: Bool = false, archived: ArchivedTab? = nil) {
             if !inCurrent { Tutorial.complete("newTab") }
             // Routed sites open in their space (#286), never over the current page. Searches stay here.
             if !search, controller.openRouted(url, arrival: .typed, inBackground: inBackground && !inCurrent, by: .you,
@@ -1604,16 +1653,15 @@ final class CommandBarController: NSObject, NSTextFieldDelegate {
             } else {
                 let tab = manager.newTab(url: url, select: !inBackground, by: .you, httpFallback: httpFallback)
                 tab.isSearchTab = search
+                tab.customTitle = archived?.customTitle
+                tab.customIcon = archived?.customIcon
             }
         }
         switch result.kind {
         case .open(let url, let httpFallback):
-            // Back from the archive: it's a tab again, so it leaves the archive.
-            TabArchive.shared.remove(url: url)
-            open(url, httpFallback: httpFallback)
+            open(url, httpFallback: httpFallback, archived: manager.takeFromArchive(url))
         case .history(let url):
-            TabArchive.shared.remove(url: url)
-            open(url)
+            open(url, archived: manager.takeFromArchive(url))
         case .savedBookmark(let url):
             open(url)
         case .search(let query), .suggestion(let query):
@@ -1655,16 +1703,20 @@ extension CommandBarController {
     private func openBeside(_ current: Tab, _ kind: CommandResult.Kind, in controller: BrowserWindowController, searchedSite: SiteSearch?) {
         let manager = controller.tabManager
         func page(_ url: URL?, search: Bool = false, httpFallback: Bool = false) {
-            let tab = manager.newTab(url: url, by: .you, httpFallback: httpFallback)
+            // Beside a page with the whole screen it opens behind first: in front alone, even for a moment, it would end
+            // that page's full screen.
+            let quiet = controller.hasWholeScreen(current)
+            let tab = manager.newTab(url: url, select: !quiet, by: .you, httpFallback: httpFallback)
             tab.isSearchTab = search
             controller.openBeside(.tab(tab.id), current, growing: true)
+            if quiet, manager.selectedTab !== tab { manager.select(tab) }
         }
         switch kind {
         case .open(let url, let httpFallback):
-            TabArchive.shared.remove(url: url)
+            manager.takeFromArchive(url)
             page(url, httpFallback: httpFallback)
         case .history(let url):
-            TabArchive.shared.remove(url: url)
+            manager.takeFromArchive(url)
             page(url)
         case .savedBookmark(let url):
             page(url)
@@ -1894,7 +1946,7 @@ final class CommandBarGuides: NSView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
     override func viewDidChangeEffectiveAppearance() {

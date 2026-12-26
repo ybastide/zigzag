@@ -65,7 +65,7 @@ final class ColorWheel: NSView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
     override var mouseDownCanMoveWindow: Bool { false }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
@@ -718,7 +718,7 @@ final class LookSlider: NSView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
     override var mouseDownCanMoveWindow: Bool { false }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
@@ -904,7 +904,7 @@ final class DirectionKnob: NSView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
     override var mouseDownCanMoveWindow: Bool { false }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
@@ -1487,7 +1487,7 @@ final class SpaceLookEditor: NSView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
 
     @objc private func powerSavingChanged() { sync(animated: false) }
 
@@ -1829,7 +1829,17 @@ final class SpaceEditorPanel: FloatingPanelView, NSTextFieldDelegate {
     private let nameField = PlainTextField(font: Tokens.Font.voice(20), placeholder: String(localized: "Name this space", comment: "Placeholder of the name field in the space editor."))
     /// The name sits on a soft field, so it reads as something you can type into.
     private let nameBackground = ColorView(color: Tokens.Color.fieldFill)
+    /// The space's name as the field last showed or saved it: another in the library was given elsewhere.
+    private var savedName: String
     private let editor: SpaceLookEditor
+    /// The colors, or the icons in their place, scroll between the name and Profile when the window is too short for
+    /// all of them.
+    private let scroll = OverlayScrollView()
+    private let scrolled = FlippedView()
+    /// Under the name, only while they run under it.
+    private let topEdge = ColorView(color: Tokens.Color.separator)
+    /// Room above and below them for a ring around one, in what the scroll view clips.
+    private static let ringRoom = Tokens.Space.x2
     /// The space's icon, at the start of its name; click it to choose one in place of the colors.
     private let iconButton = IconButton(symbol: "circle.dashed", size: .compact, toolTip: String(localized: "Choose Icon", comment: "Tooltip of the icon button before the space's name, in the space editor."))
     private var iconGrid: IconGrid?
@@ -1845,6 +1855,8 @@ final class SpaceEditorPanel: FloatingPanelView, NSTextFieldDelegate {
     private var monitor: Any?
     /// Hosted over the edge panel rather than the browser window: its close must not touch the window behind.
     private var hostedInPanel = false
+    /// The Edit button in Settings it opened from.
+    private weak var button: NSView?
     static let width: CGFloat = 300
 
     /// `controller` is the browser window it belongs to; Settings passes nil and hosts it in its own window.
@@ -1853,18 +1865,33 @@ final class SpaceEditorPanel: FloatingPanelView, NSTextFieldDelegate {
         self.controller = controller
         let space = Library.shared.space(spaceID) ?? SpaceInfo(name: "", color: .sky)
         let dark = (controller?.window?.effectiveAppearance ?? NSApp.effectiveAppearance).bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        savedName = space.name
         editor = SpaceLookEditor(space: space, defaultColor: Library.shared.defaultColor(ofSpace: spaceID) ?? space.color, dark: dark)
         super.init(frame: .zero)
+        autoresizingMask = Self.hearsResizes
         radius = Tokens.Radius.panel
         nameField.stringValue = space.name
         nameField.delegate = self
         nameBackground.wantsLayer = true
         nameBackground.layer?.cornerCurve = .continuous
         nameBackground.layer?.cornerRadius = Tokens.Radius.row
-        [nameBackground, nameField, editor, iconButton, profileLine, profileLabel, profileButton].forEach { addSubview($0) }
-        // Explains profiles inline (#201).
-        profileLabel.toolTip = ProfileChoice.spaceNote
-        profileButton.toolTip = ProfileChoice.spaceNote
+        scroll.drawsBackground = false
+        scroll.borderType = .noBorder
+        scroll.useSlimScroller()
+        scroll.documentView = scrolled
+        scrolled.addSubview(editor)
+        topEdge.isHidden = true
+        [nameBackground, nameField, scroll, topEdge, iconButton, profileLine, profileLabel, profileButton].forEach { addSubview($0) }
+        scroll.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(self, selector: #selector(choiceScrolled), name: NSView.boundsDidChangeNotification, object: scroll.contentView)
+        // The AI Apps space stays on their profile: there's nothing to choose.
+        if Library.shared.isAIAppsSpace(spaceID) {
+            profileButton.isEnabled = false
+        } else {
+            // Explains profiles inline (#201).
+            profileLabel.toolTip = ProfileChoice.spaceNote
+            profileButton.toolTip = ProfileChoice.spaceNote
+        }
         profileButton.setAccessibilityLabel(profileLabel.stringValue)
         refreshProfiles()
         refreshBackground()
@@ -1885,14 +1912,15 @@ final class SpaceEditorPanel: FloatingPanelView, NSTextFieldDelegate {
         }
         editor.onCommit = { [weak self] look in
             guard let self else { return }
+            self.edits.insert(.look)
             Library.shared.setLook(look)
-            self.edited = true
         }
         editor.onResize = { [weak self] in
             self?.layoutContent()
             self?.resizeToFit()
         }
         onLayout = { [weak self] in self?.layoutContent() }
+        libraryToken = Library.shared.changed.observe { [weak self] in self?.libraryChanged() }
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -1906,9 +1934,14 @@ final class SpaceEditorPanel: FloatingPanelView, NSTextFieldDelegate {
     /// The line over Profile and the row itself, with the space around the line.
     private var profileRowHeight: CGFloat { Tokens.Space.x3 + Tokens.Metric.hairline + Tokens.Space.x3 + Tokens.Page.controlHeight }
 
-    var contentHeight: CGFloat {
-        pad + nameHeight + Tokens.Space.x3 + (iconGrid != nil ? IconGrid.height : editor.preferredHeight) + profileRowHeight + pad
-    }
+    /// What's between the name and Profile: the colors, or the icons in their place.
+    private var choiceHeight: CGFloat { iconGrid != nil ? IconGrid.height : editor.preferredHeight }
+
+    /// Its height with everything in sight.
+    var contentHeight: CGFloat { pad + nameHeight + Tokens.Space.x3 + choiceHeight + profileRowHeight + pad }
+
+    /// Its height in a window that tall, never past its edges.
+    private func fittedHeight(in windowHeight: CGFloat) -> CGFloat { min(contentHeight, windowHeight - Self.topMargin - Self.bottomMargin) }
 
     private func refreshIconButton(_ icon: String?) {
         iconButton.glyph = icon.map { IconChoice.image($0, size: Tokens.Symbol.compactGlyph) }
@@ -1925,17 +1958,18 @@ final class SpaceEditorPanel: FloatingPanelView, NSTextFieldDelegate {
             let grid = IconGrid(noneSymbol: "circle.dashed", selected: Library.shared.space(spaceID)?.icon)
             grid.onPick = { [weak self] icon in
                 guard let self else { return }
+                self.edits.insert(.icon)
                 Library.shared.setIcon(icon, forSpace: self.spaceID)
-                self.edited = true
                 self.refreshIconButton(icon)
                 // An emoji is typed one at a time; a symbol is one click and done.
                 if icon.map(IconChoice.isSymbol) != false { self.toggleIcons() }
             }
-            addSubview(grid)
+            scrolled.addSubview(grid)
             iconGrid = grid
             editor.isHidden = true
         }
         refreshIconButton(Library.shared.space(spaceID)?.icon)
+        scrolled.scroll(.zero)
         layoutContent()
         resizeToFit()
     }
@@ -1943,13 +1977,14 @@ final class SpaceEditorPanel: FloatingPanelView, NSTextFieldDelegate {
     /// The panel grows or shrinks between the colors and the icons, keeping the edge nearest what opened it.
     private func resizeToFit() {
         guard let superview else { return }
-        if controller != nil { fitWheel(in: superview.bounds.height) }
-        guard abs(frame.height - contentHeight) > 0.5 else { return }
+        fitWheel(in: superview.bounds.height)
+        let height = fittedHeight(in: superview.bounds.height)
+        guard abs(frame.height - height) > 0.5 else { return }
         var target = frame
-        let delta = contentHeight - frame.height
-        target.size.height = contentHeight
+        let delta = height - frame.height
+        target.size.height = height
         if superview.isFlipped, anchoredBelow == false { target.origin.y -= delta }
-        if controller != nil { target.origin.y = Self.clampedTop(target.origin.y, height: contentHeight, in: superview.bounds.height) }
+        target.origin.y = Self.clampedTop(target.origin.y, height: height, in: superview.bounds.height)
         target.origin.y = max(Tokens.Space.x2, target.origin.y)
         NSAnimationContext.runAnimationGroup { context in
             context.duration = Tokens.Motion.reduceMotion ? 0 : Tokens.Motion.standard
@@ -1974,7 +2009,7 @@ final class SpaceEditorPanel: FloatingPanelView, NSTextFieldDelegate {
         max(topMargin, min(top, windowHeight - height - bottomMargin))
     }
 
-    /// The wheel's height, smaller in a short window so everything fits.
+    /// The wheel's height, smaller in a short window so everything fits. In one shorter still, they scroll.
     static func wheelHeight(overflow: CGFloat) -> CGFloat {
         min(ColorWheel.fullHeight, max(ColorWheel.minimumHeight, ColorWheel.fullHeight - max(0, overflow)))
     }
@@ -1997,15 +2032,37 @@ final class SpaceEditorPanel: FloatingPanelView, NSTextFieldDelegate {
         let textX = pad + nameHeight
         nameField.frame = NSRect(x: textX, y: pad + (nameHeight - fh) / 2, width: pad + width - textX - Tokens.Space.x2, height: fh)
         let below = pad + nameHeight + Tokens.Space.x3
-        editor.frame = NSRect(x: pad, y: below, width: width, height: editor.preferredHeight)
-        iconGrid?.frame = NSRect(x: pad, y: below, width: width, height: IconGrid.height)
-        let lineY = below + (iconGrid != nil ? IconGrid.height : editor.preferredHeight) + Tokens.Space.x3
+        // What the panel is short of, they scroll for.
+        let shown = max(0, choiceHeight - max(0, contentHeight - bounds.height))
+        let room = Self.ringRoom
+        scroll.frame = NSRect(x: 0, y: below - room, width: bounds.width, height: shown + room * 2)
+        editor.frame = NSRect(x: pad, y: room, width: width, height: editor.preferredHeight)
+        iconGrid?.frame = NSRect(x: pad, y: room, width: width, height: IconGrid.height)
+        scrolled.frame = NSRect(x: 0, y: 0, width: bounds.width, height: choiceHeight + room * 2)
+        let scrolls = superview.map { contentHeight > fittedHeight(in: $0.bounds.height) + 0.5 } ?? false
+        scroll.hasVerticalScroller = scrolls
+        scroll.verticalScrollElasticity = scrolls ? .allowed : .none
+        topEdge.frame = NSRect(x: 0, y: scroll.frame.minY, width: bounds.width, height: Tokens.Metric.hairline)
+        choiceScrolled()
+        let lineY = below + shown + Tokens.Space.x3
         profileLine.frame = NSRect(x: pad, y: lineY, width: width, height: Tokens.Metric.hairline)
         let rowY = lineY + Tokens.Metric.hairline + Tokens.Space.x3, rowH = Tokens.Page.controlHeight
         let labelWidth = profileLabel.textWidth
         profileLabel.frame = NSRect(x: pad - Label.inset, y: rowY + profileLabel.centeredY(in: rowH), width: labelWidth, height: profileLabel.lineHeight)
         let menuWidth = min(profileButton.intrinsicContentSize.width, width - labelWidth)
         profileButton.frame = NSRect(x: pad + width - menuWidth, y: rowY, width: menuWidth, height: rowH)
+    }
+
+    @objc private func choiceScrolled() { topEdge.isHidden = scroll.contentView.bounds.minY <= Self.ringRoom }
+
+    /// The window got taller or shorter under it: all of it stays inside.
+    override func resize(withOldSuperviewSize oldSize: NSSize) {
+        super.resize(withOldSuperviewSize: oldSize)
+        guard let superview, superview.bounds.height != oldSize.height else { return }
+        fitWheel(in: superview.bounds.height)
+        let height = fittedHeight(in: superview.bounds.height)
+        let top = Self.clampedTop(frame.minY, height: height, in: superview.bounds.height)
+        frame = NSRect(x: frame.minX, y: top, width: frame.width, height: height)
     }
 
     func show(from anchor: NSView? = nil) {
@@ -2018,9 +2075,7 @@ final class SpaceEditorPanel: FloatingPanelView, NSTextFieldDelegate {
         }
         hostedInPanel = false
         let overlay = controller.root.overlay
-        // Beside the sidebar, over the page: right of it, or left of it on the right.
-        let beside = controller.root.besideSidebar(width: Self.width)
-        let x = min(max(Tokens.Space.x2, beside), overlay.bounds.width - Self.width - Tokens.Space.x2)
+        let x = Self.besideSidebar(of: controller.root)
         // What opened it, or the space's name when nothing on screen did (the menu bar, the command bar).
         var source = anchor?.window != nil ? anchor : nil
         if source == nil, let header = controller.sidebar.list.headerView, header.window != nil { source = header }
@@ -2029,7 +2084,7 @@ final class SpaceEditorPanel: FloatingPanelView, NSTextFieldDelegate {
         let rises = place.map { Self.rises(from: $0, in: overlay.bounds.height) } ?? false
         anchoredBelow = !rises
         fitWheel(in: overlay.bounds.height)
-        let height = contentHeight
+        let height = fittedHeight(in: overlay.bounds.height)
         var top: CGFloat
         if let place {
             top = rises ? place.maxY - height : place.minY - Tokens.Space.x2
@@ -2056,6 +2111,25 @@ final class SpaceEditorPanel: FloatingPanelView, NSTextFieldDelegate {
         startMonitoring()
     }
 
+    /// Beside the sidebar, over the page: right of it, or left of it on the right.
+    private static func besideSidebar(of root: BrowserRootView) -> CGFloat {
+        min(max(Tokens.Space.x2, root.besideSidebar(width: width)), root.overlay.bounds.width - width - Tokens.Space.x2)
+    }
+
+    /// Still beside the sidebar, or by its button in Settings, in a window made narrower or wider.
+    override func placeAgain() {
+        guard !hostedInPanel, let superview else { return }
+        if let controller, superview === controller.root.overlay {
+            frame.origin.x = Self.besideSidebar(of: controller.root)
+        } else if let button, button.window === window {
+            frame.origin.x = Self.x(below: button, in: superview)
+        }
+    }
+
+    private static func x(below button: NSView, in host: NSView) -> CGFloat {
+        max(Tokens.Space.x2, min(button.convert(button.bounds, to: host).maxX - width, host.bounds.width - width - Tokens.Space.x2))
+    }
+
     /// Over the edge panel: the panel is at the screen's edge, so the editor sits in it beside what opened it, its
     /// width the panel's rather than the window's, and the panel's window takes the typing.
     private func showOverPanel(in host: NSView, from anchor: NSView?) {
@@ -2070,7 +2144,7 @@ final class SpaceEditorPanel: FloatingPanelView, NSTextFieldDelegate {
         let rises = place.map { Self.rises(from: $0, in: host.bounds.height) } ?? true
         anchoredBelow = !rises
         fitWheel(in: host.bounds.height)
-        let height = contentHeight
+        let height = fittedHeight(in: host.bounds.height)
         var top = place.map { rises ? $0.minY - Tokens.Space.x2 - height : $0.maxY + Tokens.Space.x2 } ?? (host.bounds.height - height) / 2
         top = Self.clampedTop(top, height: height, in: host.bounds.height)
         frame = NSRect(x: (host.bounds.width - width) / 2, y: top, width: width, height: height)
@@ -2093,16 +2167,17 @@ final class SpaceEditorPanel: FloatingPanelView, NSTextFieldDelegate {
     /// In Settings: dropping from the Edit button that opened it, its right edge on the button's, inside that window.
     func show(in host: NSView, below anchor: NSView) {
         hostedInPanel = false
+        self.button = anchor
         let button = anchor.convert(anchor.bounds, to: host)
-        let height = contentHeight
+        fitWheel(in: host.bounds.height)
+        let height = fittedHeight(in: host.bounds.height)
         let below = host.isFlipped ? button.maxY + Tokens.Space.x1 : button.minY - Tokens.Space.x1 - height
         let fits = host.isFlipped ? below + height <= host.bounds.height - Tokens.Space.x2 : below >= Tokens.Space.x2
         // Not enough room underneath: it opens upward from the button instead.
         let above = host.isFlipped ? button.minY - Tokens.Space.x1 - height : button.maxY + Tokens.Space.x1
         // Never past the window's edges: if neither way fits, it slides to fit and sits left of the button.
-        let y = max(Tokens.Space.x2, min(fits ? below : above, host.bounds.height - height - Tokens.Space.x2))
-        let x = max(Tokens.Space.x2, min(button.maxX - Self.width, host.bounds.width - Self.width - Tokens.Space.x2))
-        frame = NSRect(x: x, y: y, width: Self.width, height: height)
+        let y = Self.clampedTop(fits ? below : above, height: height, in: host.bounds.height)
+        frame = NSRect(x: Self.x(below: anchor, in: host), y: y, width: Self.width, height: height)
         anchoredBelow = fits
         host.addSubview(self)
         present(arrival: .instant)
@@ -2116,22 +2191,38 @@ final class SpaceEditorPanel: FloatingPanelView, NSTextFieldDelegate {
     private func startMonitoring() {
         monitor = TouchPress.addMonitor(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { [weak self] event in
             guard let self else { return event }
-            // The Profile menu, and a question asked from it, sit outside the panel: a click or key there is theirs.
-            if MenuPanel.current != nil || self.isAsking { return event }
-            if event.type == .keyDown {
-                // Esc in another window (Settings, a second browser window) is that window's; mid-word in a
-                // Chinese or Japanese input method, it belongs to the input method.
-                if event.keyCode == 53, event.window === self.window,
-                   (self.window?.firstResponder as? NSTextView)?.hasMarkedText() != true {
-                    // A search for an emoji goes first (#163).
-                    if self.iconGrid?.endSearch() != true { self.cancel() }
-                    return nil
-                }
-                return event
+            return self.handle(event)
+        }
+    }
+
+    /// A press or key while it's open: Esc closes it, as does a press outside it. What opened it closes it by itself.
+    func handle(_ event: NSEvent) -> NSEvent? {
+        // The Profile menu, and a question asked from it, sit outside the panel: a click or key there is theirs.
+        if MenuPanel.current != nil || isAsking { return event }
+        if event.type == .keyDown {
+            // Esc in another window (Settings, a second browser window) is that window's; mid-word in a
+            // Chinese or Japanese input method, it belongs to the input method.
+            if event.keyCode == 53, event.window === window,
+               (window?.firstResponder as? NSTextView)?.hasMarkedText() != true {
+                // A search for an emoji goes first (#163).
+                if iconGrid?.endSearch() != true { cancel() }
+                return nil
             }
-            if event.window === self.window, !self.bounds.contains(self.convert(event.locationInWindow, from: nil)) { self.close() }
             return event
         }
+        if event.window === window, !bounds.contains(convert(event.locationInWindow, from: nil)), !isOnOpener(event) { close() }
+        return event
+    }
+
+    /// Whether a press is on what closes the editor itself as it lifts: the dot of the space you're in, or in Settings
+    /// the space's row.
+    private func isOnOpener(_ event: NSEvent) -> Bool {
+        guard event.type == .leftMouseDown, !event.modifierFlags.contains(.control), let frame = window?.contentView?.superview else { return false }
+        var hit = frame.hitTest(frame.convert(event.locationInWindow, from: nil))
+        while let view = hit, !(view is InteractiveView) { hit = view.superview }
+        guard let controller else { return (hit as? SpaceSettingsRow)?.spaceID == spaceID }
+        guard let dot = hit as? SpaceDotView, dot.isSelected else { return false }
+        return dot === (hostedInPanel ? controller.edgeSidebar : controller.sidebar)?.dot(for: spaceID)
     }
 
     // MARK: Profile
@@ -2140,7 +2231,8 @@ final class SpaceEditorPanel: FloatingPanelView, NSTextFieldDelegate {
     private var profileIDs: [UUID] = []
 
     private func refreshProfiles() {
-        profileIDs = ProfileChoice.fill(profileButton, selected: Library.shared.profileID(ofSpace: spaceID), withAIApps: false)
+        profileIDs = ProfileChoice.fill(profileButton, selected: Library.shared.profileID(ofSpace: spaceID),
+                                        withAIApps: Library.shared.isAIAppsSpace(spaceID))
         needsLayout = true
     }
 
@@ -2176,9 +2268,9 @@ final class SpaceEditorPanel: FloatingPanelView, NSTextFieldDelegate {
     }
 
     private func move(to profile: UUID) {
+        edits.insert(.profile)
         Library.shared.setProfile(profile, forSpace: spaceID)
         if profile != namedProfile { namedProfile = nil }
-        edited = true
         refreshProfiles()
     }
 
@@ -2190,9 +2282,10 @@ final class SpaceEditorPanel: FloatingPanelView, NSTextFieldDelegate {
         guard let space = library.space(spaceID) else { return }
         let name = ProfileDirectory.freshName(space.name, taken: library.profiles.map(\.displayName))
         confirmMove(to: name, cancelled: { [weak self] in self?.refreshProfiles() }) { [weak self] in
-            guard let self, let made = Library.shared.addProfile(forSpace: self.spaceID) else { return }
+            guard let self else { return }
+            self.edits.insert(.profile)
+            guard let made = Library.shared.addProfile(forSpace: self.spaceID) else { return }
             self.namedProfile = made.id
-            self.edited = true
             self.refreshProfiles()
         }
     }
@@ -2232,8 +2325,8 @@ final class SpaceEditorPanel: FloatingPanelView, NSTextFieldDelegate {
                             }
                             return
                         }
+                        self?.edits.insert(.picture)
                         Library.shared.setBackgroundImage(name, forSpace: id)
-                        self?.edited = true
                         self?.refreshBackground()
                     }
                 }
@@ -2241,10 +2334,10 @@ final class SpaceEditorPanel: FloatingPanelView, NSTextFieldDelegate {
         }
     }
 
-    /// Remove: back to the default wash and delete Zigzag's copy.
+    /// Remove: back to the default wash.
     private func clearBackground() {
+        edits.insert(.picture)
         Library.shared.setBackgroundImage(nil, forSpace: spaceID)
-        edited = true
         refreshBackground()
     }
 
@@ -2252,8 +2345,8 @@ final class SpaceEditorPanel: FloatingPanelView, NSTextFieldDelegate {
     /// Debug bridge: the Background swatch with a file already picked.
     func debugSetBackground(_ url: URL) {
         guard let name = SpaceBackground.store(url, for: spaceID, screen: SpaceBackground.screenPixels) else { return }
+        edits.insert(.picture)
         Library.shared.setBackgroundImage(name, forSpace: spaceID)
-        edited = true
         refreshBackground()
     }
     func debugRemoveBackground() { clearBackground() }
@@ -2281,9 +2374,17 @@ final class SpaceEditorPanel: FloatingPanelView, NSTextFieldDelegate {
         refreshProfiles()
     }
 
-    /// The space as it was when the editor opened; closing registers one ⌘Z for everything changed.
-    private let before = Library.shared.snapshot
-    private var edited = false
+    /// The library without what was changed here: closing registers one ⌘Z for all of it, and for nothing else.
+    private var before = Library.shared.snapshot
+    /// What was changed here, noted before the library hears of it.
+    private var edits: Library.SpaceEdits = []
+    private var libraryToken: SignalToken?
+
+    /// Changed here, or meanwhile by another window, a live folder or iCloud.
+    private func libraryChanged() {
+        if let name = Library.shared.space(spaceID)?.name, name != savedName { takeName(name) }
+        before = Library.shared.snapshot.takingBack(edits, of: spaceID, to: before)
+    }
 
     /// Set for a space just made with +: Esc takes the space away again instead of keeping it.
     var onCancel: (() -> Void)?
@@ -2292,7 +2393,7 @@ final class SpaceEditorPanel: FloatingPanelView, NSTextFieldDelegate {
     /// Esc: closes, and a space just made goes away again, unless you've already named it or picked its look: that
     /// work is kept, as Return or a click outside keeps it.
     func cancel() {
-        guard let onCancel, !edited else { close(); return }
+        guard let onCancel, edits.isEmpty else { close(); return }
         cancelled = true
         close()
         onCancel()
@@ -2301,8 +2402,13 @@ final class SpaceEditorPanel: FloatingPanelView, NSTextFieldDelegate {
     func close() {
         if let monitor { TouchPress.removeMonitor(monitor) }
         monitor = nil
+        // The change that closes it may not have been heard yet, and a split's new size never is.
+        libraryChanged()
         if !cancelled { commitName() }
-        if edited, !cancelled { (controller ?? BrowserWindowController.undoTarget)?.recordLibraryUndo(String(localized: "Edit Space", comment: "Undo action name, shown in Edit › Undo."), before: before) }
+        libraryToken = nil
+        if !edits.isEmpty, !cancelled, before != Library.shared.snapshot {
+            (controller ?? BrowserWindowController.undoTarget)?.recordLibraryUndo(String(localized: "Edit Space", comment: "Undo action name, shown in Edit › Undo."), before: before)
+        }
         if let controller {
             if hostedInPanel {
                 // The typing belongs to the panel: hand the keyboard back to it, never to the window behind.
@@ -2320,16 +2426,32 @@ final class SpaceEditorPanel: FloatingPanelView, NSTextFieldDelegate {
         onClose?()
     }
 
+    /// Saves the name as it's typed. Emptied, the space has the name it came with again, not the last letter deleted.
     private func commitName() {
-        let name = nameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !name.isEmpty, name != Library.shared.space(spaceID)?.name {
-            Library.shared.renameSpace(spaceID, to: name)
-            edited = true
-            if let namedProfile {
-                Library.shared.renameProfile(namedProfile, after: name)
-                refreshProfiles()
-            }
+        guard nameField.stringValue != savedName else { return }
+        var name = nameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if name.isEmpty { name = before.name(ofSpace: spaceID) ?? "" }
+        guard !name.isEmpty, name != savedName, Library.shared.space(spaceID) != nil else { return }
+        savedName = name
+        edits.insert(.name)
+        Library.shared.renameSpace(spaceID, to: name)
+        if let namedProfile {
+            Library.shared.renameProfile(namedProfile, after: name)
+            refreshProfiles()
         }
+    }
+
+    /// Renamed elsewhere: the field shows the new name, unless it's emptied to type another or mid-word in an input
+    /// method, and closing neither puts the old one back nor undoes it. Nor does Esc take a new space away then.
+    private func takeName(_ name: String) {
+        let editor = nameField.currentEditor() as? NSTextView
+        if !nameField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, editor?.hasMarkedText() != true {
+            nameField.stringValue = name
+            editor?.selectedRange = NSRange(location: name.utf16.count, length: 0)
+        }
+        savedName = name
+        edits.remove(.name)
+        onCancel = nil
     }
 
     /// Use Default Colors, like its swatch (debug bridge).

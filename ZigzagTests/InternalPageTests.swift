@@ -81,6 +81,87 @@ struct InternalPageTests {
         }
     }
 
+    /// The space's color changes with History open, in front or in a space you've left: the page takes it at once, in
+    /// light and in dark (#1057).
+    @Test func anOpenPageTakesItsSpacesNewColor() async throws {
+        let (controller, done) = BookmarkStoreTests.window()
+        defer { done() }
+        let manager = controller.tabManager, home = manager.currentSpaceID
+        let tab = try #require(InternalPage.history.open(in: controller)), page = tab.ensureWebView()
+        func mark() async -> String { await (try? page.evaluateJavaScript("getComputedStyle(document.documentElement).getPropertyValue('--mark').trim()") as? String) ?? "" }
+        func becomes(_ test: (String) -> Bool) async -> String {
+            for _ in 0..<200 {
+                let now = await mark()
+                if test(now) { return now }
+                try? await Task.sleep(for: .milliseconds(25))
+            }
+            return await mark()
+        }
+        let first = await becomes { !$0.isEmpty }
+        #expect(!first.isEmpty)
+        // Neither is Zigzag's own blue, the wordmark's color in a sky or gray space.
+        let colors: [SpaceColor] = [.fern, .coral].filter { $0 != Library.shared.space(home)?.color }
+        Library.shared.setColor(try #require(colors.first), for: home)
+        let second = await becomes { $0 != first }
+        #expect(second != first)
+        manager.switchToSpace(Library.shared.addSpace(name: "Other", color: .ink).id)
+        Library.shared.setColor(.ink, for: home)
+        #expect(await becomes { $0 != second } != second)
+    }
+
+    /// Nothing can load a source tab's text again, so the tab keeps it: through Reload, sleep, Duplicate and ⇧⌘T, until
+    /// it goes to a real page.
+    @Test func aSourceTabKeepsItsText() async throws {
+        let server = try LocalPageServer { _, path in .html(path == "/next" ? "<title>Next</title><p>Next</p>" : "<title>Page</title><p id='mark'>Text</p>") }
+        let site = try await server.start()
+        defer { server.stop() }
+        let (controller, done) = BookmarkStoreTests.window()
+        defer { done() }
+        let manager = controller.tabManager
+        func waits(_ test: () async throws -> Bool) async throws -> Bool {
+            for _ in 0..<300 {
+                if try await test() { return true }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            return false
+        }
+        func shows(_ tab: Tab) async throws -> Bool {
+            try await waits { (try? await tab.webView?.evaluateJavaScript("document.body.textContent") as? String)?.contains("<p id=\"mark\">Text</p>") == true }
+        }
+        let item = NSMenuItem(title: "", action: #selector(BrowserWindowController.viewSource(_:)), keyEquivalent: "")
+        let page = manager.newTab(url: site)
+        #expect(try await waits { page.webView?.title == "Page" })
+        #expect(controller.validateMenuItem(item))
+        controller.viewSource(nil)
+        #expect(try await waits { manager.selectedTab !== page })
+        let source = try #require(manager.selectedTab)
+        #expect(try await shows(source))
+        #expect(!controller.validateMenuItem(item))
+
+        _ = try await source.webView?.evaluateJavaScript("document.body.textContent = ''; 0")
+        source.reload()
+        #expect(try await shows(source))
+
+        manager.select(page)
+        source.suspend(chosen: true)
+        #expect(try await waits { source.webView == nil })
+        manager.select(source)
+        #expect(try await shows(source))
+
+        controller.duplicate(source)
+        let copy = try #require(manager.selectedTab)
+        #expect(copy !== source)
+        #expect(try await shows(copy))
+
+        manager.close(copy)
+        let back = try #require(manager.reopenClosedTab(copy.id))
+        #expect(try await shows(back))
+
+        back.load(site.appending(path: "next"))
+        #expect(try await waits { back.webView?.title == "Next" })
+        #expect(back.writtenPage == nil)
+    }
+
     @Test func aPrivateWindowSendsHistoryToANormalOne() throws {
         let (normal, doneNormal) = BookmarkStoreTests.window()
         defer { doneNormal() }

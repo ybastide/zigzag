@@ -104,7 +104,7 @@ host are the update feed and a short list of ad blocking fixes, and if they went
 | **Downloads** | Send files of a type to a folder of their own, or open safe ones like PDFs once they're saved. Rules hand a link or a download to an app, a script or a download manager like aria2, asking you first, and can download the file first and hand over the saved file. See [docs/download-rules.md](docs/download-rules.md). |
 | **Automation** | AppleScript, Shortcuts and `osascript` can list and open tabs and read pages, written the way Safari and Chrome take them. See [docs/automation.md](docs/automation.md). |
 | **AI apps** | Off until you turn it on: AI apps on your Mac can use your tabs over MCP, never private windows or passwords. See [docs/automation.md](docs/automation.md#ai-apps-mcp). |
-| **Your data** | Turn on Sync with iCloud in Settings › General, and your spaces, profiles, pinned tabs, favorites and settings are the same on every Mac signed in to your iCloud. File › Export Your Data… saves your bookmarks as a standard HTML file any browser imports, and a full Zigzag backup you can restore on another Mac. |
+| **Your data** | Turn on Sync with iCloud in Settings › General, and your spaces, profiles, pinned tabs, favorites and settings are the same on every Mac signed in to your iCloud. File › Export Your Data… saves your pinned tabs and favorites as a standard HTML file any browser imports, and a full Zigzag backup, bookmarks included, you can restore on another Mac. |
 | **Languages** | English, Simplified Chinese, Traditional Chinese, Japanese, Korean, German, French, Italian, Spanish, Brazilian Portuguese, Russian, Dutch, Polish, and Turkish. |
 | **And** | Reader, PDF viewer, Handoff to your iPhone, iPad or other Mac, Capture of an area, a part of the page or the whole page (⇧⌘2), on-device translation, find on page that marks every match, a History menu with Recently Closed and the last seven days, a default page zoom, an address bar above the page if you'd rather have one, Picture in Picture, private windows, Web Inspector. |
 
@@ -116,6 +116,7 @@ It's my everyday browser, but Zigzag is young and you'll find bugs. Things Arc u
 - Space icons don't come over from Arc; pick them again in Zigzag. Space colors come over as the nearest Zigzag color.
 - No Easels or Notes, and Boosts are CSS only (Zap Element and Edit Style, no per-site scripts). No AI built into the browser: AI apps can use Zigzag over MCP only if you turn it on.
 - A few Chrome extension APIs aren't there yet: the tab groups API, the debugger API, Chrome's own Google account sign-in (`identity.getAuthToken`), and the old request-blocking webRequest. Proxy extensions can set a fixed HTTP, HTTPS or SOCKS5 proxy but not a PAC script, so FoxyProxy's Proxy by Patterns mode doesn't work. Add-ons from Firefox Add-ons don't update on their own; add a newer version from the store to replace one.
+- Sites can notify you only while they're open in a tab. Web Push, for notifications from a closed site, isn't supported yet.
 - EasyList and the other built-in blocking lists update with Zigzag, not on their own; only uBlock Origin's lists do.
 - macOS 15.4 or later only.
 
@@ -167,8 +168,7 @@ connections Zigzag makes on its own, apart from the pages you open:
   updates, which sends their IDs and versions to Google.
 - **Live folders.** A live folder checks its feed, site or GitHub list every 30 minutes (hourly in Low Power Mode),
   without cookies.
-- **Setup.** The welcome screens show a few site icons from Google's icon service and load Wikipedia's front page
-  as a preview.
+- **Setup.** The welcome screens show a few site icons from Google's icon service.
 - **iCloud sync.** Off until you turn on Sync with iCloud in Settings › General. Then your spaces, profiles' names,
   pinned tabs, folders, favorites, live folders' sources, the sites you chose for spaces and settings go to the
   private database of your own iCloud account, which only you can read; nothing goes to me. Open tabs, history,

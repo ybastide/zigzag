@@ -89,7 +89,7 @@ Cześć, jestem Zigao, uczeń liceum z Szanghaju. Codziennie korzystałem z Arc.
 | **Pobrane** | Wysyłaj pliki danego typu do osobnego folderu albo otwieraj bezpieczne, takie jak PDF-y, po zachowaniu. Reguły przekazują link lub pobranie do aplikacji, skryptu albo menedżera pobierania, takiego jak aria2, zawsze po zapytaniu. Zobacz [docs/download-rules.md](../../../docs/download-rules.md). |
 | **Automatyzacja** | AppleScript, Skróty i `osascript` mogą wyświetlać i otwierać karty oraz czytać strony, w sposób przyjęty w Safari i Chrome. Zobacz [docs/automation.md](../../../docs/automation.md). |
 | **Aplikacje AI** | Wyłączone, dopóki ich nie włączysz: aplikacje AI na twoim Macu mogą używać twoich kart przez MCP, nigdy okien prywatnych ani haseł. Zobacz [docs/automation.md](../../../docs/automation.md#ai-apps-mcp). |
-| **Twoje dane** | „Plik” › „Eksportuj dane…” zachowuje zakładki jako standardowy plik HTML, który zaimportuje każda przeglądarka, oraz pełną kopię zapasową Zigzag, którą można przywrócić na innym Macu. |
+| **Twoje dane** | „Plik” › „Eksportuj dane…” zachowuje przypięte karty i ulubione jako standardowy plik HTML, który zaimportuje każda przeglądarka, oraz pełną kopię zapasową Zigzag, razem z zakładkami, którą można przywrócić na innym Macu. |
 | **Języki** | Angielski, chiński uproszczony, chiński tradycyjny, japoński, koreański, niemiecki, francuski, włoski, hiszpański, portugalski brazylijski, rosyjski, niderlandzki, polski i turecki. |
 | **Oraz** | Czytnik, przeglądarka PDF, Handoff na iPhone'a, iPada lub innego Maca, przechwytywanie obszaru, fragmentu strony albo całej strony (⇧⌘2), tłumaczenie na urządzeniu, wyszukiwanie na stronie zaznaczające każde trafienie, menu „Historia” z pozycją „Ostatnio zamknięte” i ostatnimi siedmioma dniami, domyślne powiększenie strony, pasek adresu nad stroną, jeśli wolisz go mieć, Obraz w obrazie, okna prywatne, Inspektor WWW. |
 
@@ -101,6 +101,7 @@ To moja codzienna przeglądarka, ale Zigzag jest młody i znajdziesz w nim błę
 - Ikony przestrzeni nie przenoszą się z Arc; wybierz je ponownie w Zigzag. Kolory przestrzeni przenoszą się jako najbliższy kolor Zigzag.
 - Brak Easeli i Notatek, a Boosts to tylko CSS („Ukryj element” i „Edytuj styl”, bez skryptów dla witryn). Brak AI wbudowanego w przeglądarkę: aplikacje AI mogą używać Zigzag przez MCP tylko wtedy, gdy to włączysz.
 - Brakuje kilku API rozszerzeń Chrome: API grup kart, ustawień debuggera, logowania do konta Google w Chrome (`identity.getAuthToken`) oraz starego blokowania żądań webRequest. Rozszerzenia proxy mogą ustawić stały proxy HTTP, HTTPS lub SOCKS5, ale nie skrypt PAC, więc tryb Proxy by Patterns w FoxyProxy nie działa.
+- Witryny mogą wysyłać powiadomienia tylko wtedy, gdy są otwarte w karcie. Web Push, czyli powiadomienia z zamkniętej witryny, nie jest jeszcze obsługiwany.
 - EasyList i pozostałe wbudowane listy blokujące aktualizują się wraz z Zigzag, a nie same; tylko listy uBlock Origin aktualizują się same.
 - Tylko macOS 15.4 lub nowszy.
 
@@ -135,7 +136,7 @@ Bez konta, bez analityki, bez telemetrii. Nic o tym, jak przeglądasz, nie jest 
 - **Ikony witryn.** Ikony pochodzą z samych witryn, także dla przypiętych kart, ulubionych i zaimportowanych zakładek, których jeszcze nie otworzyłeś.
 - **Listy filtrów.** Przy uruchomieniu, a potem w miarę wygasania, co kilka godzin do raz na dzień, Zigzag pobiera listy filtrów uBlock Origin z własnych adresów uBlock Origin (GitHub Pages, Cloudflare Pages lub jsDelivr), a jego skryptlety z CDN Ghostery. Pobiera też krótką listę poprawek witryn Zigzag z zigzagbrowser.com. Żądania nie zawierają plików cookie ani niczego o tobie i twoim przeglądaniu.
 - **Rozszerzenia.** Instalacja pobiera rozszerzenie z Chrome Web Store. Przy uruchomieniu, najwyżej raz na dzień, Zigzag pyta sklep, czy twoje rozszerzenia mają aktualizacje, co wysyła Google ich identyfikatory i wersje.
-- **Konfiguracja.** Ekrany powitalne pokazują kilka ikon witryn z usługi ikon Google i wczytują stronę główną Wikipedii jako podgląd.
+- **Konfiguracja.** Ekrany powitalne pokazują kilka ikon witryn z usługi ikon Google.
 
 Tłumaczenie działa na twoim Macu, z użyciem tłumaczenia na urządzeniu od Apple. Ostrzeżenia o oszukańczych witrynach pochodzą z samego WebKit, tak samo jak w Safari. Hasła pozostają w Pęku kluczy na Macu i synchronizują się wyłącznie przez twój własny Pęk kluczy iCloud. „Pomoc” › „Zgłoś problem…” tworzy raport, który możesz najpierw przeczytać, a nic nie jest wysyłane, dopóki sam tego nie zrobisz. Lista haseł na Macu prowadzi niewielki dziennik swoich kroków w `~/Library/Logs/Zigzag/passwords.log`, nigdy z loginem ani witryną, i zostaje on na twoim Macu. Twoja karta Zigzag jest tworzona na twoim Macu z nazwy twojego konta i dnia pierwszego uruchomienia Zigzag, a jej obraz zawiera tylko to, co pokazuje karta.
 

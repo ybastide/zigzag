@@ -31,6 +31,19 @@ struct ShipFixesTests {
         #expect(!NewTabNote.shows(sidebarVisible: false, sidebarFloating: false, deskVisible: true))
     }
 
+    /// #272: a page's link opened behind it shows one, whatever the page passed along with the link.
+    @Test func aPagesLinkOpenedBehindShowsItsRow() throws {
+        let space = Library.shared.spaces[0].id
+        let manager = TabManager(spaceID: space)
+        defer { manager.invalidate() }
+        let tab = manager.newTab(url: URL(string: "about:blank"), spaceID: space)
+        let controller = BrowserWindowController(tabManager: manager, frame: NSRect(x: 100, y: 100, width: 900, height: 600))
+        defer { controller.window?.close() }
+        controller.root.sidebarVisible = false
+        controller.tab(tab, openURL: try #require(URL(string: "about:blank#behind")), disposition: .backgroundTab, by: tab.linkSender(wasClicked: true))
+        #expect(controller.newTabNote.isShowing)
+    }
+
     /// #272: WebKit's empty tab shows the site it's about to load; once the tab has a page, its own title, live.
     @Test func newTabRowFollowsTheTabsTitle() {
         let site = URL(string: "https://www.youtube.com/watch?v=1")!
@@ -473,6 +486,27 @@ struct BookmarkFolderTests {
         #expect(tab.readySnapshot?.width == 640)
         tab.packPicture()
         #expect(tab.readySnapshot == nil && tab.snapshot === packed, "the compressed one kept, not made again")
+    }
+
+    /// Packed after the tab overview showed it, a picture keeps the card's copy it had: none is drawn again for it.
+    @MainActor @Test func aPackedPictureKeepsItsCardsCopy() async throws {
+        let tab = Tab(url: nil, spaceID: UUID())
+        let picture = NSImage(cgImage: try screenful((1200, 800), seed: 5), size: NSSize(width: 600, height: 400))
+        tab.debugTakePicture(picture)
+        await withCheckedContinuation { done in ReadyPictures.prepare([picture], for: .card, in: nil) { done.resume() } }
+        let copy = try #require(ReadyPictures.copy(of: picture, for: .card))
+        tab.packPicture()
+        for _ in 0..<150 where tab.drawnPictureBytes > 0 { try await Task.sleep(for: .milliseconds(20)) }
+        let packed = try #require(tab.snapshot)
+        #expect(packed !== picture && ReadyPictures.copy(of: packed, for: .card) === copy)
+        // Let go when memory was short, it isn't made again by packing.
+        let next = NSImage(cgImage: try screenful((1200, 800), seed: 6), size: NSSize(width: 600, height: 400))
+        ReadyPictures.forget(packed)
+        tab.debugTakePicture(next)
+        tab.packPicture()
+        for _ in 0..<150 where tab.drawnPictureBytes > 0 { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(tab.snapshot !== next)
+        #expect(tab.snapshot.map { !ReadyPictures.isReady($0, for: .card) } == true)
     }
 
     /// Each space's chosen tab and the pages beside it keep their pictures drawn for a swipe; other tabs don't.
@@ -1343,6 +1377,132 @@ struct UpdateBackupTests {
         #expect(live == directory)
     }
 
+    /// A data folder with spaces and `profiles`' bookmarks.
+    private func makeRoot(bookmarks profiles: [UUID: BookmarkTree]) throws -> URL {
+        let root = try makeRoot()
+        try "spaces".write(to: root.appendingPathComponent("Library.json"), atomically: true, encoding: .utf8)
+        write(profiles, in: root)
+        return root
+    }
+
+    private func write(_ profiles: [UUID: BookmarkTree], in root: URL) {
+        JSONStore.saveVersioned(BookmarkStore.Stored(profiles: profiles.map { BookmarkStore.Stored.Profile(profile: $0.key, tree: $0.value) }),
+                                to: root.appendingPathComponent("Bookmarks.json"))
+    }
+
+    private func bookmarks(in root: URL) throws -> [UUID: BookmarkTree] {
+        let stored = try #require(JSONStore.decode(BookmarkStore.Stored.self, from: Data(contentsOf: root.appendingPathComponent("Bookmarks.json"))))
+        return Dictionary(uniqueKeysWithValues: stored.profiles.map { ($0.profile, $0.tree) })
+    }
+
+    private func restore(_ backup: URL, in root: URL) -> UpdateBackup.RestoreOutcome {
+        UpdateBackup.askToRestore(backup.lastPathComponent, in: root)
+        return UpdateBackup.restoreIfAsked(root: root)
+    }
+
+    /// Bookmarks lost since the update come back, and the ones made since stay.
+    @Test func aRestoreAddsBackMissingBookmarks() throws {
+        let work = UUID()
+        var then = BookmarkTree(), other = BookmarkTree()
+        let docs = BookmarkItem.folder("Docs"), guide = BookmarkStoreTests.page("guide", "Guide")
+        then.add(docs, to: then.bar)
+        then.add(guide, to: docs.id)
+        then.add(BookmarkStoreTests.page("news", "News"), to: then.bar)
+        other.add(BookmarkStoreTests.page("work", "Work"), to: other.bar)
+        let root = try makeRoot(bookmarks: [Profile.defaultID: then, work: other])
+        defer { try? FileManager.default.removeItem(at: root) }
+        let backup = try #require(UpdateBackup.make(from: "1.0.0", in: root))
+        #expect(try bookmarks(in: backup) == [Profile.defaultID: then, work: other])
+
+        var now = then
+        now.remove([guide.id])
+        now.add(BookmarkStoreTests.page("new", "New"), to: now.bar)
+        write([Profile.defaultID: now], in: root)
+        #expect(restore(backup, in: root) == .restored)
+
+        let after = try bookmarks(in: root), tree = try #require(after[Profile.defaultID])
+        #expect(tree.children(of: tree.bar).map(\.title) == ["Docs", "News", "New"])
+        #expect(tree.children(of: docs.id).map(\.title) == ["Guide"])
+        #expect(after[work] == other)
+    }
+
+    @Test func bookmarksThatCantBeReadComeBackFromTheBackup() throws {
+        var tree = BookmarkTree()
+        tree.add(BookmarkStoreTests.page("news", "News"), to: tree.bar)
+        for gone in [false, true] {
+            let root = try makeRoot(bookmarks: [Profile.defaultID: tree])
+            defer { try? FileManager.default.removeItem(at: root) }
+            let backup = try #require(UpdateBackup.make(from: "1.0.0", in: root))
+            let file = root.appendingPathComponent("Bookmarks.json")
+            if gone { try FileManager.default.removeItem(at: file) } else { try "cut sh".write(to: file, atomically: true, encoding: .utf8) }
+            #expect(restore(backup, in: root) == .restored)
+            #expect(try bookmarks(in: root) == [Profile.defaultID: tree])
+        }
+    }
+
+    /// A backup from before bookmarks were copied says nothing of them.
+    @Test func aBackupWithoutBookmarksLeavesTheOnesHere() throws {
+        var tree = BookmarkTree()
+        tree.add(BookmarkStoreTests.page("news", "News"), to: tree.bar)
+        let root = try makeRoot(bookmarks: [Profile.defaultID: tree])
+        defer { try? FileManager.default.removeItem(at: root) }
+        let backup = try #require(UpdateBackup.make(from: "1.0.0", in: root))
+        try FileManager.default.removeItem(at: backup.appendingPathComponent("Bookmarks.json"))
+        #expect(restore(backup, in: root) == .restored)
+        #expect(try bookmarks(in: root) == [Profile.defaultID: tree])
+    }
+
+    /// Spaces and history are still backed up when the bookmarks can't be copied.
+    @Test func bookmarksThatCantBeCopiedDontCostTheBackup() throws {
+        let root = try makeRoot(bookmarks: [Profile.defaultID: BookmarkTree()])
+        let file = root.appendingPathComponent("Bookmarks.json")
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path)
+        let backup = try #require(UpdateBackup.make(from: "1.0.0", in: root))
+        #expect(read(backup.appendingPathComponent("Library.json")) == "spaces")
+        #expect(!FileManager.default.fileExists(atPath: backup.appendingPathComponent("Bookmarks.json").path))
+    }
+
+    /// Bookmarks in the backup that can't be read are said, and today's stay.
+    @Test func aBackupsDamagedBookmarksAreSaid() throws {
+        var tree = BookmarkTree()
+        tree.add(BookmarkStoreTests.page("news", "News"), to: tree.bar)
+        let root = try makeRoot(bookmarks: [Profile.defaultID: tree])
+        defer { try? FileManager.default.removeItem(at: root) }
+        let backup = try #require(UpdateBackup.make(from: "1.0.0", in: root))
+        try "cut sh".write(to: backup.appendingPathComponent("Bookmarks.json"), atomically: true, encoding: .utf8)
+        try "now".write(to: root.appendingPathComponent("Library.json"), atomically: true, encoding: .utf8)
+        #expect(restore(backup, in: root) == .partlyRestored)
+        #expect(read(root.appendingPathComponent("Library.json")) == "spaces")
+        #expect(try bookmarks(in: root) == [Profile.defaultID: tree])
+    }
+
+    @Test func aRemovedProfilesBookmarksGoFromTheBackups() throws {
+        let gone = UUID()
+        var tree = BookmarkTree(), other = BookmarkTree()
+        tree.add(BookmarkStoreTests.page("news", "News"), to: tree.bar)
+        other.add(BookmarkStoreTests.page("gone", "Gone"), to: other.bar)
+        let root = try makeRoot(bookmarks: [Profile.defaultID: tree, gone: other])
+        defer { try? FileManager.default.removeItem(at: root) }
+        let backup = try #require(UpdateBackup.make(from: "1.0.0", in: root))
+        #expect(UpdateBackup.forget(profile: gone, in: root))
+        #expect(try bookmarks(in: backup) == [Profile.defaultID: tree])
+    }
+
+    /// Bookmarks damaged before the update don't leave a removal waiting at every launch.
+    @Test func aDamagedCopyOfTheBookmarksGoesWithTheProfile() throws {
+        for damaged in ["cut sh", "[]"] {
+            let root = try makeRoot(bookmarks: [:])
+            defer { try? FileManager.default.removeItem(at: root) }
+            try damaged.write(to: root.appendingPathComponent("Bookmarks.json"), atomically: true, encoding: .utf8)
+            let backup = try #require(UpdateBackup.make(from: "1.0.0", in: root))
+            #expect(UpdateBackup.forget(profile: UUID(), in: root))
+            #expect(!FileManager.default.fileExists(atPath: backup.appendingPathComponent("Bookmarks.json").path))
+            #expect(read(backup.appendingPathComponent("Library.json")) == "spaces")
+            #expect(read(root.appendingPathComponent("Bookmarks.json")) == damaged)
+        }
+    }
+
     /// `forget` reports when a backup can't be changed, so the caller keeps the removal pending instead of
     /// clearing the record while the profile is still in a backup.
     @Test func forgetReportsABackupThatCannotBeChanged() throws {
@@ -1713,12 +1873,18 @@ struct PreviousAppTests {
         defer { try? manager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: backups.path); try? manager.removeItem(at: root) }
         try makeBackup("2026-12-07T18-52-00Z 1.0.0-beta.11", in: root)
         try manager.setAttributes([.posixPermissions: 0o555], ofItemAtPath: backups.path)
+        let confirmed = AppDelegate.quitConfirmed
+        defer { AppDelegate.quitConfirmed = confirmed }
+        _ = UpdateRelaunch.take()
         var restarted = false
-        #expect(!UpdateBackup.restoreLatestAndRelaunch(in: root) { restarted = true })
+        #expect(!UpdateBackup.restoreLatestAndRelaunch(in: root) { _ in restarted = true })
         #expect(!restarted)
+        #expect(UpdateRelaunch.take() == nil)
         try manager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: backups.path)
-        #expect(UpdateBackup.restoreLatestAndRelaunch(in: root) { restarted = true })
+        #expect(UpdateBackup.restoreLatestAndRelaunch(in: root) { _ in restarted = true })
         #expect(restarted)
+        // The next launch shows the restored windows, whatever is open now.
+        #expect(UpdateRelaunch.take()?.browserWindowsOpen == true)
     }
 
     @Test func goingBackNeedsRoomForTheDataAndTheCopy() throws {

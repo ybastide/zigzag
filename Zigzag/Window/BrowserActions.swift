@@ -33,7 +33,7 @@ extension BrowserWindowController: NSMenuItemValidation {
         root.bringTopBarDown()
         if editsWidenedAddress() { return }
         // With neither the bar nor the sidebar showing the address, a split pane's own strip has it (#733).
-        if !root.chromeBarShown, !(root.chromeSidebarShown && !root.isSidebarFloatingVisible), root.tiles != nil,
+        if !root.chromeBarShown, !root.showsWholeSidebar, root.tiles != nil,
            let card = root.paneCards.first(where: \.isFocusedPane), card.showsHeader, !card.liftsHeader, !card.header.address.isHidden {
             card.revealStripFromKey()
             commandBar.show(mode: .editCurrent, anchor: card.header.address)
@@ -51,16 +51,17 @@ extension BrowserWindowController: NSMenuItemValidation {
             preview.closeSourceTab(sender)
             return
         }
-        if inPageMini.closeShown(asking: true) { return }
         if commandBar.isVisible { commandBar.dismiss(); return }
+        if inPageMini.closeShown(asking: true) { return }
         // On the desk, the card you're on.
         if desk.isVisible { desk.closeFocused(); return }
         // Rows picked in the sidebar, with the keys still there: all of them, as one step.
         if sidebar.list.marksHaveFocus { closeMarked(sidebar.list.marked); return }
         guard let tab = selectedTab else {
             // An empty space in a window that still has tabs in other spaces: closing the window would take those
-            // too, so ⌘W stops here. With nothing open anywhere, it closes the window as on any Mac.
-            if tabManager.allTabs.contains(where: { $0.bookmarkID == nil }) { AlertSound.beep(); return }
+            // too, so ⌘W stops here. With nothing open anywhere, or another window keeping them, it closes the window
+            // as on any Mac.
+            if tabManager.isLastView, tabManager.allTabs.contains(where: { $0.bookmarkID == nil }) { AlertSound.beep(); return }
             window?.performClose(sender)
             return
         }
@@ -106,7 +107,7 @@ extension BrowserWindowController: NSMenuItemValidation {
     @objc func openDocument(_ sender: Any?) {
         guard let window else { return }
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.html, .pdf, .webArchive, .image, .plainText, .svg]
+        panel.allowedContentTypes = FilePages.openableTypes
         panel.beginSheetModal(for: window) { [weak self] response in
             guard response == .OK, let url = panel.url else { return }
             self?.tabManager.newTab(url: url)
@@ -120,25 +121,25 @@ extension BrowserWindowController: NSMenuItemValidation {
     }
 
     @objc func exportAsPDF(_ sender: Any?) {
-        guard let webView = printableWebView, let window, let tab = selectedTab else { return }
+        guard let webView = printableWebView, let window, let tab = selectedTab, webView !== selectedWebView || PagePrinting.canPrint(tab) else { return }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.pdf]
         let title = webView === selectedWebView ? tab.displayTitle : (webView.title ?? tab.displayTitle)
         panel.nameFieldStringValue = title.replacingOccurrences(of: "/", with: "-") + ".pdf"
         panel.beginSheetModal(for: window) { [weak self] response in
             guard let self, response == .OK, let url = panel.url else { return }
-            // Paged like a printout (Letter or A4, whichever this Mac uses), not one endless strip.
-            let info = NSPrintInfo.shared.copy() as! NSPrintInfo
-            info.jobDisposition = .save
-            info.dictionary()[NSPrintInfo.AttributeKey.jobSavingURL] = url
-            info.horizontalPagination = .fit
-            info.verticalPagination = .automatic
-            info.isHorizontallyCentered = false
-            let operation = webView.printOperation(with: info)
-            operation.view?.frame = webView.bounds
+            let info = PagePrinting.savingInfo(to: url)
+            let operation: NSPrintOperation
+            if webView === selectedWebView, tab === selectedTab {
+                guard let page = PagePrinting.operation(for: tab, info: info) else { return }
+                operation = page
+            } else {
+                operation = webView.printOperation(with: info)
+                operation.view?.frame = webView.bounds
+            }
             operation.showsPrintPanel = false
             operation.showsProgressPanel = false
-            operation.runModal(for: window, delegate: self, didRun: #selector(self.exported(_:success:contextInfo:)), contextInfo: nil)
+            PagePrinting.run(operation, for: window) { [weak self] in self?.exported($0) }
         }
     }
 
@@ -147,59 +148,88 @@ extension BrowserWindowController: NSMenuItemValidation {
         capture.toggle()
     }
 
-    @objc private func exported(_ operation: NSPrintOperation, success: Bool, contextInfo: UnsafeMutableRawPointer?) {
+    private func exported(_ success: Bool) {
         Toast.show(success ? String(localized: "Exported as PDF", comment: "Toast after the page is exported as a PDF.") : String(localized: "Couldn’t export the PDF", comment: "Toast when exporting the page as a PDF fails."),
                     symbol: success ? "doc.richtext" : "exclamationmark.triangle", in: self)
     }
 
     /// File › Share…: the page's address and title to Messages, Mail, AirDrop, Notes and the rest, from the address bar.
     @objc func sharePage(_ sender: Any?) {
-        guard let tab = selectedTab, let url = tab.url else { return }
+        guard let tab = selectedTab, let url = tab.shownURL else { return }
         // From the address bar, or the top of the page with the sidebar hidden, which stays hidden.
         let anchor = addressAnchor
         let picker = NSSharingServicePicker(items: [CleanLink.clean(url) as NSURL])
         picker.show(relativeTo: anchor.rect, of: anchor.view, preferredEdge: .maxY)
     }
 
-    /// File › Save Page As…: the page as a web archive, pictures and all, that opens offline; a PDF or picture open in
-    /// the tab is saved as itself.
+    /// File › Save Page As…: the page as a web archive, pictures and all, that opens offline; a PDF, picture, video,
+    /// sound or text open in the tab is saved as itself.
     @objc func savePageAs(_ sender: Any?) {
         if let pdf = selectedTab?.pdfViewer { pdf.save(); return }
-        // A document in Quick Look: one from the web downloads; one on your Mac is already a file.
+        // A document in Quick Look: one from the web downloads, one on your Mac is copied.
         if let document = selectedTab?.quickLookViewer {
-            if !document.source.isFileURL { document.download() }
+            if document.source.isFileURL { save(.file(document.source, name: document.source.lastPathComponent), of: nil) } else { document.download() }
             return
         }
-        guard let webView = selectedWebView, let window, let tab = selectedTab, let url = tab.url else { return }
-        let ext = url.pathExtension.lowercased()
-        let isFile = tab.showsPDF || ["pdf", "png", "jpg", "jpeg", "gif", "webp", "svg", "mp4", "mov", "txt"].contains(ext)
+        guard let webView = selectedWebView, let tab = selectedTab, let url = tab.url else { return }
+        if tab.showsPDF { save(.choice(for: url, type: "application/pdf", title: tab.displayTitle), of: webView); return }
+        // What the page is, not what its address ends in. A page too busy to say goes by its address.
+        var isAnswered = false
+        let answer = { [weak self, weak tab, weak webView] (type: String?) in
+            guard !isAnswered else { return }
+            isAnswered = true
+            guard let self, let tab, let webView, self.selectedTab === tab, tab.webView === webView, tab.url == url else { return }
+            self.save(.choice(for: url, type: type, title: tab.displayTitle), of: webView)
+        }
+        webView.runOwnScript(Tab.pdfCheckScript) { result in
+            MainActor.assumeIsolated { answer((try? result.get()) as? String) }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { MainActor.assumeIsolated { answer(nil) } }
+    }
+
+    private func save(_ choice: PageSave, of webView: WKWebView?) {
+        guard let window, window.attachedSheet == nil else { return }
         let panel = NSSavePanel()
-        let name = tab.displayTitle.replacingOccurrences(of: "/", with: "-")
-        if isFile {
-            // A PDF at an address without its file name is still saved as a PDF.
-            let file = url.lastPathComponent
-            panel.nameFieldStringValue = tab.showsPDF && !file.lowercased().hasSuffix(".pdf") ? name + ".pdf" : file
-        } else {
+        switch choice {
+        case .archive(let name):
             panel.allowedContentTypes = [.webArchive]
-            panel.nameFieldStringValue = name + ".webarchive"
+            panel.nameFieldStringValue = name
+        case .file(_, let name):
+            panel.nameFieldStringValue = name
         }
         panel.beginSheetModal(for: window) { [weak self] response in
             guard let self, response == .OK, let destination = panel.url else { return }
-            if isFile {
-                // Downloaded again with the page's own cookies, so a signed-in PDF saves too.
-                webView.startDownload(using: URLRequest(url: url)) { download in
-                    DownloadManager.shared.track(download, window: window, saveTo: destination)
+            self.save(choice, of: webView, to: destination)
+        }
+    }
+
+    func save(_ choice: PageSave, of webView: WKWebView?, to destination: URL) {
+        let failed = { [weak self] (error: Error) in
+            guard let self else { return }
+            Toast.show(SaveFailure.message(String(localized: "Couldn’t save the page", comment: "Toast when saving the page fails; a reason may follow as its own sentence."), error), symbol: "exclamationmark.triangle", duration: 4, in: self)
+        }
+        if case .file(let source, _) = choice {
+            if source.isFileURL {
+                // Off the main thread: a video can be big.
+                Task { @MainActor in
+                    do { try await Task.detached { try PageSave.copy(source, to: destination) }.value } catch { failed(error) }
                 }
                 return
             }
-            webView.createWebArchiveData { result in
-                MainActor.assumeIsolated {
-                    do {
-                        try result.get().write(to: destination)
-                        Toast.show(String(localized: "Page saved", comment: "Toast after File › Save Page As saves the page."), symbol: "square.and.arrow.down", in: self)
-                    } catch {
-                        Toast.show(SaveFailure.message(String(localized: "Couldn’t save the page", comment: "Toast when saving the page fails; a reason may follow as its own sentence."), error), symbol: "exclamationmark.triangle", duration: 4, in: self)
-                    }
+            // Downloaded again with the page's own cookies, so a signed-in PDF saves too.
+            webView?.startDownload(using: URLRequest(url: source)) { [weak self] download in
+                DownloadManager.shared.track(download, window: self?.window, saveTo: destination)
+            }
+            return
+        }
+        webView?.createWebArchiveData { [weak self] result in
+            MainActor.assumeIsolated {
+                do {
+                    try result.get().write(to: destination, options: .atomic)
+                    guard let self else { return }
+                    Toast.show(String(localized: "Page saved", comment: "Toast after File › Save Page As saves the page."), symbol: "square.and.arrow.down", in: self)
+                } catch {
+                    failed(error)
                 }
             }
         }
@@ -222,27 +252,24 @@ extension BrowserWindowController: NSMenuItemValidation {
     @objc func showFindBar(_ sender: Any?) {
         if let webView = selectedWebView, HistoryPage.isHistory(webView.url) { HistoryPage.focusSearch(in: webView); return }
         if let webView = selectedWebView, BookmarksPage.isBookmarks(webView.url) { BookmarksPage.focusSearch(in: webView); return }
+        if let webView = selectedWebView, ArchivePage.isArchive(webView.url) { ArchivePage.focusSearch(in: webView); return }
         if let settings = selectedTab?.settingsView { settings.showFindBar(sender); return }
+        guard findsText else { return }
+        // A window of its own, it would cover the bar.
+        linkPreview?.dismiss()
         findBar.toggle()
     }
     @objc func findNextMatch(_ sender: Any?) { findBar.next(backwards: false) }
     @objc func findPreviousMatch(_ sender: Any?) { findBar.next(backwards: true) }
-    @objc func useSelectionForFind(_ sender: Any?) {
-        selectedWebView?.runOwnScript("window.getSelection().toString()") { [weak self] answer in
-            let result = try? answer.get()
-            MainActor.assumeIsolated {
-                guard let text = result as? String, !text.isEmpty else { return }
-                self?.findBar.show(query: text)
-            }
-        }
-    }
+    @objc func useSelectionForFind(_ sender: Any?) { findBar.findSelection() }
 
     /// Edit › Find › Jump to Selection: the page scrolls back to what's selected on it, as in Safari.
     @objc func jumpToSelection(_ sender: Any?) {
+        if let pdf = findablePDF { pdf.pdfView.revealSelection(); return }
         let script = "(() => { const s = getSelection(); if (!s || s.rangeCount === 0 || s.isCollapsed) return false;"
             + " const node = s.getRangeAt(0).startContainer; const el = node.nodeType === 1 ? node : node.parentElement;"
             + " if (el) el.scrollIntoView({ block: 'center', behavior: 'smooth' }); return true; })()"
-        selectedWebView?.runOwnScript(script)
+        findableWebView?.runOwnScript(script)
     }
 
     // MARK: View
@@ -305,12 +332,17 @@ extension BrowserWindowController: NSMenuItemValidation {
         if zoomReader(0) { return }
         if selectedTab?.zoomPDF(0) == true { return }
         if selectedTab?.quickLookViewer != nil { setZoom(1); return }
+        guard shownZoom != nil else { return }
         setZoom(ZoomLevels.defaultZoom)
         selectedWebView?.magnification = 1
     }
 
+    /// Whether Find has anything to search: not in a document drawn as rich text or out of process.
+    private var findsText: Bool { selectedTab?.quickLookViewer.map { $0.searchedPage != nil } ?? true }
+
     /// The zoom ⌘+ and ⌘− step from: a Quick Look document's, else the page's; nil when nothing zooms.
     private var shownZoom: CGFloat? {
+        if selectedTab?.settingsView != nil { return nil }
         if let document = selectedTab?.quickLookViewer { return document.zooms ? document.zoom : nil }
         return selectedWebView?.pageZoom
     }
@@ -426,6 +458,12 @@ extension BrowserWindowController: NSMenuItemValidation {
     /// One of the listed sizes (Settings › Developer), from Page Size’s menu above the page.
     func setPageSize(_ size: CGSize) { if !selectedIsInSplit { chooseForDevelopment { $0.size = size } } }
 
+    /// One side of `tab`'s page, typed into the size above it, whichever tab you're on by now.
+    func setPageSide(width: Int? = nil, height: Int? = nil, of tab: Tab) {
+        guard tab.isDevelopment, tabManager.split(for: tab) == nil, let size = tab.developer.size else { return }
+        tab.developer.size = PageSizeInput.size(size, width: width, height: height)
+    }
+
     /// A choice made with the developer tools for the tab you're on, which is the tab's alone (`DeveloperState`).
     private func chooseForDevelopment(_ change: (inout DeveloperState) -> Void) {
         guard let tab = selectedTab, tab.isDevelopment else { return }
@@ -457,18 +495,28 @@ extension BrowserWindowController: NSMenuItemValidation {
     }
 
     @objc func viewSource(_ sender: Any?) {
-        guard let url = selectedTab?.url, url.scheme?.hasPrefix("http") == true else { return }
+        guard let tab = selectedTab, let url = tab.url, Self.hasSource(tab) else { return }
         selectedWebView?.runOwnScript("document.documentElement.outerHTML") { [weak self] answer in
             let result = try? answer.get()
             MainActor.assumeIsolated {
                 guard let html = result as? String, let self else { return }
-                let escaped = html.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;")
-                let page = "<!doctype html><meta charset=utf-8><title>\(String(localized: "Source of \(url.host() ?? "")", comment: "Title of the tab that shows a page's HTML source. The host is the site's, like example.com."))</title><style>:root{color-scheme:light dark}body{margin:16px;font:12px ui-monospace,monospace;white-space:pre-wrap;word-break:break-all}</style>\(escaped)"
-                let tab = self.tabManager.newTab(url: nil, title: url.host().map { String(localized: "Source of \($0)", comment: "Title of the tab that shows a page's HTML source. The host is the site's, like example.com.") }
-                                                         ?? String(localized: "Source of page", comment: "Title of the tab that shows a page's HTML source, for a page with no host."))
-                tab.ensureWebView().loadHTMLString(page, baseURL: nil)
+                func escaped(_ text: String) -> String { text.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;") }
+                let title = (url.isFileURL ? url.lastPathComponent : url.host()).map { String(localized: "Source of \($0)", comment: "Title of the tab that shows a page's HTML source. The host is the site's, like example.com.") }
+                    ?? String(localized: "Source of page", comment: "Title of the tab that shows a page's HTML source, for a page with no host.")
+                let page = "<!doctype html><meta charset=utf-8><title>\(escaped(title))</title><style>:root{color-scheme:light dark}body{margin:16px;font:12px ui-monospace,monospace;white-space:pre-wrap;word-break:break-all}</style>\(escaped(html))"
+                self.showWritten(page, in: self.tabManager.newTab(url: nil, title: title))
             }
         }
+    }
+
+    /// Only a page from a site or an HTML file has a source: Settings, a PDF or a document in its viewer has none.
+    private static func hasSource(_ tab: Tab) -> Bool {
+        ["http", "https", "file"].contains(tab.url?.scheme?.lowercased() ?? "") && tab.pdfViewer == nil && tab.quickLookViewer == nil
+    }
+
+    private func showWritten(_ page: String, in tab: Tab) {
+        tab.writtenPage = page
+        if tab.webView == nil { tab.ensureWebView() } else { tab.reload() }
     }
 
     @objc func toggleDeskView(_ sender: Any?) { desk.toggle() }
@@ -771,7 +819,7 @@ extension BrowserWindowController: NSMenuItemValidation {
         if let shown = tabManager.selectedTab { refreshSavedState(of: shown) }
     }
 
-    /// Saves a page to a place as one ⌘Z, and remembers where in the space it was filed, for the picker to open on.
+    /// Saves a page to a place as one ⌘Z.
     @discardableResult
     func save(_ page: SavePath.Page, to place: SavePath.Place, named name: String? = nil) -> Bool {
         guard !tabManager.isPrivate else { return false }
@@ -781,7 +829,6 @@ extension BrowserWindowController: NSMenuItemValidation {
         }
         guard saved else { return false }
         Tutorial.complete("pin")
-        SavePath.remember(place)
         return true
     }
 
@@ -930,15 +977,19 @@ extension BrowserWindowController: NSMenuItemValidation {
         duplicate(tab)
     }
 
-    /// A copy of a tab, with its back and forward history, opened next to it.
+    /// A copy of a tab, with its back and forward history, opened next to it. An extension's own page comes without its
+    /// history, as it does after a relaunch: its web view is made for the address.
     func duplicate(_ tab: Tab) {
-        let copy = tabManager.newTab(url: nil, title: tab.displayTitle)
-        if let state = tab.interactionStateForSaving {
+        let copy = tabManager.newTab(url: nil, spaceID: tab.bookmarkID == nil ? tab.spaceID : nil, beside: tab, title: tab.displayTitle)
+        if let written = tab.writtenPage {
+            showWritten(written, in: copy)
+        } else if let state = tab.interactionStateForSaving, !Tab.isExtensionPage(tab.url) {
             copy.restoreState(state)
         } else if let url = tab.url {
             copy.load(url)
         }
     }
+
     @objc func suspendPage(_ sender: Any?) {
         guard let tab = selectedTab else { return }
         suspendWithToast([tab])
@@ -1009,32 +1060,18 @@ extension BrowserWindowController: NSMenuItemValidation {
     @objc func newSpace(_ sender: Any?) {
         // Spaces are kept for good; a private window keeps nothing.
         guard !tabManager.isPrivate else { return }
-        var created: SpaceInfo?
-        let own = Library.newSpacesGetOwnProfile
-        libraryChange(String(localized: "New Space", comment: "Undo action name, shown in the Edit menu as Undo New Space.")) {
-            created = Library.shared.addSpace(profile: tabManager.profile.id, ownProfile: own)
-        }
-        guard let space = created else { return }
-        // Its own profile when Settings › Spaces gives new spaces one (#291).
-        let madeProfile = own ? Library.shared.profileID(ofSpace: space.id) : nil
+        let made = NewSpace(on: tabManager.profile.id, undoneIn: self)
         let previous = tabManager.currentSpaceID
         // Into the new space first: that move isn't the guide's "go back" step, which only starts once this one counts.
-        tabManager.switchToSpace(space.id)
+        tabManager.switchToSpace(made.space.id)
         Tutorial.complete("space")
         // At the button or menu row it came from; from the menu bar or command bar, beside the space's name.
         openSpaceEditor(tabManager.currentSpaceID, anchor: sender as? NSView)
-        if let madeProfile { SpaceEditorPanel.current?.follow(madeProfile: madeProfile) }
-        // Esc while naming it: never mind. Back where you were, without the space, and the guide still asks for one.
+        if let profile = made.ownProfile { SpaceEditorPanel.current?.follow(madeProfile: profile) }
+        // Esc while naming it: never mind. Back where you were, without the space.
         SpaceEditorPanel.current?.onCancel = { [weak self] in
-            guard let self, Library.shared.space(space.id) != nil else { return }
-            Tutorial.undo("space")
-            if Library.shared.space(previous) != nil { tabManager.switchToSpace(previous) }
-            // Nothing was in it yet, so there's nothing for ⌘Z to bring back.
-            Library.shared.removeSpace(space.id)
-            // Remove the profile made for it too, unless another space uses it.
-            if let madeProfile, madeProfile != Profile.defaultID, Library.shared.spaces(in: madeProfile).isEmpty {
-                Task { await Profiles.shared.remove(madeProfile) }
-            }
+            guard let self else { return }
+            made.callOff { if Library.shared.space(previous) != nil { self.tabManager.switchToSpace(previous) } }
         }
     }
     @objc func renameSpace(_ sender: Any?) {
@@ -1066,16 +1103,23 @@ extension BrowserWindowController: NSMenuItemValidation {
         case #selector(goBack(_:)): return tab?.canGoBackOrReturn ?? false
         case #selector(goForward(_:)): return tab?.canGoForward ?? false
         case #selector(takePageScreenshot(_:)): return capture.isActive || capture.canBegin
-        case #selector(reloadPage(_:)), #selector(reloadPageFromOrigin(_:)), #selector(copyPageURL(_:)), #selector(copyPageURLAsMarkdown(_:)),
-             #selector(printPage(_:)), #selector(exportAsPDF(_:)), #selector(showFindBar(_:)), #selector(showWebInspector(_:)), #selector(showJavaScriptConsole(_:)), #selector(inspectElement(_:)),
-             #selector(viewSource(_:)), #selector(duplicateTab(_:)),
-             #selector(useSelectionForFind(_:)), #selector(jumpToSelection(_:)):
+        case #selector(copyPageURL(_:)), #selector(copyPageURLAsMarkdown(_:)), #selector(useSelectionForFind(_:)), #selector(jumpToSelection(_:)):
+            // Not on an empty tab, with no page to take them.
+            return tab?.url != nil
+        case #selector(printPage(_:)), #selector(exportAsPDF(_:)):
+            // Reader's article prints whatever is under it.
+            return tab.map { printableWebView !== selectedWebView || PagePrinting.canPrint($0) } ?? false
+        case #selector(showFindBar(_:)): return tab != nil && findsText
+        case #selector(reloadPage(_:)), #selector(reloadPageFromOrigin(_:)), #selector(showWebInspector(_:)), #selector(showJavaScriptConsole(_:)), #selector(inspectElement(_:)),
+             #selector(duplicateTab(_:)):
             return tab != nil
+        case #selector(viewSource(_:)): return tab.map(Self.hasSource) ?? false
         case #selector(zoomIn(_:)), #selector(zoomOut(_:)), #selector(actualSize(_:)):
-            // A document Quick Look draws out of process zooms only by its own pinch.
-            return tab != nil && tab?.quickLookViewer?.zooms != false
+            // A document Quick Look draws out of process zooms only by its own pinch, and Settings not at all.
+            return tab != nil && tab?.settingsView == nil && tab?.quickLookViewer?.zooms != false
         case #selector(findNextMatch(_:)), #selector(findPreviousMatch(_:)):
-            return tab != nil && findBar.hasQuery
+            // Settings finds in its own field.
+            return tab != nil && findBar.hasQuery && tab?.settingsView == nil && findsText
         case #selector(stopLoading(_:)): return tab?.isLoading ?? false
         case #selector(suspendPage(_:)): return tab.map(tabManager.maySuspend) ?? false
         case #selector(newSplitView(_:)): return (commandBar.isVisible && commandBar.mode == .split) || tab.map(tabManager.takesNewSplit) == true
@@ -1236,11 +1280,14 @@ enum ZoomLevels {
         return steps.contains { abs($0 - zoom) < 0.001 } ? CGFloat(zoom) : 1
     }
 
-    /// Open pages at the old default switch now to the new one. Manually zoomed pages keep their zoom.
+    /// Open pages at the old default switch now to the new one, in installed apps' windows and Minis too. Manually
+    /// zoomed pages keep their zoom, and so does a Mini's section, whose zoom is its layout's.
     static func defaultZoomChanged(from old: CGFloat) {
         let new = defaultZoom
         guard abs(new - old) >= 0.001 else { return }
-        for tab in WindowManager.shared.everyOpenTab {
+        let tabs = WindowManager.shared.everyOpenTab + WebAppWindowController.all.map(\.tab)
+            + MiniWindowController.all.filter { $0.section == nil }.map(\.tab)
+        for tab in tabs {
             guard let webView = tab.webView, let url = tab.url, !hasOwnZoom(url),
                   abs(webView.pageZoom - old) < 0.001 else { continue }
             webView.pageZoom = new

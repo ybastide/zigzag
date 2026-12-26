@@ -65,12 +65,17 @@ enum Shortcuts {
         return result
     }
 
+    /// A menu item writes ⌫ as U+0008, and a press of it types U+007F, which is ⌦ to a menu item.
+    private static let menuDelete = "\u{8}", typedDelete = "\u{7F}"
+
+    /// The item's keys, as a press types them.
     static func combo(of item: NSMenuItem) -> Combo {
-        Combo(key: item.keyEquivalent, modifiers: item.keyEquivalentModifierMask.intersection(.deviceIndependentFlagsMask).rawValue)
+        Combo(key: item.keyEquivalent == menuDelete ? typedDelete : item.keyEquivalent,
+              modifiers: item.keyEquivalentModifierMask.intersection(.deviceIndependentFlagsMask).rawValue)
     }
 
     private static func write(_ combo: Combo, to item: NSMenuItem) {
-        item.keyEquivalent = combo.key
+        item.keyEquivalent = combo.key == typedDelete ? menuDelete : combo.key
         item.keyEquivalentModifierMask = combo.flags
     }
 
@@ -132,9 +137,15 @@ enum Shortcuts {
     /// a key you changed is the same there.
     static func applySaved(to menu: NSMenu) {
         let saved = overrides
+        // A pop-up's Close Window there is hidden, but the keys are still that item's.
+        let closeWindow = #selector(NSWindow.performClose(_:))
         func walk(_ menu: NSMenu) {
             for item in menu.items {
-                if let sub = item.submenu { walk(sub) } else if let id = id(item), let combo = saved[id] { write(combo, to: item) }
+                if let sub = item.submenu {
+                    walk(sub)
+                } else if let id = id(item) ?? (item.action == closeWindow ? NSStringFromSelector(closeWindow) + "#0" : nil), let combo = saved[id] {
+                    write(combo, to: item)
+                }
             }
         }
         walk(menu)
@@ -162,12 +173,14 @@ enum Shortcuts {
         return saved != defaults[id]
     }
 
-    /// A fixed shortcut Zigzag keeps for itself (⌘1–9 for tabs, ⌃1–9 for spaces, ⌘= beside ⌘+, the Vim keys while
+    /// A fixed shortcut Zigzag keeps for itself (⌘1–9 for tabs, ⌃1–9 for spaces, ⌘= beside ⌘+, ⌃Tab, the Vim keys while
     /// they're on): its title, if
     /// these keys are one. They can't be given to anything else, or one of the two would silently stop working.
     static func reserved(_ combo: Combo, in menu: NSMenu? = NSApp.mainMenu) -> String? {
         guard !combo.key.isEmpty else { return nil }
         if VimKeys.isOn, VimKeys.combos.contains(combo), item(for: combo, in: menu) == nil { return VimKeys.title }
+        // The tab switcher takes Tab (U+0019 with ⇧) before the menu bar whenever ⌃ is held.
+        if combo.flags.contains(.control), ["\t", "\u{19}"].contains(combo.key) { return TabSwitcher.order.title }
         func walk(_ menu: NSMenu) -> String? {
             for item in menu.items {
                 if let sub = item.submenu, let found = walk(sub) { return found }
@@ -197,16 +210,14 @@ enum Shortcuts {
         return allItems.first { $0 !== item && Self.combo(of: $0) == combo }
     }
 
-    /// Gives `item` these keys. If another item had them, it loses them, and is returned so the change can be said.
+    /// Gives `item` the keys pressed, in any of their `spellings`. If another item had them, it loses them, and is
+    /// returned so the change can be said.
     @discardableResult
-    static func set(_ combo: Combo, for item: NSMenuItem) -> NSMenuItem? {
+    static func set(_ spellings: [Combo], for item: NSMenuItem) -> NSMenuItem? {
         guard let id = id(item) else { return nil }
         var saved = overrides
-        let previous = owner(of: combo, besides: item)
-        if let previous, let otherID = self.id(previous) {
-            write(Combo.none, to: previous)
-            saved[otherID] = Combo.none
-        }
+        let combo = menuSpelling(of: spellings)
+        let previous = take(itemKeys(for: spellings), for: item, in: &saved)
         write(combo, to: item)
         saved[id] = combo == defaults[id] ? nil : combo
         overrides = saved
@@ -214,17 +225,24 @@ enum Shortcuts {
         return previous
     }
 
+    /// Leaves the other items on any of these keys with none; the first of them.
+    @discardableResult
+    private static func take(_ keys: [Combo], for item: NSMenuItem, in saved: inout [String: Combo]) -> NSMenuItem? {
+        let others = allItems.filter { $0 !== item && !$0.keyEquivalent.isEmpty && keys.contains(combo(of: $0)) }
+        for other in others {
+            guard let id = id(other) else { continue }
+            write(Combo.none, to: other)
+            saved[id] = Combo.none
+        }
+        return others.first
+    }
+
     static func reset(_ item: NSMenuItem) {
         guard let id = id(item), let shipped = defaults[id] else { return }
-        // Its shipped keys may have gone to something else since; they come back here.
-        if let other = owner(of: shipped, besides: item), let otherID = self.id(other) {
-            var saved = overrides
-            write(Combo.none, to: other)
-            saved[otherID] = Combo.none
-            overrides = saved
-        }
-        write(shipped, to: item)
         var saved = overrides
+        // Its shipped keys may have gone to something else since; they come back here.
+        take([shipped] + spellings(typing: shipped), for: item, in: &saved)
+        write(shipped, to: item)
         saved[id] = nil
         overrides = saved
         changed.send(())
@@ -323,6 +341,46 @@ enum Shortcuts {
         return Combo(key: chars, modifiers: flags.rawValue)
     }
 
+    /// The ways a menu item may write a pressed key, as typed first: ⇧2 on a US keyboard types "@", and the menu bar's
+    /// own items say 2 with ⇧. The menu takes either with ⇧⌘ alone, and only the key without ⇧ with ⌃ or ⌥.
+    static func spellings(of event: NSEvent) -> [Combo] {
+        combo(from: event).map { spellings(typed: $0, withoutShift: event.characters(byApplyingModifiers: [])) } ?? []
+    }
+
+    static func spellings(typed: Combo, withoutShift: String?) -> [Combo] {
+        guard typed.flags.contains(.shift), let key = typed.key.first, key.isNumber || key.isPunctuation || key.isSymbol,
+              let plain = withoutShift?.lowercased(), !plain.isEmpty, plain != typed.key else { return [typed] }
+        return [typed, Combo(key: plain, modifiers: typed.modifiers)]
+    }
+
+    /// What a keypad types without ⇧.
+    private static let keypad = "0123456789.,+-*/="
+
+    /// `spellings`, and the sign alone: Show Spelling and Grammar is ":" with ⌘, and ⇧⌘; runs it. Not a sign a keypad
+    /// types, so Zoom In keeps ⌘+.
+    static func itemKeys(for spellings: [Combo]) -> [Combo] {
+        guard spellings.count > 1, let typed = spellings.first, !keypad.contains(typed.key) else { return spellings }
+        return spellings + [Combo(key: typed.key, modifiers: typed.flags.subtracting(.shift).rawValue)]
+    }
+
+    /// The `spellings` of the press that types an item's sign with ⇧ on this keyboard: ⇧⌘; for ":" with ⌘.
+    private static func spellings(typing combo: Combo) -> [Combo] {
+        guard !combo.flags.contains(.shift), !keypad.contains(combo.key) else { return [] }
+        for code in UInt16(0)...50 {
+            guard let press = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: combo.flags.union(.shift), timestamp: 0, windowNumber: 0,
+                                               context: nil, characters: combo.key, charactersIgnoringModifiers: combo.key, isARepeat: false, keyCode: code),
+                  press.characters(byApplyingModifiers: .shift) == combo.key else { continue }
+            let keys = spellings(of: press)
+            if keys.count > 1 { return keys }
+        }
+        return []
+    }
+
+    /// The spelling an item is given: the digit, which a French keyboard types with ⇧, or else the key without ⇧.
+    static func menuSpelling(of spellings: [Combo]) -> Combo {
+        spellings.first { Int($0.key) != nil } ?? spellings.last { $0.key.allSatisfy(\.isASCII) } ?? spellings.first ?? Combo.none
+    }
+
     /// The key a ⌘ shortcut goes by, as the menu takes it.
     static func latinKey(of event: NSEvent) -> String? {
         event.charactersIgnoringModifiers.map { latinKey(typed: $0, withCommand: event.characters(byApplyingModifiers: .command), keyCode: event.keyCode) }
@@ -375,7 +433,7 @@ enum VimKeys {
     /// A Vim key pressed while the setting is on: its move, and the menu item that has those keys.
     private static func pressed(_ event: NSEvent, menu: NSMenu?) -> (Move, NSMenuItem?)? {
         guard isOn, event.modifierFlags.intersection([.command, .shift, .option, .control]) == .control,
-              let key = event.charactersIgnoringModifiers?.lowercased(), let move = moves[key] else { return nil }
+              let key = Shortcuts.latinKey(of: event), let move = moves[key] else { return nil }
         let combo = Shortcuts.Combo(key: key, modifiers: NSEvent.ModifierFlags.control.rawValue)
         return (move, Shortcuts.item(for: combo, in: menu))
     }

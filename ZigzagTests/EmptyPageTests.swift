@@ -126,6 +126,33 @@ struct EmptyPageTests {
         #expect(SpaceBackground.load(name, in: folder) == nil)
     }
 
+    /// ⌘Z after Remove, or after choosing another, shows the picture again (#1057).
+    @Test func undoingRemoveFindsThePictureAgain() throws {
+        let dir = scratch()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let library = Library.shared
+        let start = library.snapshot
+        let id = library.addSpace(name: "Work").id
+        let name = try #require(SpaceBackground.store(picture(width: 120, height: 80, in: dir), for: id, screen: CGSize(width: 100, height: 100)))
+        let other = try #require(SpaceBackground.store(picture(width: 80, height: 80, in: dir), for: id, screen: CGSize(width: 100, height: 100)))
+        defer {
+            library.restore(start)
+            SpaceBackground.remove(name)
+            SpaceBackground.remove(other)
+        }
+        library.setBackgroundImage(name, forSpace: id)
+        let before = library.snapshot
+        for next in [nil, other] {
+            library.setBackgroundImage(next, forSpace: id)
+            let after = library.snapshot
+            library.restore(before)
+            #expect(library.space(id)?.backgroundImage == name && SpaceBackground.isKept(name))
+            library.restore(after)
+            #expect(library.space(id)?.backgroundImage == next)
+            library.restore(before)
+        }
+    }
+
     @Test func pruneKeepsOnlyPicturesASpaceNames() throws {
         let dir = scratch(), folder = dir.appendingPathComponent("Backgrounds", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -135,6 +162,29 @@ struct EmptyPageTests {
         SpaceBackground.prune(keeping: [kept], in: folder)
         #expect(SpaceBackground.isKept(kept, in: folder))
         #expect(!SpaceBackground.isKept(orphan, in: folder))
+    }
+
+    /// A library that couldn't be read is set aside, and a fresh one takes its place: put back later, its spaces still
+    /// have their pictures (#1057).
+    @Test func pruneKeepsThePicturesOfALibrarySetAside() throws {
+        let dir = scratch(), folder = dir.appendingPathComponent("Backgrounds", isDirectory: true)
+        let library = dir.appendingPathComponent("Library.json")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let source = picture(width: 120, height: 80, in: dir)
+        let named = try #require(SpaceBackground.store(source, for: UUID(), screen: CGSize(width: 100, height: 100), in: folder))
+        let orphan = try #require(SpaceBackground.store(source, for: UUID(), screen: CGSize(width: 100, height: 100), in: folder))
+        try Data(#"{"spaces":[{"name":"Work","backgroundImage":"\#(named)""#.utf8).write(to: library)
+        JSONStore.setAside(library)
+        try Data(#"{"spaces":[{"name":"Personal"}]}"#.utf8).write(to: library)
+        let aside = try #require(try FileManager.default.contentsOfDirectory(atPath: dir.path).first { $0.hasPrefix("Library.unreadable-") })
+        let path = dir.appendingPathComponent(aside).path
+        // One that can't be opened says nothing of what it uses: nothing goes.
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: path)
+        SpaceBackground.prune(keeping: [], library: library, in: folder)
+        #expect(SpaceBackground.isKept(named, in: folder) && SpaceBackground.isKept(orphan, in: folder))
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path)
+        SpaceBackground.prune(keeping: [], library: library, in: folder)
+        #expect(SpaceBackground.isKept(named, in: folder) && !SpaceBackground.isKept(orphan, in: folder))
     }
 
     @Test func theSpaceKeepsItsPictureNameThroughSaving() throws {

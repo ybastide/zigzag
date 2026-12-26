@@ -6,22 +6,45 @@
   Test: EverydayFlowsTests.settingsOpensOnEachPane
 - ⌘F on Settings → its Find a setting field, wherever the keyboard was, not the find bar.
   Test: MenuShortcutsTests.commandFOnSettingsFindsASetting
+- Settings in front → Print…, Export as PDF… and the zoom items are gray: there's no page to take them.
+  Test: MenuShortcutsTests.itemsWithNothingToTakeAreGray
 - Settings… in the command bar found by a pane's name (privacy, shortcuts, extensions; engine for Search) → Settings opens on that pane; by any other word, on General.
   Test: CommandBarSettingsPaneTests.aWordForAPaneOpensThatPane
+- On launch, Install updates automatically, Beta updates, Show Favorites and pinned tabs in private windows, Ask before a site downloads files, Fill forms from My Card, Translate pages into or the custom search address changed in another window's Settings, or by iCloud where it's synced → an open Settings shows it once its window is in front again.
+  Test: SettingsPageTests.choicesMadeElsewhereShowOnceTheWindowIsBack
+  Test: SettingsPageTests.aCustomSearchAddressIsKeptWhenItsFieldIsLeft
 - The menus in a pane's rows → one width across all its groups, the widest choice's, so their left edges line up.
   Test: SettingsLayoutTests.menusInAPaneShareAWidth
+- A button that says what it did for a moment (Clear Cookies: Cleared), and does it again before it goes back → it says so a moment longer, then has its own words and works.
+  Test: PillButtonTests.aWordSaidTwiceStillGoesBack
 
 ## Boxes that fold
 - A folded box → its rows are made the first time it opens, or when a search has words they could match; a box with nothing inside has no chevron.
   Test: FoldBoxTests.aFoldedBoxMakesNothingUntilOpenedOrSearched
 - Sites in Developer Mode, Trusted Certificates or Page Sizes with more than three → one box headed by how many, folded; Find a setting opens it to the rows that match.
   Test: SettingsFoldingTests.findASettingReachesAFoldedRowAndOpensItsBox
+- A box a search opened → its chevron and VoiceOver say it's open; a click on its header folds it, or opens it again, for that search alone. The search cleared → it's folded or open as you left it.
+  Test: SettingsFoldingTests.aClickDuringASearchLeavesTheFoldAsItWas
+  Test: FoldBoxTests.aBoxASearchOpensReadsAsOpenAndFolds
 - Data from more than three profiles that are no longer listed, in Settings › Profiles → one box headed by how many, folded; Settings opens on Profiles at once however many there are.
   Test: SettingsUnlistedTests.manyUnlistedProfilesFoldIntoOneBoxAndShowAtOnce
 - Feature Flags in Settings › Developer → a box for each kind (Stable, Preview and the rest), headed by how many flags it has, folded when it has more than three; its own search opens the boxes to the flags that match.
   No test yet.
 
+## Lists in your order
+- Drag a space, a profile, a space rule or a download rule while Find a setting shows only some of its list → it lands where the line shows among the rows found, and the ones the search hides keep their places. With only one row found, nothing is picked up.
+  Test: SettingsListDragTests.aSpaceFoundByASearchLandsAmongTheRowsShown
+  Test: SettingsListDragTests.aProfileFoundByASearchLandsAmongTheRowsShown
+  Test: SettingsListDragTests.aSpaceRuleFoundByASearchLandsAmongTheRowsShown
+  Test: SettingsListDragTests.aDownloadRuleFoundByASearchLandsAmongTheRowsShown
+- Hold a carried row at the page's top or bottom edge, or past it → the page keeps scrolling that way, faster nearer the edge, with the pointer still, and the line stays by the pointer.
+  Test: SettingsListDragTests.aRowHeldAtTheEdgeKeepsThePageScrolling
+- A download rule deleted elsewhere while it's carried → let go, it changes nothing.
+  Test: SettingsListDragTests.rulesGoneWhileOneIsCarriedStayGone
+
 ## Search
+- Search engine set to Custom → the address typed is kept on Return or as soon as its field is left; one Zigzag can't use is marked and not kept, and the last good one stays in use. The field emptied → cleared with Return; left without it, the address kept shows again.
+  Test: SettingsPageTests.aCustomSearchAddressIsKeptWhenItsFieldIsLeft
 - Settings › Search → under Your Sites the sites you added, under Learned from Your Searches the sites you searched on, under Built In Zigzag's own in one box headed by how many, folded, and a Restore Zigzag’s sites row once any is deleted or changed, saying how many of each. An empty list says in a line how it fills.
   Test: SiteSearchTests.settingsListsYourSitesThenZigzagsOwn
   Test: SiteSearchLearningTests.settingsListsLearnedSitesBetweenYoursAndZigzags
@@ -31,6 +54,7 @@
 - The Edit sheet, the same for every list → name, shortcut, search address and a Search with Tab switch; under them the address bar as it will look (the shortcut and Tab as keys, an example search, an arrow, the site's icon and domain), or what's wrong. Delete in the same place for every site: a site you added after asking, one you searched on or one of Zigzag's own at once. Reset to Default once one of Zigzag's own is changed. Only the switch changed → the site is turned on or off where it is.
   Test: SiteSearchLearningTests.deleteIsInEveryEditSheet
   Test: SiteSearchLearningTests.theSheetSwitchOnlyTurnsASiteOnOrOff
+  Test: SiteSearchLearningTests.theSheetSwitchWorksWhileTwoSitesShareAShortcut
 - The search address → any page of the site's results, pasted: where the words go is found as the example's words, zigzag, the part of the address sites use for search (q, query, search_query, k, keyword and the like) or the step after /search/, and shown as a "search term" pill in the address under the field; empty, the field says in two steps how to fill it. One with %s or {query} as before. A site's address shows with the example's words in place of %s.
   Test: SiteSearchLearningTests.aPastedResultsAddressBecomesTheSearchAddress
 - A pasted address with its search words deleted → a usual name with words in it still wins, as above; else the one emptied part (`?s=`, a bare `?s`) is where they go; with more than one emptied, the one with a usual name, else none.
@@ -39,23 +63,39 @@
   Test: SiteSearchTests.theExampleRowShowsTheSearchTermPill
 - Zigzag's own sites include Google Drive ("drive") and Gmail ("gmail") → Tab searches your Drive files or your mail.
   Test: SiteSearchTests.googleDriveAndGmailAreSearchedFromTheBar
+- Words with a slash (AC/DC, 24/7) on Spotify, Google Maps or Gmail → one search for all of it. An address of yours with %s in its path keeps the slash: https://github.com/%s with apple/swift opens that repository.
+  Test: SiteSearchTests.aSlashInTheWordsIsPartOfTheSearch
 - Add Site… with a name, a keyword and an address with %s or {query} → typing the keyword, or the start of the name, in the command bar offers Search and the name; Tab searches that site, as with Zigzag's own.
   Test: SiteSearchTests.aSiteYouAddIsSearchedWithItsKeyword
   Test: SiteSearchTests.tabSearchesASiteYouAddedAndBackspaceLeavesIt
 - Searching a site you added → its name sits in front of the field, each result says Search and the name, and Backspace in the empty field leaves it with what you'd typed back.
   Test: SiteSearchTests.tabSearchesASiteYouAddedAndBackspaceLeavesIt
+- Esc or Backspace out of a site's search → the list is for what you'd typed before, with its own suggestions, none of that search's.
+  Test: SiteSearchTests.leavingASiteBringsBackSuggestionsForWhatWasTyped
+- ⌘T after a search on a site → the bar is there at once, the site's name already gone.
+  Test: SiteSearchTests.theNextBarOpensWithoutTheLastSiteLeavingIt
+- Searching any site with nothing typed yet → its front page, then pages from your history on that site alone: under X none from netflix.com, under a .co.uk site none from another.
+  Test: SiteSearchTests.aSitesSearchListsOnlyItsOwnPages
+- Right-click in the field while searching a site, with words copied → Paste and Search searches that site, as Return does. With an address copied, Paste and Go opens it.
+  Test: SiteSearchTests.pasteAndSearchSearchesTheSiteInFront
 - Edit a site you added → its new keyword and address are used at once; switched off, Tab no longer offers it.
   Test: SiteSearchTests.editingASiteChangesItsKeywordAndAddress
 - Delete in the Edit sheet of a site you added → after asking, its keyword no longer searches it.
   Test: SiteSearchTests.removingASiteTakesItsKeywordAway
 - A keyword another site you added or a Zigzag site that's on already uses, in any case, one with a space, or one letter → Add stays off and the sheet says why.
   Test: SiteSearchTests.aKeywordAlreadyUsedIsRefused
+- A site edited with its shortcut left as it is, one letter or two words too ("apple developer") → Save works.
+  Test: SiteSearchLearningTests.aKeywordLeftAsItWasIsNeverTooShort
+  Test: SiteSearchLearningTests.aBuiltInWithATwoWordNameCanBeEdited
 - An address without exactly one %s or {query}, or not http or https with a host → Add stays off and the sheet says the address needs one %s.
   Test: SiteSearchTests.anAddressThatCantSearchIsRefused
 - One of Zigzag's own sites switched off → its keyword and name are no longer offered for Tab; switched on again, they are.
   Test: SiteSearchTests.aBuiltInTurnedOffIsNotOffered
 - Edit on one of Zigzag's own sites or a site you searched on → the sheet opens with its name, keyword and address; Save changes it where it is, in its own list. One of Zigzag's own with a new keyword is known by that keyword in place of its own short forms; Reset to Default puts it back as it came.
   Test: SiteSearchLearningTests.editingABuiltInChangesItInPlace
+  Test: SiteSearchLearningTests.editingALearnedSiteChangesItInPlace
+- A shortcut with capitals, on a site in any list → shown as typed, and typing it in any case finds the site.
+  Test: SiteSearchTests.aSiteYouAddIsSearchedWithItsKeyword
   Test: SiteSearchLearningTests.editingALearnedSiteChangesItInPlace
 - Delete on one of Zigzag's own → it's no longer listed or offered for Tab; Restore under Built In brings back every deleted one and undoes every change. Nothing about Zigzag's own changes until you edit or delete one. Ones hidden in 1.0 beta 9 count as deleted.
   Test: SiteSearchLearningTests.deletingABuiltInAndRestoringThem
@@ -68,13 +108,21 @@
 - How it searches → the address its OpenSearch description gives, when the page you searched on names one; otherwise the address its search form sends to, or the address Enter leads to. The description is fetched once, after you searched there, without cookies; visiting a page never fetches it, and nothing else is fetched.
   Test: SiteSearchLearningTests.openSearchIsPreferredAndReadSafely
   Test: SiteSearchLearningTests.openSearchWaitsForEnterToLandAndIsThenPreferred
+  Test: SiteSearchLearningTests.enterLandingBeforeTheDescriptionWaitsForIt
   Test: SiteSearchLearningTests.aVisitedPageWithOpenSearchSaysNothing
+- A description whose address isn't https on that site → the form's, or the one Enter leads to, is used instead.
+  Test: SiteSearchLearningTests.openSearchIsPreferredAndReadSafely
 - Enter in a text field → Zigzag waits for the navigation Enter starts and keeps only the one query parameter that is new or changed in the address you land on and whose value equals what you typed exactly. Same registrable domain, https only, without credentials; nothing when another parameter also carries the text, when the words were already in the previous address, or in any field but text or search (never password, email, username or current-password fields or autocomplete).
   Test: SiteSearchLearningTests.enterInATextFieldIsCapturedOnlyWhenSearchable
   Test: SiteSearchLearningTests.enterLearnsOnlyAfterTheNavigationItStarted
   Test: SiteSearchLearningTests.enterRefusesAStaleTabAndAnAddressWithoutTheExactQuery
   Test: SiteSearchLearningTests.urlTemplateLearnsTheChangedSearchParameter
   Test: SiteSearchLearningTests.urlTemplateRefusesUnsafeOrAmbiguousMatches
+- An address you land on with a parameter that looks like a key or token (sid, a CSRF token, a very long value) → learned without it.
+  Test: SiteSearchLearningTests.urlTemplateLearnsTheChangedSearchParameter
+- A session ID in the path of that address, or of the one a form sends to (;jsessionid=) → left out too.
+  Test: SiteSearchLearningTests.urlTemplateLearnsTheChangedSearchParameter
+  Test: SiteSearchLearningTests.formsThatAreNotASearchAreNotLearned
 - A form → only one sent by GET with one text field, that you typed in, and nothing else changed by you; never one with a password, file, text area or other kind of field, a field or form marked username or current-password, a hidden field that looks like a key or token, or one the page sends itself.
   Test: SiteSearchLearningTests.formsThatAreNotASearchAreNotLearned
 - An address learned → https only, on the same site as the page you searched on, with one place for the words; anything else is dropped.
@@ -106,6 +154,8 @@
   Test: LinkStatusHitTests.thePillStepsAsideWhileThePointerIsOverIt
   Test: LinkStatusHitTests.aStepAsideHoldsWhileThePointerStaysOnIt
   Test: LinkStatusHitTests.aPillPutAwayComesBackWhole
+- Pointing at a link on either page of a split → its address is in that page's own corner, whichever page you're in.
+  Test: SplitCloseTests.aLinksAddressIsOnItsOwnPage
 - Show link address on hover off → nothing shows in that corner while pointing at a link; the choice is kept.
   Test: AppearanceSwitchesTests.offNoLinkAddressShowsAndTheChoiceIsKept
 - Shorter floating sidebar, off by default → the sidebar that comes out over the page while hidden runs the window's height, a frame's inset from its edges.
@@ -134,6 +184,12 @@
 - A site switches its own theme with dark pages off → its fades run as it made them. The bar above the page turns at once to the color a background is fading to; where the site fades a custom property instead, the bar ends on the color the page ends on.
   Test: DarkReaderTests.aSitesOwnFadesRunWithDarkPagesOff
   Test: DarkReaderTests.theBarEndsOnTheColorAFadedPropertyEndsOn
+- Back or Forward to a page whose light or dark differs from the page you were on → the bar above the page takes the color of the page you're back on, a picture opened on its own too.
+  Test: DarkPagesTests.aPageYouGoBackToSaysItsLookAgain
+- Dark pages at work on a site seen dark on its own before → the bar above the page has the site's own dark from the moment its page starts, never Zigzag's gray first.
+  Test: DarkPagesSeenTests.aSiteSeenDarkSaysItsOwnDarkFromTheStart
+- A page shorter than the window whose body is dark → counts as dark on its own: its background is drawn over the whole window.
+  Test: DarkPagesTests.aShortPagesBackgroundCountsForTheWholeWindow
 - Reduce motion while the Mac's own Reduce motion is on → shown on, can't be turned off, with a line saying the Mac's setting is on; Zigzag's own choice is kept for when the Mac's is off.
   Test: SettingsLayoutTests.reduceMotionShowsTheMacsSettingOn
 - Dock icon follows the space, off by default → Zigzag's icon in the Dock and ⌘Tab stays as it is. The choice is kept, and travels with Settings in iCloud sync and backups.
@@ -173,8 +229,9 @@
   Test: WheelGlideTests.sidewaysToo
 - A page that keeps the wheel for itself (a map, an editor, `preventDefault`) → it gets every step and nothing scrolls.
   Test: WheelGlideTests.aPageThatKeepsTheWheelGetsItAndNothingScrolls
-- Reduce Motion on → each click takes the shorter step at once, no glide.
+- Reduce Motion on, the Mac's or Zigzag's own → each click takes the shorter step at once, no glide.
   Test: WheelGlideTests.reduceMotionTakesTheShorterStepAtOnce
+  Test: WheelGlideTests.zigzagsOwnReduceMotionStopsTheGlideToo
 - A trackpad or Magic Mouse → scrolls, swipes and pinches as before, on or off; the sidebar's own scrolling and its sideways switch between spaces are left alone.
   Test: WheelGlideTests.aTrackpadIsLeftAlone
 
@@ -207,6 +264,10 @@
   Test: WebAppTests.connectingOrEjectingADiskUpdatesTheList
 - An installed app deleted from a disk that is connected, or from the startup disk → it leaves the list the next time Settings shows it.
   Test: WebAppTests.anAppGoneFromAConnectedDiskLeaves
+- Delete the profile an app was installed from → its window, if it's open, loads its page again on the first profile at once, as tabs do, and the app opens there from then on, in the space it was installed from while that's there. Its window keeps the keyboard in the page. Apps from other profiles stay as they are.
+  Test: WebAppWindowTests.anAppOpenFromADeletedProfileMovesToTheFirst
+- That app's page has changes it may lose → once Delete Profile is confirmed, it asks “Leave this page?”; Stay keeps the profile and the page, Leave goes on.
+  Test: LeavePageTests.deletingAnInstalledAppsProfileAsksAndStayKeepsIt
 
 ## Updates
 - An update downloaded on its own that macOS won't install without an administrator's password (a standard account, or a Zigzag.app that isn't yours to change) → the update card offers it with Update and Skip, and the password is asked for only after Update or Check for Updates….
@@ -222,6 +283,10 @@
   Test: UpdateReadyTests.aBackgroundCheckEndingLeavesYoursWaiting
 - An update you asked for is found, but its download or install fails → "Couldn’t update Zigzag. Try again later."; "Couldn’t check for updates" is only for a check that fails.
   Test: UpdateReadyTests.aFailedDownloadIsntCalledAFailedCheck
+- Opened from the disk image or a download, then Move to Applications → the new copy is made and its signature checked, it takes the place of the Zigzag already in Applications, and that one goes to the Trash last. If any of it fails (a full disk, the disk image ejected), that Zigzag stays as it was and a toast says the move didn't happen.
+  Test: MoveToApplicationsTests.aMoveReplacesTheZigzagInApplicationsOnceItsCopyIsVerified
+  Test: MoveToApplicationsTests.aMoveWhoseCopyOrCheckFailsLeavesTheInstalledZigzag
+  Test: MoveToApplicationsTests.aMoveThatCantFinishPutsTheInstalledZigzagBack
 
 ## Going back after an update
 - An update about to install → the app it replaces is copied once to Previous in Zigzag's data folder, signature and all, replacing the copy from the update before: one copy (about 65 MB), left out of Time Machine, named without .app so macOS never opens it as a second Zigzag.

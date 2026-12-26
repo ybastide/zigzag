@@ -258,6 +258,28 @@ struct HandoffPanelTests {
         #expect(!reloaded.items.contains { $0.filename == name })
     }
 
+    /// A private window's link still being handed off as the last private window closes: no private window after it lists
+    /// it or marks its Downloads button. One handed off since is listed as ever.
+    @Test func aPrivateHandoffThatOutlivesItsWindowIsListedNowhere() throws {
+        let manager = DownloadManager.shared
+        let others = manager.debugReplaceItems(with: [])
+        defer { manager.debugReplaceItems(with: others) }
+        var completed: [DownloadItem] = []
+        let token = manager.handoffCompleted.observe { completed.append($0) }
+        defer { token.cancel() }
+        let link = try #require(URL(string: "https://example.com/clip.mp4"))
+        let early = DownloadHandoff.Request(url: link, isPrivate: true), everyday = DownloadHandoff.Request(url: link)
+        manager.forgetPrivate()
+        manager.recordHandoff(urlRule(), request: early)
+        #expect(manager.items.isEmpty)
+        #expect(completed.isEmpty)
+        let yours = manager.recordHandoff(urlRule(), request: everyday)
+        let since = manager.recordHandoff(urlRule(), request: DownloadHandoff.Request(url: link, isPrivate: true))
+        #expect(manager.items(isPrivate: false).map(\.id) == [yours.id])
+        #expect(manager.items(isPrivate: true).map(\.id) == [since.id])
+        #expect(completed.map(\.id) == [yours.id, since.id])
+    }
+
     /// A handed-off file's row says where its file went, in the very words the notice over the page uses, rather than
     /// a second phrasing that could drift from it.
     @Test func aHandedOffDownloadSaysWhereItWentInTheToastsWords() throws {
@@ -574,6 +596,38 @@ struct HandoffFlightTests {
         DownloadManager.shared.debugFinish(item)
         #expect(opened.url?.standardizedFileURL == downloads.appendingPathComponent(name).standardizedFileURL)
         #expect(opened.existed)
+    }
+
+    /// An Open rule's file on Temporary Files opens there. One that won't open anymore, as after a quit partway, is
+    /// moved to Downloads.
+    @MainActor @Test func anOpenRulesFileThatWontOpenMovesToDownloads() throws {
+        let downloads = FileManager.default.temporaryDirectory.appendingPathComponent("zz-open-dl-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: downloads, withIntermediateDirectories: true)
+        let before = UserDefaults.standard.string(forKey: "DownloadFolder")
+        DownloadManager.folder = downloads
+        nonisolated final class Opened: @unchecked Sendable { var urls: [URL] = [] }
+        let opened = Opened()
+        DownloadManager.debugOpened = { opened.urls.append($0) }
+        defer {
+            DownloadManager.debugOpened = nil
+            UserDefaults.standard.set(before, forKey: "DownloadFolder")
+            try? FileManager.default.removeItem(at: downloads)
+        }
+        for opens in [true, false] {
+            let name = "zz-\(UUID().uuidString).pdf"
+            let waiting = DownloadManager.openFolder.appendingPathComponent(name)
+            try Data("x".utf8).write(to: waiting)
+            defer { try? FileManager.default.removeItem(at: waiting) }
+            let item = DownloadItem(filename: name, sourceURL: nil, isPrivate: false)
+            DownloadManager.shared.debugSetDestination(waiting, of: item)
+            DownloadManager.shared.debugPromiseOpen(opens, on: item)
+            DownloadManager.shared.debugFinish(item)
+            let kept = opens ? waiting : downloads.appendingPathComponent(name)
+            #expect(item.destination?.standardizedFileURL == kept.standardizedFileURL, "opens: \(opens)")
+            #expect(FileManager.default.fileExists(atPath: kept.path), "opens: \(opens)")
+            #expect(opened.urls == (opens ? [waiting] : []), "opens: \(opens)")
+            opened.urls = []
+        }
     }
 
     /// A finished file not handed off leaves Temporary Files for the downloads folder.

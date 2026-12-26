@@ -102,6 +102,24 @@ struct QuitDownloadsTests {
         }
     }
 
+    /// A paused download is saved however many newer ones have finished, in its place in the list; of the rest, the
+    /// newest 50 are.
+    @Test func aPausedDownloadIsKeptUnderFiftyNewerOnes() throws {
+        let folder = try folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let list = folder.appendingPathComponent("Downloads.json")
+        let manager = DownloadManager(file: list)
+        let paused = item("large.zip", in: folder)
+        manager.debugSetState(.paused, of: paused)
+        let finished = (1...60).map { item("photo \($0).jpg", in: folder) }
+        for item in finished { manager.debugSetState(.finished, of: item) }
+        manager.debugReplaceItems(with: finished + [paused])
+        manager.debugSaveNow()
+        let reloaded = DownloadManager(file: list)
+        #expect(reloaded.items.map(\.filename) == finished.prefix(50).map(\.filename) + ["large.zip"])
+        #expect(reloaded.items.last?.state == .paused)
+    }
+
     /// Quitting writes the list itself, not only what a change queued: nothing is left for the next launch to miss.
     @Test func theListIsOnDiskBeforeZigzagEnds() throws {
         let folder = try folder()
@@ -119,6 +137,105 @@ struct QuitDownloadsTests {
         let reloaded = DownloadManager()
         let saved = try #require(reloaded.items.first { $0.filename == name })
         #expect(saved.state == .finished)
+    }
+
+    /// A download that isn't done, its part on disk under the temporary name.
+    private func stopped(_ name: String, _ state: DownloadItem.State, in folder: URL, scheme: String = "https", isPrivate: Bool = false) throws -> DownloadItem {
+        let item = item(name, in: folder, scheme: scheme, isPrivate: isPrivate, placed: false)
+        let part = folder.appendingPathComponent(name + ".download")
+        try Data("part".utf8).write(to: part)
+        DownloadManager.shared.debugSetDestination(folder.appendingPathComponent(name), of: item)
+        DownloadManager.shared.debugSetPartial(part, of: item)
+        DownloadManager.shared.debugSetProgress(10, of: 100, on: item)
+        DownloadManager.shared.debugSetState(state, of: item)
+        return item
+    }
+
+    private func names(in folder: URL) throws -> [String] { try FileManager.default.contentsOfDirectory(atPath: folder.path).sorted() }
+
+    /// Quitting takes the parts of downloads it gives up: canceled, private, or made by the page. One that failed or is
+    /// kept keeps its part, and a file that came in whole stays, whatever its row says.
+    @Test func quittingTakesThePartsOfDownloadsItGivesUp() throws {
+        let folder = try folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let manager = DownloadManager.shared
+        let others = manager.debugReplaceItems(with: [])
+        defer { manager.debugReplaceItems(with: others) }
+        let whole = item("whole.zip", in: folder), privateWhole = item("private-whole.zip", in: folder, isPrivate: true)
+        manager.debugSetState(.cancelled, of: whole)
+        manager.debugSetState(.finished, of: privateWhole)
+        manager.debugReplaceItems(with: [
+            whole, privateWhole,
+            try stopped("canceled.zip", .cancelled, in: folder),
+            try stopped("page.bin", .downloading, in: folder, scheme: "blob"),
+            try stopped("private-coming.zip", .downloading, in: folder, isPrivate: true),
+            try stopped("private-paused.zip", .paused, in: folder, isPrivate: true),
+            try stopped("private-failed.zip", .failed, in: folder, isPrivate: true),
+            try stopped("paused.zip", .paused, in: folder),
+            try stopped("failed.zip", .failed, in: folder),
+            try stopped("coming.zip", .downloading, in: folder),
+        ])
+
+        manager.finishWriting()
+        #expect(try names(in: folder) == ["coming.zip.download", "failed.zip.download", "paused.zip.download", "private-whole.zip", "whole.zip"])
+    }
+
+    /// The last private window closing takes the parts of its downloads that stopped; whole files, and other windows'
+    /// parts, stay.
+    @Test func closingTheLastPrivateWindowTakesItsParts() throws {
+        let folder = try folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let manager = DownloadManager.shared
+        let others = manager.debugReplaceItems(with: [])
+        defer { manager.debugReplaceItems(with: others) }
+        let whole = item("whole.zip", in: folder, isPrivate: true), late = item("late.zip", in: folder, isPrivate: true)
+        manager.debugSetState(.finished, of: whole)
+        // Canceled as its last bytes came: its file is whole.
+        manager.debugSetState(.cancelled, of: late)
+        let yours = try stopped("yours.zip", .cancelled, in: folder)
+        manager.debugReplaceItems(with: [
+            whole, late, yours,
+            try stopped("paused.zip", .paused, in: folder, isPrivate: true),
+            try stopped("canceled.zip", .cancelled, in: folder, isPrivate: true),
+            try stopped("failed.zip", .failed, in: folder, isPrivate: true),
+        ])
+
+        manager.forgetPrivate()
+        #expect(manager.items.map(\.id) == [yours.id])
+        #expect(try names(in: folder) == ["late.zip", "whole.zip", "yours.zip.download"])
+    }
+
+    /// A part that's gone leaves its temporary name free: a file another app has there since stays, at quit and when the
+    /// last private window closes.
+    @Test func anotherAppsFileUnderAPartsNameStays() throws {
+        let folder = try folder()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let manager = DownloadManager.shared
+        let others = manager.debugReplaceItems(with: [])
+        defer { manager.debugReplaceItems(with: others) }
+        let canceled = try stopped("movie.mkv", .paused, in: folder)
+        manager.debugReplaceItems(with: [
+            canceled,
+            try stopped("private-failed.zip", .failed, in: folder, isPrivate: true),
+            try stopped("private-paused.zip", .paused, in: folder, isPrivate: true),
+        ])
+        manager.cancel(canceled)
+        #expect(canceled.state == .cancelled)
+        #expect(try names(in: folder) == ["private-failed.zip.download", "private-paused.zip.download"])
+
+        // Theirs: a package for one, plain files for the others.
+        try FileManager.default.createDirectory(at: folder.appendingPathComponent("movie.mkv.download"), withIntermediateDirectories: false)
+        for name in ["private-failed.zip.download", "private-paused.zip.download"] {
+            try FileManager.default.removeItem(at: folder.appendingPathComponent(name))
+            try Data("theirs".utf8).write(to: folder.appendingPathComponent(name))
+        }
+        let theirs = try names(in: folder)
+        #expect(theirs.count == 3)
+        manager.finishWriting()
+        #expect(try names(in: folder) == theirs)
+        manager.forgetPrivate()
+        #expect(manager.items.map(\.id) == [canceled.id])
+        #expect(try names(in: folder) == theirs)
     }
 
     /// A write that fails is tried once more, so a disk that was busy for a moment doesn't lose the list.
@@ -340,5 +457,52 @@ struct QuitDownloadsTests {
         #expect(site.handle(esc) == nil)
         #expect(minis.key(esc))
         #expect(downloads.dismissing || downloads.superview == nil)
+    }
+
+    /// “Quit Zigzag?” over a page that fills the window: Esc answers the question, and the next one takes the page out
+    /// of full screen. Reader and an enlarged pane ask the same (#1057).
+    @Test func theQuitSheetTakesEscBeforeAPageThatFillsTheWindow() throws {
+        let manager = TabManager(spaceID: Library.shared.spaces[0].id)
+        defer { manager.invalidate() }
+        let tab = Tab(url: URL(string: "https://example.com/film"), title: "Film", spaceID: manager.currentSpaceID)
+        manager.adopt([tab], in: manager.currentSpaceID)
+        manager.select(tab)
+        let controller = BrowserWindowController(tabManager: manager, frame: NSRect(x: 0, y: 0, width: 900, height: 600))
+        defer { controller.window?.close() }
+        let window = try #require(controller.window), host = try #require(window.contentView), esc = try esc(in: window)
+        _ = tab.ensureWebView()
+        tab.isInPageFullScreen = true
+        window.makeFirstResponder(nil)
+        #expect(!controller.escIsForWhatsInFront)
+
+        var quits: [Bool] = []
+        AppDelegate.waitForQuitAnswer(in: host, of: window, pausing: 0, losing: 0) { quits.append($0) }
+        let question = try #require(host.subviews.last as? ConfirmSheet)
+        #expect(controller.escIsForWhatsInFront)
+        #expect(!PageFullScreen.key(esc, in: controller))
+        #expect(tab.isInPageFullScreen)
+        #expect(question.handle(esc, in: window) == nil)
+        #expect(quits == [false])
+
+        question.removeFromSuperview()
+        #expect(!controller.escIsForWhatsInFront)
+        window.makeFirstResponder(nil)
+        #expect(PageFullScreen.key(esc, in: controller))
+        #expect(!tab.isInPageFullScreen)
+    }
+
+    /// The command bar open over a finished capture's card: Esc is the bar's, and the card stays.
+    @Test func theCommandBarTakesEscBeforeACapturesCard() throws {
+        let manager = TabManager(spaceID: Library.shared.spaces[0].id)
+        defer { manager.invalidate() }
+        let controller = BrowserWindowController(tabManager: manager, frame: NSRect(x: 0, y: 0, width: 900, height: 600))
+        defer { controller.window?.close() }
+        let card = CapturePreview(image: NSImage(size: NSSize(width: 20, height: 20)), data: Data(), name: "Capture", note: nil, dragFolder: nil)
+        controller.root.overlay.addSubview(card)
+        #expect(!card.escIsForWhatsInFront)
+        controller.commandBar.show(mode: .newTab)
+        #expect(card.escIsForWhatsInFront)
+        controller.commandBar.dismiss()
+        #expect(!card.escIsForWhatsInFront)
     }
 }

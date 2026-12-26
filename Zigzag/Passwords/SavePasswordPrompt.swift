@@ -2,8 +2,8 @@ import AppKit
 
 /// "Save password for github.com?" A calm panel at the top of the page, under the address. The username can be
 /// corrected before saving; Never is remembered (and synced) so it never asks there again. It belongs to the tab
-/// that signed in: it steps aside while another tab is in front, comes back with that tab, and goes once the tab
-/// goes to another site or closes, so it never names the wrong site over someone else's page.
+/// that signed in, or whose pop-up did: it steps aside while another tab is in front, comes back with that tab, and goes
+/// once the tab goes to another site or closes, so it never names the wrong site over someone else's page.
 final class SavePasswordPrompt: FloatingPanelView {
     enum Kind {
         case save(username: String)
@@ -37,8 +37,9 @@ final class SavePasswordPrompt: FloatingPanelView {
     /// The tab that signed in, and the window it's in.
     private weak var tab: Tab?
     private weak var controller: PromptHost?
-    /// The site it's about: the tab going anywhere else ends the question.
-    private var site = ""
+    /// The site it's about (not a pop-up's) and the one its tab was on as it came up, where a sign-in may have landed:
+    /// the tab going anywhere else ends the question.
+    private var sites: Set<String> = []
     private var tabsToken: SignalToken?
     private var urlToken: SignalToken?
     private var frameObservers: [Any] = []
@@ -90,8 +91,9 @@ final class SavePasswordPrompt: FloatingPanelView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    /// Shows the prompt for a captured login in its tab's window.
-    @MainActor static func show(_ kind: Kind, origin: Origin, password: SecretString, in tab: Tab) {
+    /// Shows the prompt for a captured login in its tab's window. `fromPopUp`: it was sent in a pop-up window `tab`'s page
+    /// opened, so the prompt goes once the tab leaves the site it's on, not the pop-up's.
+    @MainActor static func show(_ kind: Kind, origin: Origin, password: SecretString, in tab: Tab, fromPopUp: Bool = false) {
         guard let controller = WindowManager.shared.promptHost(holding: tab) else { return }
         current?.close(saved: false)
         let prompt = SavePasswordPrompt(kind: kind, origin: origin)
@@ -127,7 +129,8 @@ final class SavePasswordPrompt: FloatingPanelView {
         prompt.saveButton.onClick = { [weak prompt] _ in prompt?.close(saved: true) }
         prompt.tab = tab
         prompt.controller = controller
-        prompt.site = Self.site(of: origin.host)
+        let landed = tab.url?.host()
+        prompt.sites = Set([fromPopUp && landed != nil ? nil : origin.host, landed].compactMap { $0 }.map(Self.site(of:)))
         // It slides down from the top edge of its page, like every question a page asks.
         prompt.slidesFromTop = true
         prompt.isHidden = true
@@ -137,7 +140,7 @@ final class SavePasswordPrompt: FloatingPanelView {
         prompt.tabsToken = controller.observePromptTabs { [weak prompt] in prompt?.followTab() }
         // The tab went to another site: this was the last site's question.
         prompt.urlToken = tab.changed.observe { [weak prompt, weak tab] change in
-            guard change == .url, let prompt, let host = tab?.url?.host(), Self.site(of: host) != prompt.site else { return }
+            guard change == .url, let prompt, let host = tab?.url?.host(), !prompt.sites.contains(Self.site(of: host)) else { return }
             prompt.close(saved: false)
         }
         // The window resizing, the sidebar coming or going, or the split moving: it stays on its page.
@@ -146,18 +149,27 @@ final class SavePasswordPrompt: FloatingPanelView {
                 MainActor.assumeIsolated { prompt?.reposition() }
             })
         }
-        // The keyboard stays where you were typing: a prompt that appears mid-sign-in must never catch the rest of
-        // a password, or a second Return. Once you click into it, Return saves and Esc says Not Now.
         prompt.keyMonitor = EventMonitors.add(matching: .keyDown) { [weak prompt] event in
-            guard let prompt, prompt.superview != nil, !prompt.isHidden, let window = prompt.window, event.window === window else { return event }
-            let focused = (window.firstResponder as? NSView).map { $0 === prompt || $0.isDescendant(of: prompt) } ?? false
-            // Return that commits a word being composed (Chinese, Japanese) belongs to the field.
-            guard focused, !((window.firstResponder as? NSTextView)?.hasMarkedText() ?? false) else { return event }
-            switch event.keyCode {
-            case 36, 76: prompt.close(saved: true); return nil
-            case 53: prompt.close(saved: false); return nil
-            default: return event
-            }
+            guard let prompt else { return event }
+            return prompt.handle(event)
+        }
+    }
+
+    /// The keyboard stays where you were typing: a prompt that appears mid-sign-in must never catch the rest of a
+    /// password, or a second Return. Once you click into it, Return saves, or presses the button Tab reached, and Esc
+    /// says Not Now. A menu open in the window has its keys.
+    func handle(_ event: NSEvent) -> NSEvent? {
+        guard superview != nil, !isHidden, let window, event.window === window, !MenuPanel.isOpen(in: window) else { return event }
+        let focused = (window.firstResponder as? NSView).map { $0 === self || $0.isDescendant(of: self) } ?? false
+        // Return that commits a word being composed (Chinese, Japanese) belongs to the field.
+        guard focused, !((window.firstResponder as? NSTextView)?.hasMarkedText() ?? false) else { return event }
+        switch event.keyCode {
+        case 36, 76:
+            if buttons.focused != nil, event.modifierFlags.intersection([.command, .option, .control]).isEmpty { return event }
+            close(saved: true)
+            return nil
+        case 53: close(saved: false); return nil
+        default: return event
         }
     }
 
@@ -184,6 +196,10 @@ final class SavePasswordPrompt: FloatingPanelView {
                     guard PageQuestions.mayShow(self, in: controller.promptOverlay) else { return }
                     self.isHidden = false
                     self.present()
+                    // Said once, not each time its tab comes back.
+                    if self.hideWork == nil {
+                        Announcement.post(Words.sentences(self.header.title.stringValue, self.header.subtitle.stringValue), priority: .high)
+                    }
                     self.scheduleHide()
                     PageQuestions.cameUp(in: controller)
                 } else {
@@ -211,18 +227,17 @@ final class SavePasswordPrompt: FloatingPanelView {
     /// edge is being dragged, when it simply stays with the page.
     private func reposition() {
         guard superview != nil, !isHidden, let controller, let tab, let area = controller.pageFrame(showing: tab) else { return }
-        let old = frame
-        place(in: area)
-        let dx = old.minX - frame.minX, dy = old.minY - frame.minY
-        guard abs(dx) > 0.5 || abs(dy) > 0.5, !Tokens.Motion.reduceMotion, controller.window?.inLiveResize != true,
-              let layer else { return }
-        let move = CABasicAnimation(keyPath: "transform")
-        move.fromValue = NSValue(caTransform3D: CATransform3DMakeTranslation(dx, dy, 0))
-        move.toValue = NSValue(caTransform3D: CATransform3DIdentity)
-        move.duration = Tokens.Motion.standard
-        move.timingFunction = Tokens.Motion.drawer
-        move.fillMode = .backwards
-        layer.add(move, forKey: "follow")
+        rePlace(slide: ridden?.duration, timing: ridden?.timing ?? Tokens.Motion.drawer) { place(in: area) }
+    }
+
+    /// The sidebar's slide the page is about to move with, this turn.
+    private var ridden: (duration: TimeInterval, timing: CAMediaTimingFunction)?
+
+    /// The sidebar starts to slide and the page moves right after (`reposition`): the prompt goes with it, on its curve.
+    static func ride(_ duration: TimeInterval, _ timing: CAMediaTimingFunction, in controller: BrowserWindowController) {
+        guard let prompt = current, prompt.controller === controller else { return }
+        prompt.ridden = (duration, timing)
+        DispatchQueue.main.async { [weak prompt] in prompt?.ridden = nil }
     }
 
     #if DEBUG
@@ -244,6 +259,8 @@ final class SavePasswordPrompt: FloatingPanelView {
     }
 
     static func debugClose() { current?.close(saved: false) }
+    /// The name it would save.
+    var debugUsername: String { usernameField.stringValue }
 
     /// For the debug bridge: Save or Not Now on the prompt showing, as its buttons would.
     /// Says so when there's none yet: it comes up a moment after the sign-in, and an answer sent before then is lost.

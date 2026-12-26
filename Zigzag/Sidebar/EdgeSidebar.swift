@@ -96,10 +96,15 @@ enum EdgePreviewHoverPolicy {
     static let movement: CGFloat = 2
     /// Off the panel this long, the page folds back.
     static let leave: TimeInterval = 0.18
+    /// Out this long, a page was looked at, not passed on the way to another row.
+    static let look: TimeInterval = 5
 
     static func rests(now: TimeInterval, since: TimeInterval, moved: Bool) -> Bool {
         !moved && now - since >= dwell
     }
+
+    /// Whether a page put away counts as used there, for the Archive, Clear and its row's fading.
+    static func wasUsed(out: TimeInterval, hadKeyboard: Bool) -> Bool { hadKeyboard || out >= look }
 }
 
 /// Where and when the screen's edge brings the sidebar out over other apps (#363).
@@ -243,6 +248,8 @@ final class EdgeSidebar {
     static var debugPointer: NSPoint?
     /// Whether tests count the page as having the keyboard, which a test host behind other apps can't give it.
     static var debugPageHasKeyboard: Bool?
+    /// Whether tests count Zigzag as the app in front, which a test host behind other apps can't.
+    static var debugAppIsActive: Bool?
     /// The app the panel should give the keyboard back to, and the one it did, for tests.
     static var debugAppBeforePanel: NSRunningApplication?
     static var debugRestoredApp: NSRunningApplication?
@@ -274,6 +281,33 @@ final class EdgeSidebar {
         if let has = Self.debugPageHasKeyboard { return has }
         #endif
         return preview.map(pageHasKeyboard) == true || panel?.isKeyWindow == true
+    }
+
+    private var panelHasKeyboard: Bool {
+        #if DEBUG
+        if let has = Self.debugPageHasKeyboard { return has }
+        #endif
+        return panel?.isKeyWindow == true
+    }
+
+    /// Whether a name is being typed in the panel's sidebar (a new folder's, or Rename).
+    private var isNaming: Bool {
+        guard let container = host?.container, let editor = panel?.firstResponder as? NSTextView, editor.isFieldEditor else { return false }
+        return (editor.delegate as? NSView)?.isDescendant(of: container) == true
+    }
+
+    /// A page asking to be shown waits while the edge sidebar is out, unless its own window was clicked into or it's
+    /// being closed and has a question first ("Leave this page?").
+    func pageShowWaits(_ tab: Tab, for window: NSWindow?) -> Bool {
+        isShowing && window?.isKeyWindow != true && !tab.comesForwardToAsk
+    }
+
+    /// Whether Zigzag is the app in front.
+    private var appIsActive: Bool {
+        #if DEBUG
+        if let active = Self.debugAppIsActive { return active }
+        #endif
+        return NSApp.isActive
     }
 
     /// The pointer on screen: every read of it here comes through this.
@@ -342,6 +376,8 @@ final class EdgeSidebar {
     }
     private var previewWork: DispatchWorkItem?
     private var closeWork: DispatchWorkItem?
+    /// Whether the pending hover rest began with the pointer on the panel.
+    private var hoverRestStartedOnPanel = false
     /// Counts hovers, so a rest check left from the row before can't preview it.
     private var hoverCheck = 0
     /// The window's list while the panel is out: a closed page or a space switch puts the preview away.
@@ -516,7 +552,7 @@ final class EdgeSidebar {
                 guard let self else { return }
                 self.activationWork = nil
                 guard self.isShowing else { return }
-                if NSApp.isActive, self.preview?.window?.isKeyWindow == true { return }
+                if self.appIsActive, self.sidebarHasKeyboard { return }
                 self.hide(animated: false)
             }
         }
@@ -565,6 +601,10 @@ final class EdgeSidebar {
         guard let screen = screenAtPointer(), atEdge(onRight: BrowserRootView.sidebarOnRight, screen: screen),
               targetForEdge(on: screen) != nil else { return cancelDwell() }
         guard dwellTimer == nil else { return }
+        armDwellTimer()
+    }
+
+    private func armDwellTimer() {
         let timer = Timer(timeInterval: EdgeSidebarLayout.dwell, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated { self?.dwelled() }
         }
@@ -602,6 +642,13 @@ final class EdgeSidebar {
         show(on: .init(screen), for: target)
     }
 
+    #if DEBUG
+    /// Tests arm the dwell timer without the pointer reaching the screen's edge.
+    func debugScheduleDwell() { cancelDwell(); armDwellTimer() }
+    /// Whether a dwell timer is waiting to bring the panel out.
+    var debugDwellPending: Bool { dwellTimer != nil }
+    #endif
+
     /// A Space-only panel cannot outlive its browser window's place on this display.
     private func closeIfOutsideScope() {
         guard isShowing, Self.isOnlyOnItsSpace else { return }
@@ -622,12 +669,12 @@ final class EdgeSidebar {
         // A pressed button, a menu from the panel or a sheet keeps it out.
         var held = NSEvent.pressedMouseButtons != 0 || MenuPanel.current != nil
             || RunLoop.current.currentMode == .eventTracking || NSApp.modalWindow != nil
-            || host?.overlay.subviews.isEmpty == false || barRoom
+            || host?.overlay.subviews.isEmpty == false || barRoom || (panelHasKeyboard && isNaming)
         #if DEBUG
         if Self.debugHoldsOpen { held = true }
         #endif
-        // The menu's room goes with the menu; the bar's room stays while the bar is out; the page's while a page is.
-        let frame = barRoom ? newTabBarFrame : pageIsOut ? previewPanelFrame : cardPanelFrame
+        // The menu's room goes with the menu; the bar's room stays while the bar is out; the page's until it has folded.
+        let frame = barRoom ? newTabBarFrame : pageIsOut || host?.pageShowing == true ? previewPanelFrame : cardPanelFrame
         if MenuPanel.current == nil, panel.frame != frame { panel.setFrame(frame, display: true) }
         if MenuPanel.current == nil, menuCoversPage {
             menuCoversPage = false
@@ -637,7 +684,13 @@ final class EdgeSidebar {
         // The panel gets no mouse moves with another app in front, so the preview's strip follows from here.
         let point = pointer
         preview?.pointerMoved(toScreen: point)
-        if held || EdgeSidebarLayout.keeps(at: point, panel: frame) {
+        let onPanel = EdgeSidebarLayout.keeps(at: point, panel: frame)
+        if !onPanel, !pointerIsOnPage(point), hoverRestStartedOnPanel {
+            previewWork?.cancel()
+            previewWork = nil
+            hoverRestStartedOnPanel = false
+        }
+        if held || onPanel {
             leftAt = nil
             return
         }
@@ -653,6 +706,7 @@ final class EdgeSidebar {
     func hover(_ tab: Tab?, bookmark: Bookmark? = nil, in controller: BrowserWindowController) {
         previewWork?.cancel()
         previewWork = nil
+        hoverRestStartedOnPanel = false
         guard isShowing, target === controller else {
             closePreview(animated: false, panelStays: false)
             return
@@ -696,6 +750,7 @@ final class EdgeSidebar {
                 return
             }
         }
+        hoverRestStartedOnPanel = panel.map { EdgeSidebarLayout.keeps(at: pointer, panel: $0.frame) } ?? false
         scheduleHoverCheck(subject: chosen, in: controller, pointer: pointer,
                            since: ProcessInfo.processInfo.systemUptime, token: hoverCheck)
     }
@@ -722,11 +777,15 @@ final class EdgeSidebar {
         guard isShowing, target === controller else { return }
         previewWork?.cancel()
         previewWork = nil
+        hoverRestStartedOnPanel = false
         closeWork?.cancel()
         closeWork = nil
         hoverCheck += 1
         showPreview(.tab(tab), in: controller)
     }
+
+    /// A test's activation change, which a test host behind other apps doesn't get.
+    func debugActivationChanged() { activationChanged() }
     #endif
 
     /// A pointer crossing rows previews nothing; one that stops on a row does after a short rest.
@@ -740,8 +799,25 @@ final class EdgeSidebar {
                 let point = self.pointer
                 let moved = abs(point.x - pointer.x) > EdgePreviewHoverPolicy.movement
                     || abs(point.y - pointer.y) > EdgePreviewHoverPolicy.movement
+                if self.hoverRestStartedOnPanel {
+                    let onPanel = self.panel.map { EdgeSidebarLayout.keeps(at: point, panel: $0.frame) } ?? false
+                    let onRow = self.subjectOnRow(at: point)
+                    let sameSubject: Bool
+                    switch subject {
+                    case .tab(let expected):
+                        sameSubject = onRow.tab === expected
+                    case .bookmark(let expected):
+                        sameSubject = onRow.bookmark?.id == expected.id
+                    }
+                    guard onPanel || self.pointerIsOnPage(point), sameSubject else {
+                        self.previewWork = nil
+                        self.hoverRestStartedOnPanel = false
+                        return
+                    }
+                }
                 if EdgePreviewHoverPolicy.rests(now: now, since: since, moved: moved) {
                     self.previewWork = nil
+                    self.hoverRestStartedOnPanel = false
                     self.showPreview(subject, in: controller)
                 } else {
                     self.scheduleHoverCheck(subject: subject, in: controller, pointer: point, since: moved ? now : since,
@@ -902,6 +978,7 @@ final class EdgeSidebar {
     private func closePreview(animated: Bool = true, panelStays: Bool = true) {
         previewWork?.cancel()
         previewWork = nil
+        hoverRestStartedOnPanel = false
         closeWork?.cancel()
         closeWork = nil
         if let blank {
@@ -984,6 +1061,7 @@ final class EdgeSidebar {
             hoverCheck += 1
             previewWork?.cancel()
             previewWork = nil
+            hoverRestStartedOnPanel = false
             closeWork?.cancel()
             closeWork = nil
             let wasOut = blank != nil || preview.map { !$0.isLeavingDock } == true
@@ -1015,6 +1093,14 @@ final class EdgeSidebar {
     // MARK: The panel
 
     func show(on display: EdgeSidebarLayout.Display, for target: BrowserWindowController) {
+        managerToken?.cancel()
+        managerToken = nil
+        cancelDwell()
+        activationWork?.cancel()
+        activationWork = nil
+        followTimer?.invalidate()
+        followTimer = nil
+        hoverRestStartedOnPanel = false
         let visible = display.visibleFrame
         if self.target !== target { self.target?.discardEdgeSidebar() }
         self.target = target
@@ -1060,6 +1146,7 @@ final class EdgeSidebar {
     /// Puts the panel away; without the slide when Zigzag is coming forward. `restoringFocus`: the person closed the
     /// panel rather than picking something that should bring the browser forward.
     func hide(animated: Bool = true, restoringFocus: Bool = false) {
+        cancelDwell()
         // Before the page closes: closing it while Zigzag is active would bring the browser window forward.
         var restores = false
         if restoringFocus, sidebarHasKeyboard {
@@ -1078,6 +1165,8 @@ final class EdgeSidebar {
         menuCoversPage = false
         closePreview(animated: false, panelStays: false)
         guard isShowing, let panel else { return }
+        // A name typed so far is kept, as when a click elsewhere ends it.
+        if isNaming { panel.makeFirstResponder(nil) }
         if panel.isVisible { ComingForward.edgeWentAway() }
         isShowing = false
         shownDisplay = nil
@@ -1179,6 +1268,8 @@ final class EdgeSidebar {
             if Self.validates(answer, item) { NSApp.sendAction(action, to: answer, from: item) }
             return true
         }
+        // New Tab opens its bar over this screen, whatever keys it has.
+        if action == #selector(BrowserWindowController.newTab(_:)) { newTab(); return true }
         guard BrowserWindow.browserActions.contains(NSStringFromSelector(action)) else { return false }
         if target.responds(to: action) {
             if target.validateMenuItem(item) {
@@ -1190,6 +1281,13 @@ final class EdgeSidebar {
         guard let app = [NSApp.delegate as AnyObject?, NSApp].compactMap({ $0 as? NSObject }).first(where: { $0.responds(to: action) })
         else { return false }
         if Self.validates(app, item) { NSApp.sendAction(action, to: app, from: item) }
+        return true
+    }
+
+    /// ⌘Z and ⇧⌘Z in the panel: the browser's undo for its sidebar.
+    fileprivate func undo(redo: Bool) -> Bool {
+        guard isShowing, let undo = target?.sidebarUndo, redo ? undo.canRedo : undo.canUndo else { return false }
+        redo ? undo.redo() : undo.undo()
         return true
     }
 
@@ -1290,13 +1388,12 @@ final class EdgeSidebarPanel: NSPanel {
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        let mods = event.modifierFlags.intersection([.command, .shift, .option, .control])
-        if mods == .command, event.charactersIgnoringModifiers?.lowercased() == "t" {
-            EdgeSidebar.shared.newTab()
-            return true
-        }
         // Vim keys (Settings › Tabs) come before the menu bar: with New Tab's bar out, ⌃J and ⌃K step its list.
         if EdgeSidebar.shared.newTabBar?.handleVimKey(event) == true { return true }
+        // What was last done in the sidebar, as in the window. A name being typed keeps its own undo.
+        let mods = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        if Shortcuts.latinKey(of: event) == "z", mods == .command || mods == [.command, .shift],
+           !(firstResponder is NSText), EdgeSidebar.shared.undo(redo: mods.contains(.shift)) { return true }
         // A nonactivating panel gets no key equivalents from the menu bar by itself: the rest are routed here.
         if EdgeSidebar.shared.performKeyEquivalent(event, own: EdgeSidebar.responders(of: self, viewsOnly: true)) { return true }
         return super.performKeyEquivalent(with: event)
@@ -1325,7 +1422,7 @@ final class EdgeSidebarHost: NSView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
 
     /// The room beside the card: where a page comes out, and where the new-tab bar opens (#560).
     var roomFrame: NSRect {
@@ -1542,7 +1639,7 @@ final class EdgeAsleepPageView: NSView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
 
     /// The page is behind another app when it's clicked: the first click counts, anywhere on the card.
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { onClick != nil }

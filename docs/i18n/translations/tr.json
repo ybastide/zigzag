@@ -631,6 +631,12 @@
         "value": "Space’leri, sabitlenmiş sekmeleri ve favorileri sizinkilere eklenir. Buradan hiçbir şey kaldırılmaz."
       }
     },
+    "Its spaces, pinned tabs, favorites and bookmarks are added to yours. Nothing here is removed.": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "Space’leri, sabitlenmiş sekmeleri, favorileri ve yer işaretleri sizinkilere eklenir. Buradan hiçbir şey kaldırılmaz."
+      }
+    },
     "Export Your Data…": {
       "stringUnit": {
         "state": "translated",
@@ -679,6 +685,12 @@
         "value": "Space’leriniz, favorilerinizle birlikte sabitlenmiş sekme klasörleri olarak. Her tarayıcı içe aktarabilir."
       }
     },
+    "Your spaces as folders of pinned tabs, with your favorites. Any browser can import it. Bookmarks export from the Bookmarks menu.": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "Space’leriniz, favorilerinizle birlikte sabitlenmiş sekme klasörleri olarak. Her tarayıcı içe aktarabilir. Yer işaretleri, Yer İşaretleri menüsünden dışa aktarılır."
+      }
+    },
     "Zigzag backup": {
       "stringUnit": {
         "state": "translated",
@@ -689,6 +701,12 @@
       "stringUnit": {
         "state": "translated",
         "value": "Space’ler, sabitlenmiş sekmeler, favoriler ve ayarlar. İçe Aktar penceresinden geri yükleyin."
+      }
+    },
+    "Spaces, pinned tabs, favorites, bookmarks and settings. Restore it from the Import window.": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "Space’ler, sabitlenmiş sekmeler, favoriler, yer işaretleri ve ayarlar. İçe Aktar penceresinden geri yükleyin."
       }
     },
     "Open tabs": {
@@ -821,6 +839,12 @@
       "stringUnit": {
         "state": "translated",
         "value": "Space’leri, sabitlenmiş sekmeleri ve favorileri her durumda sizinkilere eklenir. Ayarları ve site ayarları buradakilerin yerine geçebilir."
+      }
+    },
+    "Its spaces, pinned tabs, favorites and bookmarks are added to yours either way. Its settings and site settings can replace the ones here.": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "Space’leri, sabitlenmiş sekmeleri, favorileri ve yer işaretleri her durumda sizinkilere eklenir. Ayarları ve site ayarları buradakilerin yerine geçebilir."
       }
     },
     "Use Backup’s Settings": {
@@ -2539,6 +2563,12 @@
       "stringUnit": {
         "state": "translated",
         "value": "⌘, ⌥ veya ⌃ ekleyin"
+      }
+    },
+    "Can’t be used here": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "Burada kullanılamaz"
       }
     },
     "Added %@": {
@@ -7079,10 +7109,16 @@
         "value": "Sertifikasına güvenilmiyor. Zigzag’den çıkana kadar yine de ziyaret etmeyi seçtiniz."
       }
     },
-    "Its extensions and everything they hold, including any wallets, are deleted, along with its sign-ins and history. Make sure you have your recovery phrases. This can’t be undone.": {
+    "Its extensions and everything they hold, including any wallets, are deleted, along with its sign-ins, history and bookmarks. Make sure you have your recovery phrases. This can’t be undone.": {
       "stringUnit": {
         "state": "translated",
-        "value": "Genişletmeleri ve içerdiği her şey, cüzdanlar dahil, girişleri ve geçmişiyle birlikte silinir. Kurtarma ifadelerinizin elinizde olduğundan emin olun. Bu işlem geri alınamaz."
+        "value": "Genişletmeleri ve içerdiği her şey, cüzdanlar dahil, girişleri, geçmişi ve yer işaretleriyle birlikte silinir. Kurtarma ifadelerinizin elinizde olduğundan emin olun. Bu işlem geri alınamaz."
+      }
+    },
+    "Its extensions and everything they hold, including any wallets, are deleted, along with its sign-ins, history and bookmarks. Make sure you have your recovery phrases. This can’t be undone.": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "Genişletmeleri ve içerdiği her şey, cüzdanlar dahil, girişleri, geçmişi ve yer işaretleriyle birlikte silinir. Kurtarma ifadelerinizin elinizde olduğundan emin olun. Bu işlem geri alınamaz."
       }
     },
     "Its files changed and now ask for more. Until you allow it, it runs without it.": {
@@ -7127,10 +7163,16 @@
         "value": "Bu Mac’teki ayarları ve verileri de silinir. Chrome Web Store’dan yeniden ekleyebilirsiniz."
       }
     },
-    "Its sign-ins, history, favorites and extensions are deleted, with everything the extensions hold, wallets included.": {
+    "Its sign-ins, history, bookmarks, favorites and extensions are deleted, with everything the extensions hold, wallets included.": {
       "stringUnit": {
         "state": "translated",
-        "value": "Girişleri, geçmişi, favorileri ve genişletmeleri, genişletmelerin sakladığı her şeyle birlikte (cüzdanlar dahil) silinir."
+        "value": "Girişleri, geçmişi, yer işaretleri, favorileri ve genişletmeleri, genişletmelerin sakladığı her şeyle birlikte (cüzdanlar dahil) silinir."
+      }
+    },
+    "Its sign-ins, history, favorites, bookmarks and extensions are deleted, with everything the extensions hold, wallets included.": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "Girişleri, geçmişi, favorileri, yer işaretleri ve genişletmeleri, genişletmelerin sakladığı her şeyle birlikte (cüzdanlar dahil) silinir."
       }
     },
     "Its spaces move to %@.": {
@@ -13531,6 +13573,12 @@
         "value": "Space’leriniz, sekmeleriniz, favorileriniz ve geçmişiniz son güncellemeden önceki hâline döner ve Zigzag yeniden başlar. Girişler ve parolalar etkilenmez."
       }
     },
+    "Your spaces, tabs, favorites and history go back to how they were before the last update, and Zigzag restarts. Bookmarks missing since then are added back. Logins and passwords aren’t affected.": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "Space’leriniz, sekmeleriniz, favorileriniz ve geçmişiniz son güncellemeden önceki hâline döner ve Zigzag yeniden başlar. O zamandan beri eksik olan yer işaretleri geri eklenir. Girişler ve parolalar etkilenmez."
+      }
+    },
     "Your tabs and spaces are saved, and History › Reopen Last Session brings them back.": {
       "stringUnit": {
         "state": "translated",
@@ -13589,6 +13637,12 @@
       "stringUnit": {
         "state": "translated",
         "value": "Çevrimdışısınız"
+      }
+    },
+    "You’re offline.": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "Çevrimdışısınız."
       }
     },
     "You’re signed in to your sites here too. You can bring more over anytime from Settings.": {

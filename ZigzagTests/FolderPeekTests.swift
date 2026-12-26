@@ -9,10 +9,10 @@ struct FolderPeekTests {
     private var space: UUID { Library.shared.spaces[0].id }
 
     /// A window on the first space with one tab, and a shut folder of `count` pinned pages named Page 0, Page 1, ….
-    private func inWindow(pages count: Int = 3, _ body: (BrowserWindowController, BookmarkFolder, [Bookmark]) async throws -> Void) async throws {
+    private func inWindow(pages count: Int = 3, isPrivate: Bool = false, _ body: (BrowserWindowController, BookmarkFolder, [Bookmark]) async throws -> Void) async throws {
         let before = Library.shared.snapshot
         defer { Library.shared.restore(before) }
-        let manager = TabManager(spaceID: space)
+        let manager = TabManager(spaceID: space, isPrivate: isPrivate)
         defer { manager.invalidate() }
         let tab = Tab(url: nil, title: "Tab", spaceID: space)
         manager.adopt([tab], in: space)
@@ -69,13 +69,80 @@ struct FolderPeekTests {
             #expect(panel.pages.map(\.id) == pins.map(\.id) + [inner.id])
             #expect(panel.filter == nil)
             // The folder inside is a line over its page, which is set in.
-            let entries = FolderPeek.entries(of: folder.id)
+            let entries = FolderPeek.entries(of: folder.id, isPrivate: false)
             #expect(entries.count == 5)
             #expect(entries[3] == .folder(try #require(Library.shared.folder(nested.id)).opened, depth: 0))
             #expect(entries[4] == .page(inner, depth: 1))
             // Beside the sidebar, over the page.
             #expect(panel.frame.minX >= controller.root.sidebarContainer.frame.maxX)
             #expect(Library.shared.folder(folder.id)?.isOpen == false)
+        }
+    }
+
+    /// A live folder inside it and its pages: listed in a window, never in a private one, nor opened with the rest there.
+    @Test(arguments: [false, true])
+    func aPrivateWindowsPanelHasNoLiveFolder(isPrivate: Bool) async throws {
+        try await inWindow(isPrivate: isPrivate) { controller, folder, pins in
+            @MainActor func fill(_ parent: UUID) throws -> Bookmark {
+                let live = try #require(Library.shared.addLiveFolder(named: "Feed", source: .feed(URL(string: "http://127.0.0.1:9/peek/feed")!), limit: 10,
+                                                                     namedByFeed: false, in: space, parent: parent))
+                Library.shared.setLiveItems([LiveItem(key: "new", url: URL(string: "http://127.0.0.1:9/peek/new")!, title: "New", bookmarkID: UUID())],
+                                            ofFolder: live.id)
+                Library.shared.setFolderOpen(parent, false)
+                return try #require(Library.shared.allBookmarkIDs(inFolder: live.id).first.flatMap(Library.shared.bookmark))
+            }
+            let peek = controller.folderPeek
+            let new = try fill(folder.id)
+            let shown = isPrivate ? pins.map(\.id) : pins.map(\.id) + [new.id]
+            peek.rested(on: folder.id, row: try row(controller, folder.id))
+            let panel = try #require(peek.panel)
+            #expect(Set(panel.pages.map(\.id)) == Set(shown))
+            #expect(panel.entries.count == (isPrivate ? 3 : 5))
+            // The library changing under it brings none in.
+            Library.shared.updateBookmark(pins[0].id, title: "Renamed")
+            #expect(peek.panel?.pages.first { $0.id == pins[0].id }?.title == "Renamed")
+            #expect(Set(panel.pages.map(\.id)) == Set(shown))
+            peek.hide()
+            controller.openAllInTabs(folder.id)
+            let opened = controller.tabManager.currentTabs.compactMap(\.url)
+            #expect(opened.count == shown.count && opened.contains(new.url) == !isPrivate)
+            // With nothing else in it, it's an empty folder there.
+            let outer = try #require(Library.shared.addFolder(named: "Outer", with: [], in: space))
+            _ = try fill(outer.id)
+            peek.rested(on: outer.id, row: try row(controller, outer.id))
+            #expect(peek.isOpen == !isPrivate)
+        }
+    }
+
+    /// A pinned split's row carries all its pages; here each has its line, to find and to pick.
+    @Test func aPinnedSplitListsEveryPage() async throws {
+        try await inWindow { controller, folder, pins in
+            Library.shared.addPinnedSplits([PinnedSplit(left: pins[0].id, right: pins[1].id)], in: space)
+            let peek = controller.folderPeek
+            peek.rested(on: folder.id, row: try row(controller, folder.id))
+            let panel = try #require(peek.panel)
+            #expect(panel.entries == pins.map { FolderPeek.Entry.page($0, depth: 0) })
+            #expect(FolderPeek.matching(panel.entries, "peek/1").compactMap(\.page?.id) == [pins[1].id])
+            panel.onPick?(pins[1])
+            #expect(controller.tabManager.selectedTab?.bookmarkID == pins[1].id)
+        }
+    }
+
+    /// Splits pinned above the folder don't move a folder inside it: the panel's order is the sidebar's.
+    @Test func aFolderInsideKeepsItsPlaceBelowPinnedSplits() async throws {
+        try await inWindow { _, folder, pins in
+            let above = try (0..<4).map { i in
+                try #require(Library.shared.addBookmark(url: URL(string: "http://127.0.0.1:9/peek/above/\(i)")!, title: "Above \(i)", to: space, at: i)).id
+            }
+            Library.shared.addPinnedSplits([PinnedSplit(left: above[0], right: above[1]), PinnedSplit(left: above[2], right: above[3])], in: space)
+            let inner = try #require(Library.shared.addBookmark(url: URL(string: "http://127.0.0.1:9/peek/inner")!, title: "Inside", to: space))
+            let nested = try #require(Library.shared.addFolder(named: "Inner", with: [inner.id], in: space, parent: .some(folder.id)))
+            // Dropped between the folder's first two pages.
+            let index = try #require(Library.shared.bookmarks(in: space).filter { $0.id != inner.id }.firstIndex { $0.id == pins[1].id })
+            let drop = SidebarDrop(section: .bookmarks, index: index, folder: folder.id,
+                                   place: .gap(above: .bookmark(pins[0].id), below: .bookmark(pins[1].id), depth: 1))
+            #expect(Library.shared.movePinned(.folder(nested.id), to: drop, in: space))
+            #expect(FolderPeek.entries(of: folder.id, isPrivate: false).compactMap(\.page?.id) == [pins[0].id, inner.id, pins[1].id, pins[2].id])
         }
     }
 
@@ -285,6 +352,60 @@ struct FolderPeekTests {
                 peek.followPointer()
                 #expect(!peek.isOpen)
             }
+        }
+    }
+
+    /// Rename chosen in a menu over another row: that row lights under the still pointer, and neither its card nor its
+    /// panel comes out while the name is typed. The pointer coming onto it opens them, as ever.
+    @Test(arguments: ["tab", "folder"])
+    func aRowLitAsAMenuClosesOpensNothingUntilThePointerComesOntoIt(_ kind: String) async throws {
+        try await inWindow { controller, folder, _ in
+            let window = try #require(controller.window), list = controller.sidebar.list
+            let named = try #require(controller.tabManager.selectedTab)
+            let other = Tab(url: URL(string: "about:blank#other"), title: "Other", spaceID: space)
+            controller.tabManager.adopt([other], in: space)
+            let folderRow = try row(controller, folder.id)
+            let row = try #require((kind == "tab" ? list.row(for: other) : folderRow) as? InteractiveView)
+            window.orderFrontRegardless()
+            var pointer = NSPoint(x: -100, y: -100)
+            let active = SidebarView.appIsActive, landed = TouchPress.landedAt
+            InteractiveView.debugPointerInWindow = { pointer }
+            InteractiveView.heldButtons = { 0 }
+            SidebarView.appIsActive = { true }
+            TouchPress.landedAt = nil
+            controller.previews.debugRow = row
+            defer {
+                MenuPanel.current?.close(animated: false)
+                HoverHold.release()
+                InteractiveView.debugPointerInWindow = nil
+                InteractiveView.heldButtons = { NSEvent.pressedMouseButtons }
+                SidebarView.appIsActive = active
+                TouchPress.landedAt = landed
+                controller.previews.hide()
+                controller.previews.debugRow = nil
+                window.makeFirstResponder(window.contentView)
+            }
+            let middle = row.convert(NSPoint(x: row.bounds.midX, y: row.bounds.midY), to: nil)
+            let menu = try #require(MenuPanel.show(menu: SidebarMenus.itemMenu(for: .tab(named.id), controller: controller), from: row,
+                                                   placement: .at(NSPoint(x: middle.x - 20, y: middle.y + 20))))
+            pointer = middle
+            try await Task.sleep(for: .milliseconds(50))
+            try #require(menu.bounds.contains(menu.convert(pointer, from: nil)) && !row.isHovered, "the menu covers the row")
+            for (code, characters) in [(UInt16(15), "ren"), (36, "\r")] {
+                let key = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                                                        context: nil, characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code))
+                #expect(menu.handleKey(key))
+            }
+            let opensAfter = Duration.seconds(Tokens.Motion.previewDelay + 0.3)
+            try await Task.sleep(for: opensAfter)
+            #expect((list.row(for: named) as? TabRowView)?.isRenaming == true)
+            #expect(row.isHovered)
+            #expect(!controller.previews.isShowing && !controller.folderPeek.isOpen)
+            // Off the row and back.
+            row.isHovered = false
+            row.isHovered = true
+            try await Task.sleep(for: opensAfter)
+            #expect(kind == "tab" ? controller.previews.isShowing : controller.folderPeek.isOpen)
         }
     }
 
@@ -521,6 +642,95 @@ struct FolderPeekTests {
             peek.debugPointer = .row
             peek.rested(on: folder.id, row: try row(controller, folder.id))
             #expect(controller.root.keepsRevealed?() == true)
+        }
+    }
+
+    /// Rows coming and going under a pointer at rest, as the list narrows or scrolls by key, leave the lit page to the
+    /// keys.
+    @Test func aRestingPointerLeavesTheLitPageToTheKeys() async throws {
+        try await inWindow(pages: FolderPeekPanel.maxRows + 6) { controller, folder, pins in
+            let window = try #require(controller.window)
+            window.setFrameOrigin(NSPoint(x: -6000, y: 200))
+            window.orderFrontRegardless()
+            let peek = controller.folderPeek
+            peek.rested(on: folder.id, row: try row(controller, folder.id))
+            let panel = try #require(peek.panel)
+            panel.layoutSubtreeIfNeeded()
+            let scroll = try #require(panel.subviews.flatMap(\.subviews).compactMap { $0 as? NSScrollView }.first)
+            @MainActor func rows() -> [InteractiveView] { scroll.documentView?.subviews.compactMap { $0 as? InteractiveView } ?? [] }
+            let first = try #require(rows().first)
+            var pointer = first.convert(NSPoint(x: first.bounds.midX, y: first.bounds.height * 3.5), to: nil)
+            // Just inside the list's edges, where a row only peeks out.
+            let edge = FolderPeekPanel.pad / 2
+            let top = first.convert(NSPoint(x: first.bounds.midX, y: edge), to: nil)
+            let bottom = first.convert(NSPoint(x: first.bounds.midX, y: FolderPeekPanel.rowHeight * CGFloat(FolderPeekPanel.maxRows) + edge), to: nil)
+            InteractiveView.debugPointerInWindow = { pointer }
+            InteractiveView.heldButtons = { 0 }
+            defer {
+                InteractiveView.debugPointerInWindow = nil
+                InteractiveView.heldButtons = { NSEvent.pressedMouseButtons }
+            }
+            /// The row under the pointer, once the rows' tracking areas have looked.
+            @MainActor func hovered() -> Int? {
+                rows().forEach { $0.refreshHover() }
+                return rows().firstIndex { $0.isHovered }
+            }
+            #expect(hovered() == 3 && panel.highlighted == 3)
+
+            // Typed: the first match is lit, not the one now under the pointer.
+            @MainActor func typeFilter() throws {
+                panel.filter?.stringValue = "peek"
+                panel.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification))
+                try #require(rows().count == pins.count)
+            }
+            try typeFilter()
+            #expect(hovered() == 3 && panel.highlighted == 0)
+            // ↓ goes on to the last one, the list scrolling under the pointer.
+            for step in 1..<pins.count {
+                panel.move(1)
+                _ = hovered()
+                #expect(panel.highlighted == step)
+            }
+            let under = try #require(hovered())
+            #expect(under > 3 && under < pins.count - 1)
+            // The pointer moving on its row lights it.
+            pointer.x += 3
+            let moved = try #require(NSEvent.mouseEvent(with: .mouseMoved, location: pointer, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                        windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0))
+            panel.mouseMoved(with: moved)
+            #expect(panel.highlighted == under)
+            // Off its row and back to where it rested, it lights it again.
+            let rest = pointer
+            panel.move(-1)
+            pointer.y -= FolderPeekPanel.rowHeight
+            panel.mouseMoved(with: moved)
+            #expect(hovered() == under + 1 && panel.highlighted == under + 1)
+            pointer = rest
+            #expect(hovered() == under && panel.highlighted == under)
+            // So does a scroll by hand.
+            panel.move(1)
+            scroll.contentView.scroll(to: .zero)
+            NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: scroll)
+            #expect(hovered() == 3 && panel.highlighted == 3)
+
+            // At the list's edges the page just lit is itself carried out from under the pointer, and stays lit.
+            pointer = bottom
+            #expect(hovered() == FolderPeekPanel.maxRows && panel.highlighted == FolderPeekPanel.maxRows)
+            try typeFilter()
+            #expect(hovered() == FolderPeekPanel.maxRows && panel.highlighted == 0)
+            for step in 1..<pins.count {
+                panel.move(1)
+                _ = hovered()
+                #expect(panel.highlighted == step)
+            }
+            pointer = top
+            let from = try #require(hovered())
+            #expect(from > 1 && panel.highlighted == from)
+            for step in (0..<from).reversed() {
+                panel.move(-1)
+                _ = hovered()
+                #expect(panel.highlighted == step)
+            }
         }
     }
 

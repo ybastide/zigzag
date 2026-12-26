@@ -45,6 +45,8 @@ page is the one hand-off to WebKit's own full screen.
 - The page goes into a split → it keeps its fill in its pane and the Space is given back.
   Test: WholeScreenLayoutTests.theWholeScreenEndsWhenThePageIsNoLongerAlone
   Test: WholeScreenLayoutTests.aVideoThatGoesIntoASplitKeepsItsFill
+- New Split View on that page, with an address, a search or a page from History or Bookmarks → the same.
+  Test: WholeScreenLayoutTests.newSplitViewBesideAVideoKeepsItsFill
 - With tabs shared between windows, choose the tab in another window → the page goes there, and the window it left gives
   the Space back, its sidebar and bar around Show Here.
   Test: WholeScreenLayoutTests.aVideoTakenByAnotherWindowEndsTheWholeScreenHere
@@ -58,6 +60,8 @@ page is the one hand-off to WebKit's own full screen.
   Test: WholeScreenLayoutTests.aPageOffScreenGoesToWebKit
 - A page in a web app window or Zigzag Mini asks → WebKit's own full screen.
   No test yet.
+- A page in a pop-up's window (a pop-out player) asks → WebKit's own full screen; with The Page, it fills the window.
+  Test: PageFullScreenTests.aPopUpsFullScreenIsWebKits
 
 ## Both
 - The setting or a site's choice changes → the window hears it; a page with The Whole Screen set to The Page gives
@@ -71,19 +75,41 @@ page is the one hand-off to WebKit's own full screen.
   Test: PageFullScreenTests.thePageScriptAlwaysFillsThePage
 - Esc or exitFullscreen → everything is given back as it was; the page doesn't hear the Esc.
   Test: PageFullScreenTests.escLeavesAndSoDoesZigzag
+- The page leaves → it is scrolled to where it was before it filled, and so is a box around the element. After The
+  Whole Screen it is scrolled back once more when the window has its old size, unless you scroll or press something
+  first, or the page scrolls itself. A page that scrolled itself or went to another address while it was filled stays
+  where it is.
+  Test: PageFullScreenTests.leavingGoesBackToWhereThePageWasScrolled
+  Test: PageFullScreenTests.thePageIsScrolledBackOnceTheWindowHasItsOldSize
+  Test: PageFullScreenTests.aPageThatMovedOnWhileFilledKeepsItsPlace
+- The page takes out what fills it, or puts it where it no longer shows → its full screen ends.
+  Test: PageFullScreenTests.anElementThePageTakesOutLeavesFullScreen
+  Test: PageFullScreenTests.aPlayerMovedWhereItStillShowsKeepsFilling
+  Test: PageFullScreenTests.aFrameOrWhatFillsItTakenOutLeavesFullScreen
 - The tab goes to another page, Back and Forward included → the page leaves its full screen: the next one shows with
   the bar and sidebar, and the Space the page took is given back.
   Test: PageFullScreenTests.goingToAnotherPageLeavesFullScreen
   Test: PageFullScreenTests.aNewPageInTheTabIsNeverInFullScreen
+- A tab falls asleep while its page fills → it wakes as any page does, with no expand button over it as it loads.
+  Test: PageFullScreenTests.aTabThatFallsAsleepLeavesFullScreen
 - A video's own full screen button → it fills the same way.
   Test: PageFullScreenTests.aVideosOwnFullScreenFillsThePageToo
+- A player in a web component fills the page → its shadow tree is told what fills it, as the document is, so its own
+  button leaves.
+  Test: PageFullScreenTests.aShadowTreeIsToldWhatFillsThePage
+- A page's or a web component's own :fullscreen styles → they are used while it fills, in @layer, @container and nested
+  rules too, and in a component for what fills the page inside it.
+  Test: PageFullScreenTests.aWebComponentsOwnFullScreenStylesAreUsed
 - While a page fills → nothing else on the page draws over the element (a fixed bar, a side column), as in WebKit's
   own full screen.
   Test: PageFullScreenTests.nothingOnThePageDrawsOverTheElement
-- A frame with allowfullscreen asks → the page around it fills with the frame.
+- A frame with allowfullscreen asks → the page around it fills with the frame, one inside a web component too.
   Test: PageFullScreenTests.aFrameFillsThePageWithItself
+  Test: PageFullScreenTests.aFrameInAWebComponentFillsThePage
 - A request without a click, or from a frame without allowfullscreen → nothing fills.
   Test: PageFullScreenTests.fillingThePageNeedsAClick
+- A page puts its own object where the script's messages go → it hears nothing, so it can't ask in the script's place.
+  Test: PageFullScreenTests.aPageCantReadHowItsFullScreenIsTold
   Test: PageFullScreenTests.aFrameWithoutAllowFullscreenCantFillThePage
 - A second request from the same click or key, or one after Esc or the page's own exit with no new click or key →
   nothing fills, and it isn't handed to WebKit either; the next click or key gives one more, as in Chrome and Safari.
@@ -94,5 +120,6 @@ page is the one hand-off to WebKit's own full screen.
 - The browser in full screen (⌃⌘F) with no page filling itself, Esc → the page has it alone: a site's menu closes and
   the browser stays in full screen, as in Safari and Chrome. ⌘. goes on as before.
   Test: WholeScreenLayoutTests.escInAFullScreenWindowStaysWithThePage
+  Test: WholeScreenLayoutTests.escKeyEventsThroughTheWindowStayInFullScreen
   Test: WholeScreenLayoutTests.escThroughTheWindowNeverLeavesFullScreen
   Test: WholeScreenLayoutTests.escAnsweredLateStillStaysInFullScreen

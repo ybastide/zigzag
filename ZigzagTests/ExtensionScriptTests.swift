@@ -92,6 +92,108 @@ extension ExtensionScriptTests {
         #expect(context.evaluateScript("window.__zigzagTap === undefined")?.toBool() == true)
     }
 
+    /// tab-capture.js begun on a page with `elements`, made with `media(name, address)`. `__routed` names what went
+    /// through Web Audio; `__files` holds the blob: addresses that can be read.
+    private func capture(of elements: String) throws -> JSContext {
+        let url = try #require(Bundle.main.url(forResource: "tab-capture", withExtension: "js"))
+        let source = try String(contentsOf: url, encoding: .utf8)
+        let context = JSContext()!
+        context.exceptionHandler = { _, exception in Issue.record("\(exception?.toString() ?? "")") }
+        context.evaluateScript("""
+        var HTMLMediaElement = class { constructor(name, address) { this.name = name; this.paused = true; this.currentSrc = address; } };
+        const media = (name, address) => new HTMLMediaElement(name, address);
+        var __files = new Set(), __routed = [], __onPlay = null, __answer = '';
+        var AbortController = class { abort() {} };
+        var fetch = async (address) => { if (!__files.has(address)) throw new TypeError('Load failed'); };
+        var window = {}, __elements = \(elements);
+        var document = { documentElement: {}, querySelectorAll: () => Object.values(__elements),
+                         addEventListener: (name, listener) => { __onPlay = listener; }, removeEventListener: () => {} };
+        var MutationObserver = class { observe() {} disconnect() {} };
+        const node = () => ({ connect: () => {}, disconnect: () => {} });
+        var AudioContext = class {
+          constructor() { this.state = 'running'; this.destination = {}; }
+          createGain() { return node(); }
+          createScriptProcessor() { return node(); }
+          createMediaElementSource(element) { __routed.push(element.name); return node(); }
+        };
+        const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+        const __run = new AsyncFunction('tap', 'stop', \(Self.quoted(source)));
+        __run('test', false).then((answer) => { __answer = JSON.stringify(answer); }, (e) => { __answer = 'failed: ' + e.message; });
+        """)
+        return context
+    }
+
+    /// Web Audio takes an element once and for good, and hears only silence from a streamed one: paused or still empty
+    /// when the capture begins, it's left to play where it does.
+    @Test func aPausedStreamedVideoIsNeverRouted() throws {
+        let context = try capture(of: """
+        { streamed: media('streamed', 'blob:https://example.com/media'), empty: media('empty', ''), later: media('later', ''),
+          file: media('file', 'data:audio/wav;base64,AAAA') }
+        """)
+        #expect(context.objectForKeyedSubscript("__answer")?.toString() == "{\"tapped\":1,\"streamed\":false}")
+        #expect(context.evaluateScript("__routed.join()")?.toString() == "file")
+        // Played: the streamed one, and an empty one that turned out streamed, still aren't touched.
+        context.evaluateScript("""
+        __onPlay({ target: __elements.streamed });
+        __elements.empty.currentSrc = 'blob:https://example.com/next';
+        __onPlay({ target: __elements.empty });
+        """)
+        #expect(context.evaluateScript("__routed.join()")?.toString() == "file")
+        // An empty one that turned out to be a file is.
+        context.evaluateScript("__elements.later.currentSrc = 'data:audio/wav;base64,AAAA'; __onPlay({ target: __elements.later });")
+        #expect(context.evaluateScript("__routed.join()")?.toString() == "file,later")
+    }
+
+    /// A blob: address is as often a file the page has, like a voice message, which Web Audio hears well.
+    @Test func aSoundFileAtABlobAddressIsRouted() throws {
+        let context = try capture(of: "(__files.add('blob:voice').add('blob:next').add('blob:last'), { voice: media('voice', 'blob:voice'), next: media('next', ''), last: media('last', '') })")
+        #expect(context.evaluateScript("__routed.join()")?.toString() == "voice")
+        context.evaluateScript("__elements.next.currentSrc = 'blob:next'; __onPlay({ target: __elements.next });")
+        #expect(context.evaluateScript("__routed.join()")?.toString() == "voice,next")
+        // Given a stream while its file was being looked at.
+        context.evaluateScript("__elements.last.currentSrc = 'blob:last'; __onPlay({ target: __elements.last }); __elements.last.currentSrc = 'blob:stream';")
+        #expect(context.evaluateScript("__routed.join()")?.toString() == "voice,next")
+        // The capture ended meanwhile.
+        context.evaluateScript("__elements.last.currentSrc = 'blob:last'; __onPlay({ target: __elements.last }); __run('test', true);")
+        #expect(context.evaluateScript("__routed.join()")?.toString() == "voice,next")
+    }
+
+    /// The messages a page sent, which a capture waits for: kept only for an extension that captures tabs, for as long
+    /// as the capture looks back, and an arriving message is written out once to find it.
+    @Test func sentMessagesAreKeptOnlyForTabCaptureAndComparedOnce() throws {
+        let source = ExtensionBridgeScript.source
+        let start = try #require(source.range(of: "  const sentEarlier = [];"))
+        let end = try #require(source.range(of: "  const afterEarlierMessages", range: start.upperBound..<source.endIndex))
+        func page(asking permission: String) -> JSContext {
+            let context = JSContext()!
+            context.exceptionHandler = { _, exception in Issue.record("\(exception?.toString() ?? "")") }
+            context.evaluateScript("""
+            var window = globalThis, asked = new Set(['\(permission)']), __listeners = [], __written = 0, __now = 1000;
+            Date.now = () => __now;
+            const stringify = JSON.stringify;
+            JSON.stringify = (value) => { __written++; return stringify(value); };
+            var api = { runtime: { onMessage: { addListener: (listener) => __listeners.push(listener) }, sendMessage: () => Promise.resolve() } };
+            var __arrives = (message) => { __written = 0; __listeners.forEach((listener) => listener(message)); return __written; };
+            \(source[start.lowerBound..<end.lowerBound])
+            for (let n = 0; n < 20; n++) api.runtime.sendMessage({ n });
+            """)
+            return context
+        }
+        let recorder = page(asking: "tabCapture")
+        #expect(recorder.evaluateScript("sentEarlier.length")?.toInt32() == 20)
+        #expect(recorder.evaluateScript("__arrives({ from: 'elsewhere' })")?.toInt32() == 1)
+        #expect(recorder.evaluateScript("__arrives({ n: 19 })")?.toInt32() == 1)
+        #expect(recorder.evaluateScript("sentEarlier.length")?.toInt32() == 19)
+        recorder.evaluateScript("__now += 2500")
+        #expect(recorder.evaluateScript("__arrives({ n: 1 })")?.toInt32() == 0)
+        #expect(recorder.evaluateScript("sentEarlier.length")?.toInt32() == 0)
+
+        let other = page(asking: "storage")
+        #expect(other.evaluateScript("__written")?.toInt32() == 0)
+        #expect(other.evaluateScript("__arrives({ n: 1 })")?.toInt32() == 0)
+        #expect(other.evaluateScript("sentEarlier.length")?.toInt32() == 0)
+    }
+
     @Test func stoppingTabCaptureRestoresSoundEvenAfterMediaBecomesStreamed() throws {
         let url = try #require(Bundle.main.url(forResource: "tab-capture", withExtension: "js"))
         let source = try String(contentsOf: url, encoding: .utf8)
@@ -1550,6 +1652,48 @@ struct ExtensionScriptTests {
         #expect(background.evaluateScript("__told.join()").toString() == "false x 1 explicit")
     }
 
+    /// WebKit puts a background to sleep 30 seconds after its last event, and a cookie change wakes it with nothing to
+    /// compare the cookies with: a slow LinkedIn sign-in never reached Kondo.
+    @Test func aBackgroundACookieChangeWakesHearsWhichCookie() {
+        func background(jar: String, kept: String) -> JSContext {
+            let world = Self.workerWorld(worker: true, setup: """
+            var __jar = \(jar), __kept = \(kept);
+            chrome.cookies = { getAll: () => Promise.resolve(__jar.map((c) => ({ ...c }))), onChanged: event() };
+            globalThis.__zigzagCookieLooks = {
+              last: () => Promise.resolve(__kept),
+              keep: (changes) => {
+                __kept = { ...__kept, ...changes };
+                for (const id of Object.keys(__kept)) if (__kept[id] === null) delete __kept[id];
+                return Promise.resolve();
+              },
+            };
+            """)
+            world.evaluateScript("""
+            var __told = [];
+            chrome.cookies.onChanged.addListener((info) => __told.push([info.removed, info.cookie.name, info.cookie.value, info.cause].join(' ')));
+            """)
+            world.evaluateScript("__flush()")
+            return world
+        }
+        let lang = "{ name: 'lang', value: 'en', domain: '.linkedin.com', path: '/', storeId: 'p' }"
+        let first = background(jar: "[\(lang)]", kept: "null")
+        #expect(first.evaluateScript("__told.length").toInt32() == 0)
+        let kept = first.evaluateScript("JSON.stringify(__kept)").toString()!
+        #expect(!kept.contains("\"en\""))
+
+        let signedIn = "[\(lang), { name: 'li_at', value: 'a', domain: '.www.linkedin.com', path: '/', storeId: 'p' }]"
+        let woken = background(jar: signedIn, kept: kept)
+        #expect(woken.evaluateScript("__told.join()").toString() == "false li_at a explicit")
+        let later = background(jar: signedIn.replacingOccurrences(of: "'en'", with: "'de'"), kept: woken.evaluateScript("JSON.stringify(__kept)").toString())
+        #expect(later.evaluateScript("__told.join()").toString() == "true lang  overwrite,false lang de explicit")
+        let signedOut = background(jar: "[]", kept: later.evaluateScript("JSON.stringify(__kept)").toString())
+        #expect(signedOut.evaluateScript("__told.sort().join()").toString() == "true lang  explicit,true li_at  explicit")
+        // One with no cookies at all is a look too.
+        #expect(signedOut.evaluateScript("JSON.stringify(__kept)").toString() == "{}")
+        #expect(background(jar: signedIn, kept: "{}").evaluateScript("__told.length").toInt32() == 2)
+        #expect(background(jar: "[]", kept: "null").evaluateScript("JSON.stringify(__kept)").toString() == "{}")
+    }
+
     @Test func permissionsContainsAnswersForAnOriginWithAPort() {
         // WebKit refuses a pattern with a port, as 1Password asks on local sites; Chrome answers, as the pattern without it does.
         let page = Self.workerWorld(worker: false, setup: """
@@ -1580,8 +1724,9 @@ struct ExtensionScriptTests {
           getAll: () => Promise.resolve({ permissions: ['storage', 'nativeMessaging'], origins: [] }),
         };
         var __held = false, __zigzag = [];
-        globalThis.__zigzagNativeHosts = {
-          held: () => Promise.resolve(__held),
+        globalThis.__zigzagPermissions = {
+          names: ['nativeMessaging'],
+          held: (names) => Promise.resolve(__held ? names : []),
           request: () => { __zigzag.push('request'); __held = true; return Promise.resolve(true); },
           remove: () => { __zigzag.push('remove'); const was = __held; __held = false; return Promise.resolve(was); },
         };
@@ -1618,6 +1763,42 @@ struct ExtensionScriptTests {
         page.evaluateScript("chrome.permissions.request({ permissions: ['tabs'] }).then((v) => { globalThis.__tabs = v; });")
         #expect(page.evaluateScript("__tabs").toBool() == true)
         #expect(page.evaluateScript("__webkit.join()").toString() == "contains tabs,request tabs")
+    }
+
+    /// WebKit refuses to ask for a permission it doesn't know, so Violentmonkey's downloads could never be turned on.
+    @Test func permissionsZigzagAnswersForAreAskedInOneQuestion() {
+        let page = Self.workerWorld(worker: false, setup: """
+        var __webkit = [], __zigzag = [], __held = [];
+        const known = (q) => { if ((q.permissions || []).includes('downloads')) throw new Error("'downloads' is not a valid permission"); };
+        chrome.permissions = {
+          contains: (q) => { known(q); return Promise.resolve(true); },
+          request: (q) => { known(q); __webkit.push((q.permissions || []).join('+') + '|' + (q.origins || []).join('+')); return Promise.resolve(true); },
+          remove: (q) => { known(q); return Promise.resolve(true); },
+          getAll: () => Promise.resolve({ permissions: ['storage'], origins: ['https://a.example/*'] }),
+        };
+        globalThis.__zigzagPermissions = {
+          names: ['downloads'],
+          held: (names) => Promise.resolve(names.filter((name) => __held.includes(name))),
+          request: (names) => { __zigzag.push(names.join('+')); __held = names; return Promise.resolve(true); },
+          remove: (names) => { __held = []; return Promise.resolve(true); },
+        };
+        """)
+        page.evaluateScript("chrome.permissions.contains({ permissions: ['downloads'] }).then((v) => { globalThis.__before = v; });")
+        #expect(page.evaluateScript("__before").toBool() == false)
+        page.evaluateScript("""
+        chrome.permissions.request({ permissions: ['downloads', 'tabs'], origins: ['https://b.example/*'] }).then((v) => { globalThis.__granted = v; });
+        """)
+        #expect(page.evaluateScript("__granted").toBool() == true)
+        #expect(page.evaluateScript("__zigzag.join()").toString() == "downloads+tabs")
+        #expect(page.evaluateScript("__webkit.join()").toString() == "|https://b.example/*")
+        page.evaluateScript("""
+        chrome.permissions.contains({ permissions: ['downloads'] }).then((v) => { globalThis.__after = v; });
+        chrome.permissions.getAll().then((all) => { globalThis.__all = all.permissions.join('+') + '|' + all.origins.join('+'); });
+        """)
+        #expect(page.evaluateScript("__after").toBool() == true)
+        #expect(page.evaluateScript("__all").toString() == "storage+downloads|https://a.example/*")
+        page.evaluateScript("chrome.permissions.remove({ permissions: ['downloads'] }).then(() => chrome.permissions.contains({ permissions: ['downloads'] })).then((v) => { globalThis.__gone = v; });")
+        #expect(page.evaluateScript("__gone").toBool() == false)
     }
 
     @Test func theBackgroundTellsZigzagWhileItListensForButtonClicks() {
@@ -1681,11 +1862,14 @@ struct ExtensionScriptTests {
             return context
         }
         let optional = bridged("{ manifest_version: 3, permissions: ['storage', 'nativeMessaging'], optional_permissions: ['nativeMessaging'] }")
-        optional.evaluateScript("__zigzagNativeHosts.held().then((v) => { globalThis.__held = v; }); __zigzagNativeHosts.request(); __zigzagNativeHosts.remove();")
+        optional.evaluateScript("__zigzagPermissions.held([]).then((v) => { globalThis.__held = v; }); __zigzagPermissions.request([]); __zigzagPermissions.remove([]);")
         #expect(optional.evaluateScript("__held").toBool() == true)
-        #expect(optional.evaluateScript("__sent.join()").toString() == "nativeHosts.held,nativeHosts.request,nativeHosts.remove")
+        #expect(optional.evaluateScript("__sent.join()").toString() == "optionalPermissions.held,optionalPermissions.request,optionalPermissions.remove")
         let required = bridged("{ manifest_version: 3, permissions: ['nativeMessaging'] }")
-        #expect(required.evaluateScript("typeof __zigzagNativeHosts").toString() == "undefined")
+        #expect(required.evaluateScript("typeof __zigzagPermissions").toString() == "undefined")
+        // Those WebKit answers for, and those the manifest requires as well, are left to it.
+        let mixed = bridged("{ manifest_version: 3, permissions: ['storage', 'history'], optional_permissions: ['downloads', 'tabs', 'history'] }")
+        #expect(mixed.evaluateScript("__zigzagPermissions.names.join()").toString() == "downloads")
     }
 
     @Test func nativeMessagingIsWebKitsToAnswerWithoutAnOptionalListing() {
@@ -2230,6 +2414,60 @@ extension ExtensionScriptTests {
         #expect(context.evaluateScript("__seen").toString() == ExtensionBridgeScript.noReceiver)
         #expect(context.evaluateScript("__id").toString() == "x")
         #expect(context.evaluateScript("chrome === api && chrome.runtime.lastError === null").toBool() == true)
+    }
+
+    /// An extension page's requests, an ordinary one and one to an app on this Mac: listeners added as Angular adds
+    /// them, `once`, an object with `handleEvent`, the request as the event's target, a type chosen before `open`, and
+    /// one used again after an abort, whose first answer comes late.
+    @MainActor @Test func anExtensionPagesRequestsWorkLikeWebKits() async throws {
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        let page = WKWebView(frame: .zero, configuration: configuration)
+        page.loadHTMLString("<title>page</title>", baseURL: URL(string: "https://extension.example/"))
+        for _ in 0..<500 where page.title != "page" || page.isLoading { try await Task.sleep(for: .milliseconds(20)) }
+        let result = try await page.callAsyncJavaScript("""
+            const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+            const event = () => ({ addListener: () => {}, removeListener: () => {}, hasListener: () => false, hasListeners: () => false });
+            const json = (path) => JSON.stringify({ path });
+            window.ended = [];
+            const app = async ({ fn, args }) => {
+              if (fn === 'cancel') { ended.push('ended'); return { value: null }; }
+              const path = new URL(args[0].url).pathname;
+              await wait(path === '/first' ? 150 : 300);
+              return { value: { status: 200, statusText: 'OK', headers: [], url: args[0].url, body: btoa(json(path)) } };
+            };
+            window.chrome = window.browser = { runtime: {
+              id: 'x', getManifest: () => ({ permissions: [] }),
+              sendNativeMessage: (host, message) => (message.ns === 'extensionFetch' ? app(message) : Promise.resolve({ value: null })),
+              connectNative: () => ({ onMessage: event(), onDisconnect: event(), postMessage: () => {} }),
+            } };
+            (0, eval)(source);
+            const got = [];
+            const blob = (path) => URL.createObjectURL(new Blob([json(path)]));
+            for (const address of [blob, (path) => 'http://127.0.0.1:9990' + path]) {
+              const xhr = new XMLHttpRequest();
+              let once = 0;
+              EventTarget.prototype.addEventListener.call(xhr, 'load', {
+                handleEvent(event) { got.push(event.target === xhr && event.target.response.path); },
+              });
+              xhr.addEventListener('readystatechange', () => { once += 1; }, { once: true });
+              xhr.onabort = () => got.push('abort');
+              xhr.responseType = 'json';
+              xhr.open('GET', address('/first'));
+              xhr.send();
+              await wait(0);
+              xhr.abort();
+              xhr.open('GET', address('/second'));
+              xhr.send();
+              await new Promise((done) => { xhr.onloadend = done; });
+              await wait(100);
+              got.push(once);
+            }
+            return [...got, ...ended];
+            """, arguments: ["source": ExtensionBridgeScript.source], contentWorld: .page)
+        // An ordinary request may already have its short answer when it's aborted, and says nothing more then.
+        let got = try #require(result as? [AnyHashable]).filter { $0 != "abort" as AnyHashable }
+        #expect(got.suffix(5) == ["/second", 1, "/second", 1, "ended"])
     }
 
     @Test func theScriptsAgreeOnTheReceiversNames() {

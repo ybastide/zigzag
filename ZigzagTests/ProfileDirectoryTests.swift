@@ -229,6 +229,8 @@ struct ProfileChoiceTests {
         #expect(ProfileKey.sitePermissionActions.name(in: work) == "SitePermissionActions.\(work.uuidString)")
         #expect(ProfileKey.clientCertificateChoices.name(in: Profile.defaultID) == "ClientCertificateChoices")
         #expect(ProfileKey.clientCertificateChoices.name(in: work) == "ClientCertificateChoices.\(work.uuidString)")
+        #expect(ProfileKey.trustedCertificates.name(in: Profile.defaultID) == "TrustedCertificates")
+        #expect(ProfileKey.trustedCertificates.name(in: work) == "TrustedCertificates.\(work.uuidString)")
     }
 
     @Test func aRemovedProfileLeavesNoChoiceBehindAndTheFirstKeepsIts() throws {
@@ -793,6 +795,17 @@ struct NothingOfYoursTests {
         }
     }
 
+    /// A pop-up of theirs is on their profile, even one a tab of yours opened.
+    @Test func noPasswordsInAPopUp() async throws {
+        try await withTabs { theirs, yours in
+            let webView = PopupWindowController.open(configuration: theirs.ensureWebView().configuration, features: WKWindowFeatures(), parent: nil, opener: yours)
+            let popup = try #require(PopupWindowController.showing(webView))
+            defer { popup.window?.close() }
+            #expect(Autofill.profile(of: webView) === theirs.profile)
+            #expect(!Autofill.fillsForms(in: popup))
+        }
+    }
+
     /// Their pages are told there are no passkeys, entitlement or not.
     @Test func noPasskeys() {
         for available in [true, false] {
@@ -888,7 +901,7 @@ struct NothingOfYoursTests {
                 let controller = WKUserContentController()
                 let messages = LocalReceiverShim.sync(controller: controller, tab: tab, origin: origin, isPrivate: false)
                 #expect((messages != nil) == gets)
-                messages?.closeAllSockets()
+                messages?.pageLeft()
                 controller.removeAllScriptMessageHandlers()
             }
         }
@@ -935,15 +948,19 @@ struct NothingOfYoursTests {
                 stale.append(tab)
             }
             let mine = stale[0], notMine = stale[1]
+            // One an AI app opened in your own space.
+            let theirsInYours = window.newTab(url: URL(string: "https://stale.example/app")!, spaceID: yours.spaceID, select: false, keepsToAIApps: true)
+            theirsInYours.lastActivated = old
             #expect(window.archivableTabs.flatMap { $0 }.contains { $0 === mine })
+            #expect(!window.archivableTabs.flatMap { $0 }.contains { $0 === theirsInYours })
             #expect(!theirWindow.archivableTabs.flatMap { $0 }.contains { $0 === notMine })
             window.sleepIdleTabs()
             theirWindow.sleepIdleTabs()
-            #expect(mine.isClosed && !notMine.isClosed)
+            #expect(mine.isClosed && !notMine.isClosed && !theirsInYours.isClosed)
             let archived = TabArchive.shared.entries.map(\.url)
             let mineURL = try #require(mine.url), notMineURL = try #require(notMine.url)
             #expect(archived.contains(mineURL) && !archived.contains(notMineURL))
-            TabArchive.shared.remove(url: mineURL)
+            TabArchive.shared.remove(url: mineURL, inProfileOf: yours.spaceID)
         }
     }
 

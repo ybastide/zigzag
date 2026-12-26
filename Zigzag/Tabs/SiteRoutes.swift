@@ -158,6 +158,14 @@ enum SiteRoutes {
 
     static func site(of url: URL?) -> String? { host(of: url)?.withoutWWW }
 
+    /// The site meant by what's typed or pasted where a whole site is asked for: a page's address, or one written
+    /// "*.example.com". A rule's own entry is stricter (`entry`).
+    static func site(typed text: String) -> String? {
+        var text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        for lead in ["*.", "."] where text.hasPrefix(lead) { text.removeFirst(lead.count) }
+        return site(of: address(text))
+    }
+
     static func covers(_ entry: String, _ site: String) -> Bool { site == entry || site.hasSuffix("." + entry) }
 
     static func address(_ text: String) -> URL? {
@@ -350,20 +358,23 @@ extension BrowserWindowController {
         return target.flatMap { Library.shared.space($0) != nil ? $0 : nil }
     }
 
-    /// Opens the page as a new tab in its routed space (or switches to an existing tab there) and shows a toast. False
-    /// when no route applies. `keepsCommandBar`: an AI app's doing, so the bar you may be typing in stays.
+    /// Opens the page as a new tab in its routed space (or switches to its tab or pinned page there) and shows a toast.
+    /// False when no route applies. `keepsCommandBar`: an AI app's doing, so the bar you may be typing in stays.
     @discardableResult
     func openRouted(_ url: URL, arrival: SiteRoutes.Arrival, from tab: Tab? = nil, inBackground: Bool = false, keepsCommandBar: Bool = false,
                     by sender: Tab.LoadSender, httpFallback: Bool = false) -> Bool {
         guard let space = routedSpace(for: url, arrival: arrival, from: tab) else { return false }
         if commandBar.isVisible, !keepsCommandBar { commandBar.dismiss(restoringFocus: false) }
         let key = TabManager.normalize(url)
-        if !inBackground, let open = tabManager.tabs(in: space).first(where: { $0.url.map(TabManager.normalize) == key }) {
+        // Its pinned pages too, not favorites: one opens in the space you're in, never this one.
+        let pages = tabManager.tabs(in: space) + Library.shared.bookmarks(in: space).compactMap { tabManager.bookmarkTab(for: $0.id) }
+        if !inBackground, let open = pages.first(where: { $0.url.map(TabManager.normalize) == key && TabManager.isAtPart(of: url, $0.url) }) {
             tabManager.select(open)
         } else {
             if !inBackground { tabManager.switchToSpace(space) }
             tabManager.newTab(url: url, spaceID: space, select: !inBackground, by: sender, httpFallback: httpFallback)
         }
+        if !inBackground { leaveOverview() }
         toastRouted(to: space)
         return true
     }

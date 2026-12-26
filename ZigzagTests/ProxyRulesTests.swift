@@ -76,6 +76,11 @@ struct ProxyRulesTests {
         #expect(BridgeProxy.setting(from: Data(#"{"mode":"auto_detect"}"#.utf8)) == nil)
         #expect(BridgeProxy.setting(from: Data(#"{"mode":"fixed_ser"#.utf8)) == nil)
     }
+
+    @Test func whatABypassListCantSayIsNamed() {
+        #expect(ProxyRules.unusable(["localhost", "<local>", "<-loopback>", "192.168.1.1", "10.0.0.1/32", "[::1]:80", "*.Example.com", "example.com:8080"]) == [])
+        #expect(ProxyRules.unusable(["10.0.0.0/8", "example.com", "192.168.*", "Fe80::/10"]) == ["10.0.0.0/8", "192.168.*", "Fe80::/10"])
+    }
 }
 
 /// Whose proxy pages use (#647): the Mac's own unless an extension that's on sets one, and never one left behind.
@@ -161,14 +166,18 @@ struct ProfileProxyTests {
         let profile = Profile(id: UUID())
         private(set) var id = ""
 
-        init() async throws {
+        private static func manifest(_ version: String, permissions: [String] = ["proxy"], hosts: [String] = []) -> [String: Any] {
+            ["manifest_version": 3, "name": "Proxy setter", "version": version,
+             "browser_specific_settings": ["gecko": ["id": "proxy-setter@example.com"]],
+             "permissions": permissions, "host_permissions": hosts, "background": ["service_worker": "bg.js"]]
+        }
+
+        init(hosts: [String] = []) async throws {
             try FileManager.default.createDirectory(at: folder.appendingPathComponent("Extensions"), withIntermediateDirectories: true)
             ExtensionStore.rootOverride = folder.appendingPathComponent("Extensions", isDirectory: true)
             ExtensionStore.forgetWhatWasRead()
             while !profile.extensions.finishedLoading { await Task.yield() }
-            let manifest: [String: Any] = ["manifest_version": 3, "name": "Proxy setter", "version": "1.0",
-                                           "browser_specific_settings": ["gecko": ["id": "proxy-setter@example.com"]],
-                                           "permissions": ["proxy"], "background": ["service_worker": "bg.js"]]
+            let manifest = Self.manifest("1.0", hosts: hosts)
             guard case .success(let prepared) = await ExtensionStore.prepareInstallXPI(data: try XPIArchive.xpi(manifest, files: ["bg.js": Data("// none".utf8)])) else {
                 throw CocoaError(.fileReadCorruptFile)
             }
@@ -177,6 +186,18 @@ struct ProfileProxyTests {
         }
 
         var proxyFile: URL { profile.installs.folder(for: id).appendingPathComponent("proxy.json") }
+        /// Whether its proxy carries the profile's pages and is kept for the next launch.
+        var isProxied: Bool { profile.store.proxyConfigurations.count == 1 && FileManager.default.fileExists(atPath: proxyFile.path) }
+
+        /// Another version beside the current one, as an update's download is. `broken`: one WebKit can't load.
+        func stage(_ version: String, permissions: [String] = ["proxy"], broken: Bool = false) throws {
+            let package = ExtensionStore.folder(for: id).appendingPathComponent("versions/\(version)", isDirectory: true)
+            try FileManager.default.createDirectory(at: package, withIntermediateDirectories: true)
+            try Data("// none".utf8).write(to: package.appendingPathComponent("bg.js"))
+            let manifest = broken ? Data("broken".utf8) : try XPIArchive.json(Self.manifest(version, permissions: permissions))
+            try manifest.write(to: package.appendingPathComponent("manifest.json"))
+            ExtensionStore.forgetWhatWasRead()
+        }
 
         func set(port: Int) async throws {
             let value: [String: Any] = ["mode": "fixed_servers", "rules": ["singleProxy": ["scheme": "http", "host": "127.0.0.1", "port": port]]]
@@ -272,6 +293,60 @@ struct ProfileProxyTests {
         #expect(work.profile.store.proxyConfigurations.count == 1)
         ExtensionStore.uninstall(work.id, from: work.profile)
         #expect(work.profile.store.proxyConfigurations.isEmpty)
+    }
+
+    /// Its background here never sets the proxy again, as one that sets it only when you click Connect.
+    @Test func anExtensionsProxyStaysOnThroughItsUpdate() async throws {
+        let work = try await Workspace()
+        defer { work.cleanUp() }
+        let host = work.profile.extensions, profile = work.profile.id
+        #expect(await host.load(work.id) != nil)
+        try await work.set(port: 9)
+        #expect(work.isProxied)
+        var changes = 0
+        let token = ProxySettings.changed.observe { if $0 == profile { changes += 1 } }
+        defer { token.cancel() }
+
+        try work.stage("1.1")
+        #expect(await ExtensionStore.switchVersion(of: work.id, to: "1.1", in: [work.profile]))
+        #expect(host.context(for: work.id)?.webExtension.version == "1.1")
+        #expect(work.isProxied)
+        // A version that doesn't load gives way to the one before, which has its proxy still.
+        try work.stage("1.2", broken: true)
+        #expect(await !ExtensionStore.switchVersion(of: work.id, to: "1.2", in: [work.profile]))
+        #expect(host.context(for: work.id)?.webExtension.version == "1.1")
+        #expect(work.isProxied)
+        // Never off in between.
+        #expect(changes == 0)
+
+        // A version that no longer asks for the permission has none.
+        try work.stage("1.3", permissions: [])
+        #expect(await ExtensionStore.switchVersion(of: work.id, to: "1.3", in: [work.profile]))
+        #expect(work.profile.store.proxyConfigurations.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: work.proxyFile.path))
+    }
+
+    @Test func anExtensionsProxyStaysOnWhenItsAccessChanges() async throws {
+        let work = try await Workspace(hosts: ["https://a.example/*"])
+        defer { work.cleanUp() }
+        let host = work.profile.extensions
+        #expect(await host.load(work.id) != nil)
+        try await work.set(port: 9)
+        // Each stops it at once and starts it again.
+        let restarts: [() -> Void] = [{ work.profile.installs.setAllowsPrivate(work.id, true) },
+                                      { work.profile.installs.setSiteAccess(work.id, .sites, sites: []) }]
+        for restart in restarts {
+            restart()
+            #expect(host.context(for: work.id) == nil)
+            #expect(work.isProxied)
+            let started = try await eventually { host.context(for: work.id) != nil }
+            #expect(started)
+            #expect(work.isProxied)
+        }
+        // Turned off, it still goes at once.
+        work.profile.installs.setEnabled(work.id, false)
+        #expect(work.profile.store.proxyConfigurations.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: work.proxyFile.path))
     }
 
     // MARK: The profile's own setting (#996)
@@ -453,11 +528,11 @@ struct ProfileProxyTests {
     }
 
     /// A CONNECT through `tunnel` to host:port: the status it answered, 0 when it closed without one.
-    private func connect(through tunnel: ProxyTunnel, to target: String) async throws -> Int {
+    private func connect(through tunnel: ProxyTunnel, to target: String, as user: String? = nil) async throws -> Int {
         let link = ProxyLink(NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: UInt16(tunnel.port))!, using: .tcp), queue: .global())
         defer { link.cancel() }
         try await link.open(timeout: 5)
-        let auth = Data("\(tunnel.username):\(tunnel.password)".utf8).base64EncodedString()
+        let auth = Data("\(user ?? tunnel.username):\(tunnel.password)".utf8).base64EncodedString()
         try await link.send(Data("CONNECT \(target) HTTP/1.1\r\nHost: \(target)\r\nProxy-Authorization: Basic \(auth)\r\n\r\n".utf8))
         guard let (head, _) = try? await link.readHead() else { return 0 }
         return head.split(separator: " ").dropFirst().first.flatMap { Int($0) } ?? 0
@@ -652,6 +727,46 @@ struct ProfileProxyTests {
         #expect(http.requests.contains { $0.contains("ext-pdf.zigzag-test.invalid") })
     }
 
+    /// A private window's page didn't go through it, so its PDF fetched again doesn't either.
+    @Test func anExtensionsProxyNeverCarriesAPrivatePDFRefetch() async throws {
+        let http = try await LocalProxy()
+        defer { http.stop() }
+        let scratch = Scratch()
+        let work = try await Workspace()
+        defer { work.cleanUp(); scratch.done(work.profile.id) }
+        try await work.set(port: http.port)
+        let store = WKWebsiteDataStore.nonPersistent()
+        ProfileProxy.follow(store, profile: work.profile.id, isPrivate: true)
+        let refetch = URLSessionConfiguration.ephemeral
+        refetch.followsProxies(of: store)
+        #expect(refetch.proxyConfigurations.isEmpty)
+        // With a proxy of the profile's own, it goes that way.
+        ProxySettings.set(manual(.socks5, port: 9), for: work.profile.id)
+        refetch.followsProxies(of: store)
+        #expect(refetch.proxyConfigurations.map(\.debugDescription) == store.proxyConfigurations.map(\.debugDescription) && !refetch.proxyConfigurations.isEmpty)
+    }
+
+    /// A live folder refreshes soon after launch, before anything in its profile has opened.
+    @Test func aLiveFolderTakesItsProfilesProxyBeforeAnythingOpensThere() throws {
+        let scratch = Scratch()
+        let info = Library.shared.addProfile(name: "Unopened")
+        defer {
+            scratch.done(info.id)
+            _ = Library.shared.removeProfile(info.id)
+            Library.shared.finishedRemovingProfile(info.id)
+        }
+        let profile = try #require(Profiles.shared.listed(info.id))
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("zigzag-unopened-live-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let live = LiveFolders(file: file, library: .shared)
+        // On the usual settings it needs no store.
+        #expect(live.fetcher(for: info.id) === live.fetcher && profile.storeIfMade == nil)
+        ProxySettings.set(manual(.socks5, port: 9), for: info.id)
+        #expect(profile.storeIfMade == nil)
+        let route = live.fetcher(for: info.id).session.configuration.proxyConfigurations.map(\.debugDescription)
+        #expect(!route.isEmpty && route == profile.store.proxyConfigurations.map(\.debugDescription))
+    }
+
     @Test func anExtensionsProxyCarriesAProfilesOwnFetches() async throws {
         let http = try await LocalProxy()
         defer { http.stop() }
@@ -762,6 +877,26 @@ struct ProfileProxyTests {
         // Back to System: nothing is kept.
         ProxySettings.set(ProxySetting(), for: profile)
         #expect(SecureDNSRoutes.fetchRoute(for: profile) == nil)
+    }
+
+    /// Suggestions that can't be fetched, here through a proxy that's down, are none, so the last text's go. A fetch
+    /// another one took over says nothing (#1057).
+    @Test func suggestionsThatCantBeFetchedAreNone() async throws {
+        let scratch = Scratch()
+        let profile = UUID()
+        defer { scratch.done(profile) }
+        let store = WKWebsiteDataStore.nonPersistent()
+        ProfileProxy.follow(store, profile: profile)
+        ProxySettings.set(manual(.http, port: 9), for: profile)
+        let fetcher = SuggestionFetcher()
+        fetcher.profile = profile
+        try #require(!fetcher.debugSessionProxies.isEmpty)
+        try #require(SuggestionFetcher.url(for: "zqcat", engine: Library.shared.searchEngine, isOn: SuggestionFetcher.isOn) != nil)
+        var answers: [[String]] = []
+        fetcher.fetch("zqcat") { _ in answers.append(["replaced"]) }
+        fetcher.fetch("zqcats") { answers.append($0) }
+        for _ in 0..<200 where answers.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(answers == [[]])
     }
 
     @Test func privateWindowsUseTheirProfilesSetting() async throws {
@@ -993,6 +1128,114 @@ struct ProfileProxyTests {
         defer { icons.invalidateAndCancel() }
         _ = try? await icons.data(for: URLRequest(url: URL(string: "https://\(unknownName())/favicon.ico")!, timeoutInterval: 3))
         #expect(try await eventually { resolver.connections > before })
+    }
+
+    /// An icon, a style sheet or a notification's picture through Secure DNS: neither its name nor its page's is looked
+    /// up by this Mac (#1057).
+    @Test func whatAPageNamesIsNeverLookedUpPlainly() async throws {
+        let resolver = try await LocalResolver()
+        defer { resolver.stop() }
+        let scratch = Scratch()
+        let profile = UUID()
+        defer { scratch.done(profile) }
+        let store = WKWebsiteDataStore.nonPersistent()
+        ProfileProxy.follow(store, profile: profile)
+        let page = URL(string: "https://\(unknownName())/")!
+        // Off, and with a Manual proxy: the page's own way, as before.
+        #expect(!ProfileProxy.pageFetchRoute(in: store, for: page).secureDNS && ProfileProxy.pageFetchRoute(in: store, for: page).proxies.isEmpty)
+        ProxySettings.set(manual(.http, port: 9), for: profile)
+        #expect(!ProfileProxy.pageFetchRoute(in: store, for: page).secureDNS && !ProfileProxy.pageFetchRoute(profile: profile, for: page).secureDNS)
+        #expect(ProfileProxy.pageFetchRoute(profile: profile, for: page).proxies.map(\.debugDescription) == store.proxyConfigurations.map(\.debugDescription))
+        ProxySettings.set(ProxySetting(), for: profile)
+
+        ProxySettings.setSecureDNS(SecureDNSSetting(mode: .custom, custom: "https://127.0.0.1:\(resolver.port)/dns-query"), for: profile)
+        #expect(ProfileProxy.pageFetchRoute(profile: profile, for: page).secureDNS)
+        let icon = URL(string: "https://\(unknownName())/favicon.ico")!, style = URL(string: "https://\(unknownName())/a.css")!
+        let picture = URL(string: "https://\(unknownName())/picture.png")!
+        let route = ProfileProxy.pageFetchRoute(in: store, for: page)
+        #expect(route.secureDNS && route.proxies.count == 1)
+        #expect(await FaviconStore.download(icon, for: page, configuration: FaviconStore.makeConfiguration(proxies: route.proxies),
+                                            secureDNS: route.secureDNS) == nil)
+        #expect(try await eventually { resolver.connections > 0 })
+        let before = resolver.connections
+        #expect(await DarkPages.fetch(style, route: ProfileProxy.pageFetchRoute(in: store)) == nil)
+        #expect(try await eventually { resolver.connections > before })
+        #expect(await IconAddress.mayFetch(picture, secureDNS: true))
+        // An answer kept from a lookup would be given here instead.
+        for url in [page, icon, style, picture] {
+            let answer = await IconAddress.addresses(of: url.host()!, resolver: { _ in [[10, 0, 0, 1]] })
+            #expect(answer == [[10, 0, 0, 1]], "\(url)")
+        }
+        // An address as written is still refused, for a page on the web.
+        for address in ["http://192.168.1.1/i.png", "http://127.0.0.1./i.png", "http://localhost/i.png", "http://printer.local/i.png", "file:///etc/hosts"] {
+            let url = URL(string: address)!
+            #expect(await !FaviconStore.mayFetch(url, for: page, secureDNS: true), "\(address)")
+            #expect(await !DarkPages.fetchable(url, proxied: true, secureDNS: true), "\(address)")
+            #expect(await !IconAddress.mayFetch(url, secureDNS: true), "\(address)")
+        }
+    }
+
+    /// A tab closed before its page said which icons it has: they're still asked for through Secure DNS (#1057).
+    @Test func aClosedTabsIconIsNeverLookedUpPlainly() async throws {
+        let resolver = try await LocalResolver()
+        defer { resolver.stop() }
+        let scratch = Scratch()
+        let profile = UUID()
+        defer { scratch.done(profile) }
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        ProfileProxy.follow(configuration.websiteDataStore, profile: profile)
+        ProxySettings.setSecureDNS(SecureDNSSetting(mode: .custom, custom: "https://127.0.0.1:\(resolver.port)/dns-query"), for: profile)
+        let page = URL(string: "https://\(unknownName())/")!
+        let tab = Tab(url: nil, spaceID: UUID(), configuration: configuration)
+        let webView = tab.ensureWebView()
+        webView.loadHTMLString("<p>Hi</p>", baseURL: page)
+        #expect(webView.url == page)
+        // Nothing has answered yet, so every answer comes after the close.
+        tab.pageIconsChanged()
+        tab.close()
+        #expect(tab.webView == nil)
+        #expect(try await eventually { resolver.connections > 0 })
+        let answer = await IconAddress.addresses(of: page.host()!, resolver: { _ in [[10, 0, 0, 1]] })
+        #expect(answer == [[10, 0, 0, 1]])
+    }
+
+    /// With no lookup here, the tunnel checks where a name leads: `localhost` answers this Mac, as a name on the web may.
+    @Test func whatAPageNamesIsOpenedOnlyAtAPublicAddress() async throws {
+        let site = try await LocalProxy()
+        defer { site.stop() }
+        let resolver = SecureDNSResolver(url: URL(string: "https://127.0.0.1:9/dns-query")!, addresses: ["127.0.0.1"])
+        let tunnel = try ProxyTunnel(source: PacSource(data: "function FindProxyForURL() { return 'DIRECT'; }", url: nil, mandatory: false),
+                                     bypassingLoopback: false, ignoringSystemProxies: true, resolver: resolver)
+        defer { tunnel.stop() }
+        let named = "localhost:\(site.port)", elsewhere = ProxyTunnel.publicUsername(for: "www.example.com")
+        let intranet = ProxyTunnel.publicUsername(for: "localhost")
+        #expect(try await connect(through: tunnel, to: named, as: ProxyTunnel.publicUsername()) == 502)
+        #expect(try await connect(through: tunnel, to: named, as: elsewhere) == 502)
+        #expect(try await connect(through: tunnel, to: "127.0.0.1:\(site.port)", as: elsewhere) == 502)
+        // A page there too has its own site's, never another's.
+        #expect(try await connect(through: tunnel, to: named, as: intranet) == 200)
+        #expect(try await connect(through: tunnel, to: named) == 200)
+        #expect(try await connect(through: tunnel, to: named, as: intranet) == 200)
+        #expect(try await connect(through: tunnel, to: "127.0.0.1:\(site.port)", as: intranet) == 502)
+        #expect(try await connect(through: tunnel, to: named, as: elsewhere) == 502)
+        // No other name has the tunnel's password.
+        #expect(try await connect(through: tunnel, to: named, as: "someone") == 407)
+        #expect(ProxyTunnel.publicUsername(for: "2606:2800::1") == ProxyTunnel.publicUsername())
+    }
+
+    /// An intranet page's own site on its network, as `FaviconSourceTests.anIntranetPageGetsItsOwnSitesIconsFromItsNetwork`.
+    @Test func onlyAnIntranetPagesOwnSiteIsOpenedOnItsNetwork() {
+        #expect(ProxyTunnel.isOwn("jira.corp-x.com", of: "jira.corp-x.com", pageOnNetwork: true))
+        #expect(ProxyTunnel.isOwn("assets.corp-x.com", of: "jira.corp-x.com", pageOnNetwork: true))
+        #expect(!ProxyTunnel.isOwn("nas.other-x.com", of: "jira.corp-x.com", pageOnNetwork: true))
+        // A page on the web can't point at its own site's name on the network, nor at its own name once that moves there.
+        #expect(!ProxyTunnel.isOwn("lan.web-x.com", of: "www.web-x.com", pageOnNetwork: false))
+        #expect(!ProxyTunnel.isOwn("www.web-x.com", of: "www.web-x.com", pageOnNetwork: false))
+        // A saved page not opened yet has the icon at its own name.
+        #expect(ProxyTunnel.isOwn("jira.corp-x.com", of: "jira.corp-x.com", pageOnNetwork: nil))
+        #expect(!ProxyTunnel.isOwn("assets.corp-x.com", of: "jira.corp-x.com", pageOnNetwork: nil))
+        #expect(!ProxyTunnel.isOwn("jira.corp-x.com", of: "", pageOnNetwork: nil))
     }
 
     @Test func theSecureDNSSettingSurvivesARelaunch() throws {

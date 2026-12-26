@@ -67,6 +67,11 @@ enum ExtensionCenter {
         host.tabMoved(tab, from: index, in: window)
     }
     static func tabChanged(_ tab: Tab, _ change: Tab.Change) { tab.extensionHost?.tabChanged(tab, change) }
+    /// Pinned, made a favorite or back among the tabs: to the extensions that know of it.
+    static func tabPinned(_ tab: Tab) {
+        guard let host = tab.extensionHost, tab.toldTo === host else { return }
+        host.tabPinned(tab)
+    }
 
 
     // MARK: Windows
@@ -84,18 +89,18 @@ enum ExtensionCenter {
     static func toolbarAppearanceChanged() { Profiles.shared.all.compactMap(\.startedExtensions).forEach { $0.bridge.toolbarAppearance.refresh() } }
 
     // A sign-in popup is one page, so it belongs to one profile: the one its page was made in.
-    static func popupOpened(_ popup: PopupWindowController) { host(of: popup)?.popupOpened(popup) }
+    static func popupOpened(_ popup: PopupWindowController, inFront: Bool = true) { host(of: popup)?.popupOpened(popup, inFront: inFront) }
     static func popupChanged(_ popup: PopupWindowController, _ change: WKWebExtension.TabChangedProperties) { host(of: popup)?.popupChanged(popup, change) }
     static func popupFocused(_ popup: PopupWindowController) { host(of: popup)?.popupFocused(popup) }
     static func popupClosed(_ popup: PopupWindowController) { host(of: popup)?.popupClosed(popup) }
 
-    static func miniOpened(_ mini: MiniWindowController) {
-        guard let host = mini.tab.extensionHost else { return }
-        mini.tab.toldTo = host
-        host.miniOpened(mini)
+    static func pageWindowOpened(_ window: any PageWindow, inFront: Bool = true) {
+        guard let host = window.tab.extensionHost else { return }
+        window.tab.toldTo = host
+        host.pageWindowOpened(window, inFront: inFront)
     }
-    static func miniFocused(_ mini: MiniWindowController) { mini.tab.extensionHost?.miniFocused(mini) }
-    static func miniClosed(_ mini: MiniWindowController) { mini.tab.extensionHost?.miniClosed(mini) }
+    static func pageWindowFocused(_ window: any PageWindow) { window.tab.extensionHost?.pageWindowFocused(window) }
+    static func pageWindowClosed(_ window: any PageWindow) { window.tab.extensionHost?.pageWindowClosed(window) }
 
     private static func host(of popup: PopupWindowController) -> ExtensionHost? {
         Profiles.shared.profile(of: popup.webView)?.extensions
@@ -103,12 +108,23 @@ enum ExtensionCenter {
 
     // MARK: Keys and popups
 
+    /// Whether a key can be an extension's shortcut: one pressed with ⌘, ⌃ or ⌥, or F1 to F12 alone or with ⇧. Anything
+    /// else is typing.
+    static func mayBeCommand(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown else { return false }
+        if !event.modifierFlags.intersection([.command, .control, .option]).isEmpty { return true }
+        guard let key = event.charactersIgnoringModifiers?.unicodeScalars.first else { return false }
+        return (NSF1FunctionKey...NSF12FunctionKey).contains(Int(key.value))
+    }
+
     /// A shortcut an extension declared, for the extensions of the page you're on.
     static func performCommand(for event: NSEvent) -> Bool {
+        guard mayBeCommand(event) else { return false }
         let host: ExtensionHost?
         switch event.window?.windowController {
         case let window as BrowserWindowController: host = window.tabManager.selectedTab?.extensionHost
         case let popup as PopupWindowController: host = self.host(of: popup)
+        case let mini as MiniWindowController: host = mini.isExtensionWindow ? mini.tab.extensionHost : nil
         default: host = Profiles.shared.default.extensions
         }
         return host?.performCommand(for: event) ?? false

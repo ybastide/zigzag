@@ -1,4 +1,5 @@
 import AppKit
+import os
 import QuickLookUI
 import UniformTypeIdentifiers
 import WebKit
@@ -92,6 +93,11 @@ enum QuickLookPage {
         return genericMimeTypes.contains(mime) ? named : nil
     }
 
+    /// Whether the viewer's own fetch got a web page, such as the site's sign-in, and not the document.
+    nonisolated static func isWebPage(type: String?) -> Bool {
+        ["text/html", "application/xhtml+xml"].contains((type ?? "").lowercased())
+    }
+
     // MARK: Serving
 
     /// The page under the viewer: the file's name as its title, the viewer's color, nothing else.
@@ -111,34 +117,78 @@ enum QuickLookPage {
         task.didReceive(data)
         task.didFinish()
     }
+}
 
-    // MARK: Copies of web files
+/// Copies of web documents while tabs show them, each in a folder of its own, readable only by you. One goes when its
+/// tab leaves it, or when Zigzag quits.
+nonisolated struct DocumentCopies: Sendable {
+    static let shared = DocumentCopies(folder: FileManager.default.temporaryDirectory.appendingPathComponent("Quick Look", isDirectory: true),
+                                       privateFolder: Paths.support.appendingPathComponent("Caches/Private Documents", isDirectory: true))
 
-    /// Where copies of web files wait while they're shown: Zigzag's own temporary folder, readable only by you.
-    nonisolated static var copies: URL {
-        FileManager.default.temporaryDirectory.appendingPathComponent("Quick Look", isDirectory: true)
+    let folder: URL
+    /// Private windows' copies, in Zigzag's own data so a launch can empty it: no other copy of Zigzag uses it.
+    let privateFolder: URL
+    /// The folders of the copies there are now.
+    private let kept = OSAllocatedUnfairLock(initialState: Set<URL>())
+
+    init(folder: URL, privateFolder: URL) {
+        self.folder = folder
+        self.privateFolder = privateFolder
     }
 
-    /// The bytes written into a folder of their own under `copies`. Copies left behind (Zigzag quit while showing
-    /// one) go after a day.
-    nonisolated static func writeCopy(_ data: Data, named name: String) -> URL? {
+    func write(_ data: Data, named name: String, isPrivate: Bool) -> URL? {
+        removeOld()
         let manager = FileManager.default
-        let root = copies
-        if let old = try? manager.contentsOfDirectory(at: root, includingPropertiesForKeys: [.creationDateKey]) {
-            for folder in old where ((try? folder.resourceValues(forKeys: [.creationDateKey]))?.creationDate ?? .distantPast) < Date().addingTimeInterval(-86_400) {
-                try? manager.removeItem(at: folder)
-            }
-        }
-        let folder = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        var root = isPrivate ? privateFolder : folder
+        let own = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let file = own.appendingPathComponent(DownloadManager.safeFilename(name))
+        kept.withLock { _ = $0.insert(own) }
         do {
-            try manager.createDirectory(at: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            try manager.createDirectory(at: own, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             try manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: root.path)
-            let file = folder.appendingPathComponent(DownloadManager.safeFilename(name))
+            if isPrivate {
+                var values = URLResourceValues()
+                values.isExcludedFromBackup = true
+                try? root.setResourceValues(values)
+            }
             try data.write(to: file, options: .atomic)
             return file
         } catch {
-            try? manager.removeItem(at: folder)
+            remove(file)
             return nil
+        }
+    }
+
+    func remove(_ copy: URL) {
+        let own = copy.deletingLastPathComponent()
+        kept.withLock { _ = $0.remove(own) }
+        try? FileManager.default.removeItem(at: own)
+    }
+
+    /// At quit, when tabs are still open.
+    func removeAll() {
+        let all = kept.withLock { folders in
+            let all = folders
+            folders = []
+            return all
+        }
+        for own in all { try? FileManager.default.removeItem(at: own) }
+    }
+
+    /// Copies a crash left: a private window's all go, any other after a day.
+    func cleanUpAtLaunch() {
+        try? FileManager.default.removeItem(at: privateFolder)
+        removeOld()
+    }
+
+    private func removeOld() {
+        let manager = FileManager.default
+        guard let old = try? manager.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.creationDateKey]) else { return }
+        // By name: the listing can spell their path another way.
+        let shown = kept.withLock { Set($0.map(\.lastPathComponent)) }
+        for own in old where !shown.contains(own.lastPathComponent)
+            && ((try? own.resourceValues(forKeys: [.creationDateKey]))?.creationDate ?? .distantPast) < Date().addingTimeInterval(-86_400) {
+            try? manager.removeItem(at: own)
         }
     }
 }
@@ -151,7 +201,7 @@ final class QuickLookViewerView: NSView {
     let name: String
     private let isPrivate: Bool
     private let profile: UUID
-    /// The file Quick Look shows: the local file itself, or the copy of a web file.
+    /// The file Quick Look shows: the local file, or the one it links to, or the copy of a web file.
     private(set) var file: URL?
     /// A web file's bytes, to download as they came, held only when its copy couldn't be written.
     private(set) var data: Data?
@@ -165,6 +215,8 @@ final class QuickLookViewerView: NSView {
 
     /// Download for a web file with no bytes in hand (its fetch failed): the tab downloads it from its page.
     var onDownloadFromPage: (() -> Void)?
+    /// The site sent an error or a web page in place of the document, or couldn't be reached.
+    var onFetchFailed: (() -> Void)?
 
     static let headerHeight = FileHeaderView.height
 
@@ -195,7 +247,7 @@ final class QuickLookViewerView: NSView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
 
     /// Preview's gray around the pages, in light and dark.
     static let ground = Tokens.Color.dynamic(light: Tokens.Color.hex(0xECECEC), dark: Tokens.Color.hex(0x262628))
@@ -234,19 +286,25 @@ final class QuickLookViewerView: NSView {
         loading = Task { [weak self, weak webView] in
             var shown: URL?
             if source.isFileURL {
-                shown = await Task.detached { FileManager.default.isReadableFile(atPath: source.path) ? source : nil }.value
-            } else if let webView, let bytes = await PDFViewerView.fetch(source, from: webView, userAgent: userAgent, limit: QuickLookPage.maxBytes) {
-                shown = await Task.detached { QuickLookPage.writeCopy(bytes, named: name) }.value
+                // Quick Look shows only an icon for a symbolic link.
+                shown = await Task.detached { FileManager.default.isReadableFile(atPath: source.path) ? FolderPage.target(of: source) : nil }.value
+            } else if let webView,
+                      let reply = await PDFViewerView.fetchNamingEncoding(source, from: webView, userAgent: userAgent, limit: QuickLookPage.maxBytes),
+                      !QuickLookPage.isWebPage(type: reply.type) {
+                let bytes = reply.data
+                shown = await Task.detached { DocumentCopies.shared.write(bytes, named: name, isPrivate: isPrivate) }.value
                 // The copy on disk is what Download saves; the bytes stay in memory only without one.
                 if shown == nil { self?.data = bytes }
                 // Marked as from the web, as a download is, before anything reads it.
                 if let shown { DownloadManager.markDownloaded(shown, from: source, page: source, isPrivate: isPrivate) }
             }
             guard let self, !Task.isCancelled else {
-                if let shown, !source.isFileURL { try? FileManager.default.removeItem(at: shown.deletingLastPathComponent()) }
+                if let shown, !source.isFileURL { DocumentCopies.shared.remove(shown) }
                 return
             }
             self.show(shown)
+            // Last: the tab may leave the document and close this.
+            if shown == nil, self.data == nil { self.onFetchFailed?() }
         }
     }
 
@@ -331,7 +389,7 @@ final class QuickLookViewerView: NSView {
         preview?.close()
         preview?.removeFromSuperview()
         preview = nil
-        if !source.isFileURL, let file { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        if !source.isFileURL, let file { DocumentCopies.shared.remove(file) }
         file = nil
     }
 
@@ -400,6 +458,15 @@ final class QuickLookViewerView: NSView {
             }
         }
     }
+
+    /// What draws the document here, a page or a text: what prints. Nil for one Quick Look draws out of process.
+    var printedView: NSView? {
+        findZoomTarget()
+        return zoomWeb ?? zoomScroll?.documentView
+    }
+
+    /// The document as a page Find can search: Word and Excel. Rich text is a text view, which it can't.
+    var searchedPage: WKWebView? { printedView as? WKWebView }
 
     @discardableResult
     private func findZoomTarget() -> Bool {

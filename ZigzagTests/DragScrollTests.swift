@@ -167,7 +167,7 @@ struct DragScrollTests {
 
 extension DragScrollTests {
     /// A drag carried over another window's list scrolls that list, and its line follows. The edge does the same.
-    @Test func aDragOverAnotherWindowScrollsThatWindow() throws {
+    @Test func aDragOverAnotherWindowScrollsThatWindow() async throws {
         let before = Library.shared.snapshot
         defer { Library.shared.restore(before) }
         let personal = Library.shared.spaces[0].id
@@ -203,12 +203,124 @@ extension DragScrollTests {
         let clipBefore = try #require(targetList.debugDragClipOffset())
         #expect(targetList.externalScroll(by: -80) != nil, "the carried row still has a target")
         #expect(try #require(targetList.debugDragClipOffset()) > clipBefore, "the target list scrolled")
-        // Near the top edge, the edge scroll moves it back up.
-        let clipDown = try #require(targetList.debugDragClipOffset())
-        let top = targetList.convert(NSPoint(x: targetList.bounds.midX, y: 1), to: nil)
-        _ = targetList.externalEdgeScroll(at: targetWindow.convertPoint(toScreen: top))
-        #expect(try #require(targetList.debugDragClipOffset()) < clipDown, "the target list's edge scrolled it")
+        // Held still at its foot, it keeps scrolling and the drop follows, once the wheel has rested.
+        let foot = targetWindow.convertPoint(toScreen: edgePoint(targetList, fromTop: targetList.visibleRect.height - 6))
+        targetList.externalHover(at: foot, allowsPinned: true, carrying: .tab(tab.id))
+        #expect(!targetList.debugOutsideScrolling, "the wheel's step comes first")
+        let clipDown = try #require(targetList.debugDragClipOffset()), drop = targetList.externalDropTarget
+        // The wheel's rest ends on the main queue, which a held run loop doesn't run.
+        try await Task.sleep(for: .milliseconds(900))
+        #expect(targetList.debugOutsideScrolling)
+        #expect(try #require(targetList.debugDragClipOffset()) > clipDown + 20, "held still, it kept scrolling")
+        #expect(targetList.externalDropTarget != drop, "the drop follows the rows")
+        targetList.externalHover(at: nil)
+        #expect(!targetList.debugOutsideScrolling)
         finger.cancel()
+    }
+
+    /// The line just under an open group's name is set in: a favorite, or a tab from another window, let go there is the
+    /// group's first tab, as a row of the same list is; ⌘Z puts each back.
+    @Test func whatIsLetGoUnderAGroupsNameJoinsIt() throws {
+        let before = Library.shared.snapshot
+        defer { Library.shared.restore(before) }
+        let space = Library.shared.addSpace(name: "Grouped").id
+        let manager = TabManager(spaceID: space), elsewhere = TabManager(spaceID: space)
+        defer { manager.invalidate(); elsewhere.invalidate() }
+        let target = BrowserWindowController(tabManager: manager, frame: NSRect(x: 0, y: 0, width: 900, height: 520))
+        let source = BrowserWindowController(tabManager: elsewhere, frame: NSRect(x: 920, y: 0, width: 900, height: 520))
+        defer { source.window?.close(); target.window?.close() }
+        source.window?.orderFront(nil)
+        target.window?.orderFront(nil)
+        let address = try #require(URL(string: "http://127.0.0.1:9/grouped"))
+        let own = (0..<3).map { Tab(url: address.appending(path: "own\($0)"), title: "Own \($0)", spaceID: space) }
+        manager.adopt(own, in: space)
+        let group = try #require(manager.makeGroup(with: [own[1], own[2]], name: "Group"))
+        let favorite = Library.shared.addFavorite(url: address.appending(path: "tile"), title: "Tile", in: manager.profile.id)
+        let visitor = Tab(url: address.appending(path: "visitor"), title: "Visitor", spaceID: space)
+        elsewhere.adopt([visitor], in: space)
+        let list = target.sidebar.list, window = try #require(target.window)
+        list.reload(animated: false)
+        target.sidebar.layoutSubtreeIfNeeded()
+        let name = try #require(list.debugFrame(of: .tabGroup(group)))
+        let under = window.convertPoint(toScreen: list.convert(NSPoint(x: name.midX, y: name.maxY - 1), to: nil))
+
+        let drop = try #require(list.externalHover(at: under, allowsPinned: false, carrying: .tab(visitor.id)))
+        #expect(drop.section == .tabs && drop.group == group)
+        list.externalHover(at: nil)
+        #expect(source.listMoveToWindow([visitor], controller: target, index: drop.index, joining: drop.group))
+        #expect(manager.tabs(inGroup: group).map(\.title) == ["Visitor", "Own 1", "Own 2"])
+        target.sidebarUndo.undo()
+        #expect(elsewhere.tabs(in: space).contains { $0 === visitor })
+        #expect(manager.tabs(inGroup: group).map(\.title) == ["Own 1", "Own 2"])
+
+        let grid = target.sidebar.favorites
+        #expect(grid.onDragMove?(favorite, under) == true)
+        #expect(list.externalDropTarget?.group == group)
+        #expect(grid.onDrop?(favorite, under).handled == true)
+        grid.onDragEnd?(false)
+        #expect(Library.shared.bookmark(favorite.id) == nil)
+        #expect(manager.tabs(inGroup: group).map(\.url) == [favorite.url, own[1].url, own[2].url])
+        target.sidebarUndo.undo()
+        #expect(Library.shared.isFavorite(favorite.id))
+        #expect(manager.tabs(inGroup: group).map(\.title) == ["Own 1", "Own 2"])
+    }
+
+    /// A row held over a space on another profile opens it with that profile's favorites, so it's dropped among the
+    /// ones you see.
+    @Test func aSpaceOpenedWhileCarryingShowsItsOwnFavorites() throws {
+        let before = Library.shared.snapshot
+        defer { Library.shared.restore(before) }
+        let home = Library.shared.addSpace(name: "Home", ownProfile: true).id, work = Library.shared.addSpace(name: "Work", ownProfile: true).id
+        let manager = TabManager(spaceID: home)
+        defer { manager.invalidate() }
+        let controller = BrowserWindowController(tabManager: manager, frame: NSRect(x: 0, y: 0, width: 900, height: 520))
+        defer { controller.window?.close() }
+        let address = try #require(URL(string: "http://127.0.0.1:9/favorites"))
+        let theirs = Library.shared.addFavorite(url: address.appending(path: "work"), title: "Work", in: Library.shared.profileID(ofSpace: work))
+        let yours = Library.shared.addFavorite(url: address.appending(path: "home"), title: "Home", in: Library.shared.profileID(ofSpace: home))
+        let grid = controller.sidebar.favorites
+        #expect(grid.tile(for: yours.id) != nil && grid.tile(for: theirs.id) == nil)
+        controller.listSwitchSpaceDuringDrag(work)
+        #expect(grid.tile(for: theirs.id) != nil && grid.tile(for: yours.id) == nil)
+        controller.listSwitchSpaceDuringDrag(home)
+        #expect(grid.tile(for: yours.id) != nil && grid.tile(for: theirs.id) == nil)
+        // One of its own tiles carried stays up until it's let go.
+        grid.debugCarry(true)
+        defer { grid.debugCarry(false) }
+        controller.listSwitchSpaceDuringDrag(work)
+        #expect(grid.tile(for: yours.id) != nil)
+    }
+
+    /// A favorite carried over the tab list: the wheel moves the list under it, and held at an edge it scrolls.
+    @Test func aFavoriteCarriedOverTheListScrollsIt() throws {
+        let before = Library.shared.snapshot
+        defer { Library.shared.restore(before) }
+        let (controller, manager, space, _) = try tallList()
+        defer { manager.invalidate(); controller.window?.close() }
+        let profile = Library.shared.profileID(ofSpace: space)
+        let favorite = Library.shared.addFavorite(url: URL(string: "https://example.com/tile")!, title: "Tile", in: profile)
+        let sidebar = controller.sidebar, list = sidebar.list
+        sidebar.favorites.reload(favorites: Library.shared.favoriteTiles(in: profile), selectedID: nil, tabs: [:])
+        sidebar.layoutSubtreeIfNeeded()
+        let grid = sidebar.favorites, window = try #require(controller.window)
+        let middle = window.convertPoint(toScreen: edgePoint(list, fromTop: list.visibleRect.height / 2))
+        #expect(grid.onDragMove?(favorite, middle) == true)
+        #expect(!list.debugOutsideScrolling)
+        let start = try #require(list.debugDragClipOffset())
+        grid.onDragScroll?(-80)
+        #expect(try #require(list.debugDragClipOffset()) == start + 80, "the wheel moves the list")
+        hold(0.4)
+
+        let foot = window.convertPoint(toScreen: edgePoint(list, fromTop: list.visibleRect.height - 6))
+        _ = grid.onDragMove?(favorite, foot)
+        #expect(list.debugOutsideScrolling)
+        hold(0.3)
+        #expect(try #require(list.debugDragClipOffset()) > start + 100, "held still at the foot, it kept scrolling")
+        grid.onDragEnd?(true)
+        #expect(!list.debugOutsideScrolling)
+        let end = try #require(list.debugDragClipOffset())
+        hold(0.2)
+        #expect(try #require(list.debugDragClipOffset()) == end)
     }
 }
 

@@ -6,7 +6,7 @@ enum PageSizeSheet {
     private static func field(_ value: CGFloat?, placeholder: String) -> FilledField {
         let field = FilledField(placeholder: placeholder)
         if let value { field.stringValue = String(Int(value)) }
-        field.setAccessibilityLabel(placeholder == "393" ? widthLabel : heightLabel)
+        field.field.setAccessibilityLabel(placeholder == "393" ? widthLabel : heightLabel)
         return field
     }
 
@@ -70,7 +70,7 @@ final class SizeFields: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
 
     override func layout() {
         super.layout()

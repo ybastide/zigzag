@@ -365,6 +365,9 @@ struct MiniPlayerDockTests {
             #expect(!sidebar.dockShows && card.isDocked && card.window === controller.window)
             #expect(dock.alphaValue == 0 && dock.frame.height <= 1 && !dock.isHidden)
             #expect(dock.hitTest(NSPoint(x: dock.frame.midX, y: dock.frame.midY)) == nil)
+            // The list glides up as the row comes.
+            let end = Date().addingTimeInterval(5)
+            while row.frame.minY - list.frame.maxY != Tokens.Space.x1, Date() < end { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
             #expect(row.frame.minY - list.frame.maxY == Tokens.Space.x1)
             // Room again: it shows.
             controller.root.frame = NSRect(x: 0, y: 0, width: 1100, height: 760)
@@ -428,7 +431,7 @@ struct MiniPlayerDockTests {
     @Test func theDockedVideosRowAlwaysShows() throws {
         let ids = (0..<5).map { _ in UUID() }
         func tab(_ id: UUID, selected: Bool = false) -> NowPlayingChoice.Candidate {
-            .init(id: id, page: "https://video.example/watch", sounding: !selected, isSelected: selected)
+            .init(id: id, page: "https://video.example/watch", sounding: !selected, isInView: selected)
         }
         var choice = NowPlayingChoice()
         let all = [tab(ids[4], selected: true)] + ids.prefix(4).reversed().map { tab($0) }
@@ -666,6 +669,33 @@ struct MiniPlayerDockTests {
         }
     }
 
+    /// The dock button answers a key and VoiceOver as it does a click, and the docked card's menu is the sidebar's own,
+    /// an icon on every item; the floating card keeps the Mac's.
+    @Test(.enabled("Needs a page canvas that draws") { await MiniPlayerPageTests.canvasDraws() })
+    func theDockButtonTakesAKeyAndTheDockedMenuIsTheSidebars() async throws {
+        try await withPlayer(docked: false) { session, player, _ in
+            let card = try #require(player.card)
+            try await wait("the card rests") { !card.isSettling }
+            player.place()
+            let floating = try #require(card.onMenu?())
+            #expect(floating.items.allSatisfy { $0.image == nil })
+            let key = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                    windowNumber: 0, context: nil, characters: " ", charactersIgnoringModifiers: " ", isARepeat: false, keyCode: 49))
+            card.debugDockButton.onClick?(key)
+            try await wait("the card is in the sidebar") { card.isDocked }
+            let docked = try #require(card.onMenu?())
+            #expect(docked.items.map(\.title).count == floating.items.count)
+            #expect(docked.items.allSatisfy { $0.isSeparatorItem || $0.image != nil })
+            defer { MenuPanel.current?.close(animated: false) }
+            let middle = card.convert(NSPoint(x: card.bounds.midX, y: card.bounds.midY), to: nil)
+            let press = try #require(NSEvent.mouseEvent(with: .rightMouseDown, location: middle, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                        windowNumber: session.controller.window?.windowNumber ?? 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+            #expect(card.menu(for: press) == nil)
+            card.rightMouseDown(with: press)
+            #expect(MenuPanel.current?.itemTitles == docked.items.filter { !$0.isSeparatorItem }.map(\.title))
+        }
+    }
+
     @Test(.enabled("Needs a page canvas that draws") { await MiniPlayerPageTests.canvasDraws() })
     func aSidebarHiddenOrTooShortFloatsTheVideoAndDocksWhenItCan() async throws {
         // In the Sidebar chosen, in a window too short to show the docked video.
@@ -739,6 +769,33 @@ struct MiniPlayerDockTests {
                     player.card?.isDocked == !docked && another.card?.isDocked == !docked
                 }
                 #expect(MiniPlayer.docks == !docked)
+            }
+        }
+    }
+
+    /// Picked with other tabs and moved to another window, the tab brings its video along into that window's player.
+    @Test(.enabled("Needs a page canvas that draws") { await MiniPlayerPageTests.canvasDraws() })
+    func theVideoGoesAlongWhenItsTabMovesWithOthers() async throws {
+        for docked in [false, true] {
+            try await withPlayer(docked: docked) { session, player, other in
+                let space = Library.shared.spaces[0].id, blank = URL(string: "about:blank")!
+                let first = session.manager.newTab(url: blank, spaceID: space, select: false)
+                // One stays, so the window it leaves stays too.
+                _ = session.manager.newTab(url: blank, spaceID: space, select: false)
+                let manager = TabManager(spaceID: space)
+                let target = BrowserWindowController(tabManager: manager, frame: NSRect(x: -6000, y: 200, width: 1100, height: 760))
+                defer { target.miniPlayer.close(); target.window?.close(); manager.invalidate() }
+                target.window?.orderBack(nil)
+                session.controller.move([first, session.tab, other], to: target, at: 0)
+                #expect(manager.selectedTab === first && !player.isShowing, "\(docked)")
+                // Back to the page you were on first, then the video's.
+                #expect(manager.recentTabs.map(\.id) == [first.id, other.id, session.tab.id], "\(docked)")
+                let there = target.miniPlayer
+                try await wait("\(docked): the video goes along") {
+                    there.holds(session.tab) && there.debugShowsLive && !there.debugCardHidden && there.isDocked == docked
+                }
+                let plays = (try? await session.webView.callAsyncJavaScript("return !document.getElementById('v').paused", contentWorld: .page)) as? Bool
+                #expect(plays == true && !player.isShowing, "\(docked)")
             }
         }
     }
@@ -1576,6 +1633,16 @@ struct MiniPlayerDockTests {
     </script>
     """
 
+    /// The same, its player a web component with the video in a tree of its own.
+    private static let componentPlayer = """
+    <!doctype html><title>Plays - Tube</title><style>body{margin:0}</style><x-player id='player'></x-player>
+    <script>\(canvasStream)
+    const root = document.getElementById('player').attachShadow({ mode: 'open' });
+    root.innerHTML = "<video playsinline style='display:block;width:640px;height:360px;object-fit:cover'></video>";
+    const v = root.firstChild; v.srcObject = voiced(c.captureStream(30)); v.play();
+    </script>
+    """
+
     /// A home page whose thumbnail, a link, puts the player in its place at another address of the page's own.
     private static let thumbnailPage = """
     <!doctype html><title>Home - Tube</title>\(playerStyle)<a id='thumb' href='/watch?v=1' style='background:#345'></a>
@@ -1800,6 +1867,20 @@ struct MiniPlayerDockTests {
         }
     }
 
+    /// A video in a web component: found as the tab is heard, it follows, and minimized its row has Show Video (#1057).
+    @Test(.enabled("Needs a page canvas that draws") { await MiniPlayerPageTests.canvasDraws() })
+    func aVideoInAWebComponentFollowsAndHasShowVideo() async throws {
+        try await autoplaying(Self.componentPlayer) { controller, manager, tab, other in
+            let player = controller.miniPlayer
+            manager.select(other)
+            try await wait("the video follows") { player.holds(tab) && player.debugShowsLive }
+            player.minimize()
+            try await wait("its row offers Show Video") { player.dockControl(for: tab) == .show }
+            player.pressDockControl(for: tab)
+            try await wait("the video is in the player") { player.holds(tab) }
+        }
+    }
+
     @Test(.enabled("Needs a page canvas that draws") { await MiniPlayerPageTests.canvasDraws() })
     func aPageAnsweringLateTakesNothing() async throws {
         try await pressedPlayer(Self.growingPlayer, docked: false) { controller, manager, tab, webView in
@@ -1841,6 +1922,92 @@ struct MiniPlayerDockTests {
             #expect(player.debugShowable.contains(tab.id))
             session.manager.close(tab)
             try await wait("its id goes") { !player.debugShowable.contains(tab.id) }
+        }
+    }
+
+    /// A page whose video plays by itself, with the same page in a frame under it, whose video plays once `goOn()` is called.
+    private static let twoFramePlayer = """
+    <!doctype html><title>Plays - Tube</title>\(playerStyle)<video id='v' playsinline></video>
+    <script>\(canvasStream)
+    const v = document.getElementById('v');
+    const start = () => { v.srcObject = voiced(c.captureStream(30)); v.play(); };
+    if (window === top) {
+      const next = document.createElement('iframe'); next.src = '/next';
+      next.style.cssText = 'display:block;border:0;width:640px;height:360px'; document.body.append(next);
+      window.goOn = () => { v.pause(); next.contentWindow.postMessage('start', '*'); };
+      window.again = () => v.play();
+      start();
+    } else { addEventListener('message', start); }
+    </script>
+    """
+
+    /// The page's own video stops in the card and one in a frame plays: the card goes on with that one, its time
+    /// moving (#1057).
+    @Test(.enabled("Needs a page canvas that draws") { await MiniPlayerPageTests.canvasDraws() })
+    func aVideoInAnotherFrameTakesOverWithItsTimeMoving() async throws {
+        try await autoplaying(Self.twoFramePlayer) { controller, manager, tab, other in
+            let player = controller.miniPlayer
+            let webView = try #require(tab.webView)
+            manager.select(other)
+            try await wait("the video follows") { player.holds(tab) && player.debugShowsLive }
+            _ = try await webView.callAsyncJavaScript("goOn(); return true", arguments: [:], in: nil, contentWorld: .page)
+            try await wait("the frame's video plays on, its time moving", seconds: 10) {
+                player.holds(tab) && PageVideos.shared.frames(in: webView).contains { frame in
+                    !frame.isMain && frame.videos.contains { $0.isPlaying && $0.time > 2 }
+                }
+            }
+
+            // The page's own video plays again beside it. The card stays with the frame's, so the page has nothing to
+            // tell four times a second any more: its time stands where it was as it began.
+            _ = try await webView.callAsyncJavaScript("again(); return true", arguments: [:], in: nil, contentWorld: .page)
+            try await wait("the page says its video plays") { mainFrames(in: webView).contains { $0.videos.contains(where: \.isPlaying) } }
+            try await Task.sleep(for: .milliseconds(400))
+            let began = mainFrames(in: webView).first?.videos.first?.time ?? 0
+            try await Task.sleep(for: .milliseconds(1500))
+            let now = mainFrames(in: webView).first?.videos.first?.time ?? 0
+            #expect(player.holds(tab) && now - began < 0.6, "it still reports: \(began) to \(now)")
+        }
+    }
+
+    /// The pages listed for a web view: one, unless one that's gone is still there.
+    private func mainFrames(in webView: WKWebView) -> [PageVideos.Frame] {
+        PageVideos.shared.frames(in: webView).filter(\.isMain)
+    }
+
+    /// The page's process ends while its video is in the card and the page loads again: the card lets go of the video
+    /// that's gone, and only the new page's videos are listed (#1057).
+    @Test(.enabled("Needs a page canvas that draws") { await MiniPlayerPageTests.canvasDraws() })
+    func aPageThatStoppedLeavesNoVideoBehind() async throws {
+        try await withPlayer(docked: false) { session, player, _ in
+            let webView = session.webView
+            let stopped = Set(mainFrames(in: webView).map(\.id))
+            #expect(stopped.count == 1)
+            webView.perform(NSSelectorFromString("_killWebContentProcessAndResetState"))
+            try await wait("the page is loaded again", seconds: 15) {
+                mainFrames(in: webView).contains { !stopped.contains($0.id) && !$0.videos.isEmpty }
+            }
+            let now = mainFrames(in: webView)
+            #expect(now.count == 1 && stopped.isDisjoint(with: now.map(\.id)))
+            try await wait("the card goes with the video it showed", seconds: 8) { !player.isShowing }
+        }
+    }
+
+    /// The same, the page playing by itself as it loads again: the card goes on with the new page's video, its time
+    /// moving, or went before that one played. It never stays with its time standing still (#1057).
+    @Test(.enabled("Needs a page canvas that draws") { await MiniPlayerPageTests.canvasDraws() })
+    func aPageThatPlaysAgainAfterItStoppedNeverStandsStill() async throws {
+        try await autoplaying { controller, manager, tab, other in
+            let player = controller.miniPlayer
+            let webView = try #require(tab.webView)
+            manager.select(other)
+            try await wait("the video follows") { player.holds(tab) && player.debugShowsLive }
+            let stopped = Set(mainFrames(in: webView).map(\.id))
+            webView.perform(NSSelectorFromString("_killWebContentProcessAndResetState"))
+            try await wait("the new page's video plays on in the card, or the card went", seconds: 15) {
+                !player.isShowing || mainFrames(in: webView).contains { frame in
+                    !stopped.contains(frame.id) && frame.videos.contains { $0.isPlaying && $0.time > 2 }
+                }
+            }
         }
     }
 
@@ -2102,7 +2269,7 @@ struct MiniPlayerDockTests {
 
     @Test(.enabled("Needs a page canvas that draws") { await MiniPlayerPageTests.canvasDraws() })
     func aQuickOutAndBackLeavesNoCardAndAnUntouchedPage() async throws {
-        var floatingPlaces = Set<String>()
+        var floatingPlaces = Set<String>(), floatingHeights = [CGFloat]()
         for docked in [false, true] {
             try await autoplaying { controller, manager, tab, other in
                 let player = controller.miniPlayer, sidebar = controller.sidebar
@@ -2122,11 +2289,12 @@ struct MiniPlayerDockTests {
                 player.debugTaken = { taken += 1 }
                 defer { player.debugTaken = nil }
                 let list = try #require(sidebar.list.enclosingScrollView)
-                var slotOpened = false, places = Set<String>()
+                var slotOpened = false, places = Set<String>(), heights = [CGFloat]()
                 // Looked at every frame: whether room was ever made for the video, and where the list and rows lie.
                 @MainActor func look() {
                     if sidebar.dockOpen { slotOpened = true }
-                    places.insert("list \(NSStringFromRect(list.frame))")
+                    places.insert("list \(NSStringFromPoint(list.frame.origin)) \(list.frame.width)")
+                    heights.append(list.frame.height)
                     for (i, row) in sidebar.nowPlayingCards.enumerated() where !row.isLeaving { places.insert("row \(i) \(NSStringFromRect(row.frame))") }
                 }
                 for round in 0..<5 {
@@ -2156,7 +2324,16 @@ struct MiniPlayerDockTests {
                 #expect(taken == 0, "\(docked): the page was taken \(taken) times")
                 // No room was ever made in the sidebar, and docked, nothing lay anywhere it doesn't lie floating.
                 #expect(!slotOpened, "\(docked): the sidebar made room for the video")
-                if docked { #expect(places.isSubset(of: floatingPlaces), "\(docked): moved to \(places.subtracting(floatingPlaces).sorted())") } else { floatingPlaces = places }
+                // The list glides as the row below it comes and goes: only how far counts.
+                let least = try #require(heights.min()), most = try #require(heights.max())
+                if docked {
+                    #expect(places.isSubset(of: floatingPlaces), "\(docked): moved to \(places.subtracting(floatingPlaces).sorted())")
+                    let floating = (try #require(floatingHeights.first), try #require(floatingHeights.last))
+                    #expect(least >= floating.0 && most <= floating.1, "\(docked): \(least) to \(most), floating \(floating)")
+                } else {
+                    floatingPlaces = places
+                    floatingHeights = [least, most]
+                }
                 let after = try await page()
                 #expect(after == before && after.count == 10 && after[8] == 0 && after[9] == 0, "\(docked): \(before) → \(after)")
                 // Away for good, it follows, and its page goes into the card once you've stayed away.

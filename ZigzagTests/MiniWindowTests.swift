@@ -75,6 +75,23 @@ struct MiniWindowTests {
         #expect(MiniWindowController.space(for: link, fromAnotherApp: true) == front)
     }
 
+    /// With no browser window open it's in your first space, even with AI Apps' before it in the library.
+    @Test func withNoBrowserWindowItsInYourFirstSpace() throws {
+        let library = Library.shared
+        let before = library.snapshot
+        let theirs = library.headlessSpace().id
+        let profile = try #require(library.directory.headless)
+        defer {
+            library.restore(before)
+            _ = library.removeProfile(profile.id)
+            library.finishedRemovingProfile(profile.id)
+        }
+        let first = try #require(library.yourSpaces.first).id
+        library.moveSpace(theirs, before: first)
+        try #require(library.spaces.first?.id == theirs)
+        #expect(MiniQuickOpen.space(in: nil).id == first)
+    }
+
     /// Every way another app hands over a page ends in `takes` (#246): Apple Event `open location` (Python webbrowser, most apps), document open (`open -a`, Finder), and Handoff.
     @Test func everyLinkFromAnotherAppGoesToZigzagMiniWhenOn() {
         func viaAppleEvent(_ string: String) -> Bool? {
@@ -177,6 +194,50 @@ struct MiniWindowTests {
         #expect(standard.chromePresentation == .inWindow)
         #expect(!standard.root.chromeOverlay)
         #expect(standard.root.chromeRevealed)
+    }
+
+    /// ⌘+ says how far the page is zoomed, as in a browser window, and reload folded into ⋯ has its name and its keys.
+    @Test func itsCommandsAreABrowserWindows() throws {
+        let host = "zoom-said.invalid"
+        defer { ZoomLevels.forget(host: host) }
+        let mini = MiniWindowController.open(url: URL(string: "https://\(host)/")!)
+        defer { mini.window?.close() }
+        try #require(mini.tab.webView).pageZoom = 1
+        mini.zoomIn(nil)
+        let said = mini.overlay.subviews.compactMap { ($0 as? ToastView)?.label.stringValue }
+        #expect(said == [ZoomLevels.percent(ZoomLevels.step(1, by: 1))])
+
+        let strip = MiniStripView()
+        strip.frame = NSRect(x: 0, y: 0, width: 120, height: Tokens.Metric.miniStripHeight)
+        for (loading, title) in [(false, SidebarView.reloadTitle), (true, SidebarView.stopTitle)] {
+            strip.showNavigation(canGoBack: false, canGoForward: false, isLoading: loading)
+            strip.layout()
+            let item = strip.foldedMenu().items.first { $0.title == title }
+            #expect(item?.keyEquivalent == (loading ? "." : "r"), "\(strip.foldedMenu().items.map(\.title))")
+        }
+    }
+
+    // MARK: After a restart
+
+    /// A page opened in Zigzag Mini may start sound on its own; back after Zigzag's own restart, it waits for you (#493).
+    @Test func oneBackAfterARestartStartsNoSoundOnItsOwn() async throws {
+        let server = try LocalPageServer { _, _ in .playsOnItsOwn }
+        defer { server.stop() }
+        let before = MiniWindowController.open(url: try await server.start())
+        defer { before.window?.close() }
+        #expect(try await title(of: before, becomes: "played"))
+        _ = try await before.tab.webView?.evaluateJavaScript("document.getElementById('a').pause()")
+        let saved = try #require(before.savedForRelaunch)
+        before.window?.close()
+
+        let after = MiniWindowController.reopen(saved)
+        defer { after.window?.close() }
+        #expect(try await title(of: after, becomes: "blocked"), "\(after.tab.webView?.title ?? "")")
+    }
+
+    private func title(of mini: MiniWindowController, becomes title: String) async throws -> Bool {
+        for _ in 0..<750 where mini.tab.webView?.title != title { try await Task.sleep(for: .milliseconds(20)) }
+        return mini.tab.webView?.title == title
     }
 
     // MARK: Open in
@@ -615,6 +676,43 @@ struct MiniFromPageTests {
             #expect(webView.pageZoom > before)
             #expect(!ZoomLevels.hasOwnZoom(file))
             #expect(ZoomLevels.count == saved)
+        }
+    }
+
+    /// Site Controls' Zoom in a Mini showing part of a page does what ⌘+, ⌘− and ⌘0 do there: it sizes the part, says
+    /// that size, and never changes the site's own zoom.
+    @Test func theZoomRowSizesPartOfAPage() async throws {
+        let server = try LocalPageServer { _, _ in
+            .html("<title>Part</title><style>body{margin:0}#section{width:600px;height:400px;background:#eee}</style><div id='section'>Section</div>")
+        }
+        let site = try await server.start().appendingPathComponent("part")
+        defer { server.stop() }
+        // Wide enough to go smaller: a part opens no narrower than a Mini can be.
+        let section = MiniSection(selector: "#section", size: CGSize(width: 600, height: 400), viewport: CGSize(width: 800, height: 600))
+        let saved = ZoomLevels.count
+        try await inWindow { controller, source in
+            try await loadSourcePage(site, in: controller, source: source)
+            let mini = MiniWindowController.open(section: section, from: site, in: controller, opener: source)
+            defer {
+                if let window = mini.window { KeepOnTop.set(false, for: window) }
+                mini.window?.close()
+            }
+            try await waitForSection(mini)
+            #expect(try await waitUntil { mini.root.card.sectionCrop != nil })
+            let panel = try #require(SitePanel.forTesting(tab: mini.tab, pageHost: mini))
+            defer { panel.close() }
+            let opened = try #require(mini.partZoom)
+            #expect(panel.debugState["zoom"] as? String == ZoomLevels.percent(opened))
+            panel.debugZoom("out")
+            let smaller = try #require(mini.partZoom)
+            #expect(smaller < opened)
+            #expect(panel.debugState["zoom"] as? String == ZoomLevels.percent(smaller))
+            mini.zoomIn(nil)
+            #expect(try #require(mini.partZoom) > smaller)
+            #expect(panel.debugState["zoom"] as? String == ZoomLevels.percent(try #require(mini.partZoom)))
+            panel.debugZoom("reset")
+            #expect(abs(try #require(mini.partZoom) - opened) < 0.01)
+            #expect(!ZoomLevels.hasOwnZoom(site) && ZoomLevels.count == saved)
         }
     }
 

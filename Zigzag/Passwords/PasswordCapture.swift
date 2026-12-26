@@ -5,13 +5,15 @@ import WebKit
 /// Zigzag's own script world, where neither the page nor extensions can see it; the password goes from its message
 /// straight into a `SecretString`, and nothing about it is logged.
 ///
-/// A login is held, per tab, from the moment it's sent until the site answers: offered once the tab is on a page
-/// without the sign-in form (or on another site), dropped if the form comes back with its password empty. A
-/// mistyped password is never offered, so it can't replace a good saved one.
+/// A login is held, per tab or pop-up window, from the moment it's sent until the site answers: offered once the tab is
+/// on a page without the sign-in form (or on another site) or the pop-up closes itself, dropped if the form comes back
+/// with its password empty. A mistyped password is never offered, so it can't replace a good saved one.
 @MainActor
 final class PasswordCapture: NSObject, WKScriptMessageHandler {
     static let shared = PasswordCapture()
     static let messageName = "zigzagPassword"
+    /// Tests put a vault of their own here.
+    var store = PasswordStore.shared
 
     /// Offer to save passwords, chosen for each profile. On by default, unless a password-manager extension is
     /// handling them there. Never where the profile isn't given your data (`Profile.getsYourData`).
@@ -23,34 +25,42 @@ final class PasswordCapture: NSObject, WKScriptMessageHandler {
         UserDefaults.standard.set(on, forKey: ProfileKey.offersToSavePasswords.name(in: profile.id))
     }
 
-    /// For logins split over two pages: the username from the first step, per tab, for a couple of minutes.
+    /// For logins split over two pages: the username from the first step, per tab or pop-up, for a couple of minutes.
     private var pendingUsernames: [ObjectIdentifier: (origin: Origin, username: String, at: Date)] = [:]
 
     /// A login that was sent, waiting for the site's answer.
     private final class HeldLogin {
         let origin: Origin
-        let username: String
+        var username: String
         let password: SecretString
         let isChange: Bool
-        weak var tab: Tab?
+        let sent: Date
+        weak var owner: PageOwner?
         /// Sent from a frame of another site (an embedded sign-in): the page the tab was on then. The tab's own page
         /// says nothing about how the frame's sign-in went, so only the tab moving on counts as it having worked.
         let framedOn: URL?
+        /// Sent as its page went away, not at a press.
+        let leaving: Bool
         var urlToken: SignalToken?
         var checks: [DispatchWorkItem] = []
 
-        init(origin: Origin, username: String, password: SecretString, isChange: Bool, tab: Tab, framedOn: URL?) {
+        init(origin: Origin, username: String, password: SecretString, isChange: Bool, owner: PageOwner, framedOn: URL?, sent: Date = Date(),
+             leaving: Bool = false) {
             self.origin = origin
             self.username = username
             self.password = password
             self.isChange = isChange
-            self.tab = tab
+            self.owner = owner
             self.framedOn = framedOn
+            self.sent = sent
+            self.leaving = leaving
         }
     }
 
-    /// Per tab: the login sent there whose answer hasn't come yet.
+    /// Per tab or pop-up: the login sent there whose answer hasn't come yet.
     private var held: [ObjectIdentifier: HeldLogin] = [:]
+    /// Per open pop-up: the last login sent there, once the site has taken it, to ask about when the window closes.
+    private var taken: [ObjectIdentifier: HeldLogin] = [:]
 
     /// A Use Strong Password password, saved as a pending login (`Credential.isPendingGenerated`) until the site
     /// accepts it. Another for the same form before the first could be sent replaces it; one for another form is kept
@@ -60,18 +70,18 @@ final class PasswordCapture: NSObject, WKScriptMessageHandler {
         let id: UUID
         let password: SecretString
         let username: String
-        weak var tab: Tab?
+        weak var owner: PageOwner?
         /// The last press that may have sent its form (a button, or Return in one of its fields).
         var attempted: Date?
         var urlToken: SignalToken?
         var checks: [DispatchWorkItem] = []
 
-        init(origin: Origin, id: UUID, password: SecretString, username: String, tab: Tab?) {
+        init(origin: Origin, id: UUID, password: SecretString, username: String, owner: PageOwner?) {
             self.origin = origin
             self.id = id
             self.password = password
             self.username = username
-            self.tab = tab
+            self.owner = owner
         }
 
         func stopWatching() {
@@ -134,12 +144,12 @@ final class PasswordCapture: NSObject, WKScriptMessageHandler {
     }
 
     func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-        guard message.name == Self.messageName, let webView = message.webView as? BrowserWebView, let tab = webView.owner,
-              !tab.isPrivate, let body = message.body as? [String: Any], let kind = body["kind"] as? String else { return }
+        guard message.name == Self.messageName, let owner = message.webView.flatMap({ Autofill.owner(of: $0) }),
+              !owner.isPrivate, let body = message.body as? [String: Any], let kind = body["kind"] as? String else { return }
         let security = message.frameInfo.securityOrigin
         let origin = Origin(scheme: security.protocol, host: security.host.lowercased(), port: security.port == 0 ? nil : security.port)
         guard origin.scheme == "https" || origin.scheme == "http" else { return }
-        let key = ObjectIdentifier(tab)
+        let key = ObjectIdentifier(owner)
         let typedUsername = (body["username"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
 
         // A new page finished loading in the tab: the site's answer to a login sent before it, if one is waiting.
@@ -147,12 +157,22 @@ final class PasswordCapture: NSObject, WKScriptMessageHandler {
             guard message.frameInfo.isMainFrame else { return }
             let page = PageAfterLogin(host: origin.host, hasPasswordField: body["form"] as? Bool ?? false, passwordFilled: body["filled"] as? Bool ?? false)
             if held[key] != nil { judge(key, page: page) }
-            pageChanged(in: tab, page: page)
+            pageChanged(in: owner, page: page)
             return
         }
         // A press that may have sent the form a strong password was filled into.
         if kind == "attempt" {
-            if message.frameInfo.isMainFrame, let pending = generated.last(where: { $0.origin == origin && $0.tab === tab }) { pending.attempted = Date() }
+            if message.frameInfo.isMainFrame, let pending = generated.last(where: { $0.origin == origin && $0.owner === owner }) { pending.attempted = Date() }
+            return
+        }
+        // A pop-up's own Cancel, where a password sent before it may have been turned down.
+        if kind == "cancel" {
+            if owner is PopupWindowController { release(key) }
+            return
+        }
+        // A link off a form that still has the password in it: a wrong one, or one never sent.
+        if kind == "left" {
+            release(key)
             return
         }
         if kind == "username" {
@@ -168,21 +188,19 @@ final class PasswordCapture: NSObject, WKScriptMessageHandler {
         pendingUsernames[key] = nil
         // A strong password Zigzag filled is settled whatever Offer to save says: choosing it was saying to keep it.
         let isGenerated = pendingGenerated(on: origin, matching: password) != nil
-        guard Self.watches(offersToSave: Self.offersToSave(in: tab.profile), isGenerated: isGenerated) else { return }
-        let framed = !message.frameInfo.isMainFrame && tab.url?.host()?.lowercased() != origin.host
-        hold(HeldLogin(origin: origin, username: username, password: password, isChange: kind == "change", tab: tab,
-                       framedOn: framed ? tab.url : nil), key: key)
+        guard Self.watches(offersToSave: Self.offersToSave(in: owner.passwordProfile), isGenerated: isGenerated) else { return }
+        let framed = !message.frameInfo.isMainFrame && owner.passwordPageURL?.host()?.lowercased() != origin.host
+        hold(HeldLogin(origin: origin, username: username, password: password, isChange: kind == "change", owner: owner,
+                       framedOn: framed ? owner.passwordPageURL : nil, leaving: body["leaving"] as? Bool ?? false), key: key)
     }
 
     /// Keeps a sent login until the site answers. The answer is usually a new page, which reports itself; a site that
     /// signs in without one (it changes its address, or just takes the form away) is checked on now and then.
     private func hold(_ login: HeldLogin, key: ObjectIdentifier) {
         release(key)
+        taken[key] = nil
         held[key] = login
-        login.urlToken = login.tab?.changed.observe { [weak self] change in
-            guard change == .url else { return }
-            self?.check(key, after: 0.8)
-        }
+        login.urlToken = login.owner?.observePasswordPageURL { [weak self] in self?.check(key, after: 0.8) }
         for delay in [3.0, 8.0, 20.0] { check(key, after: delay) }
         let expire = DispatchWorkItem { [weak self] in
             MainActor.assumeIsolated { if self?.held[key] === login { self?.release(key) } }
@@ -197,19 +215,61 @@ final class PasswordCapture: NSObject, WKScriptMessageHandler {
         login.checks.forEach { $0.cancel() }
     }
 
+    /// A pop-up's page closed its window, as sign-ins do once they're done: the site took what was sent there.
+    func closedItself(_ popup: PopupWindowController) {
+        let now = Date(), key = ObjectIdentifier(popup)
+        let pressed = popup.pagesThatMayCloseIt.compactMap { PageInput.sincePress(in: $0) }.min().map { now.addingTimeInterval(-$0) }
+        if let login = held[key], Self.closingTakes(sent: login.sent, leaving: login.leaving, pressed: pressed, closed: now) {
+            judge(key, verdict: .offer)
+        }
+        for pending in generated where pending.owner === popup {
+            guard let attempted = pending.attempted, Self.closingTakes(sent: attempted, pressed: pressed, closed: now) else { continue }
+            settleIfTaken(pending, page: PageAfterLogin(host: nil, hasPasswordField: false, passwordFilled: false))
+        }
+    }
+
+    /// Whether a pop-up closing itself says a login sent there was taken: not once you've pressed something since, there or
+    /// in the page that opened it, which may be a Cancel after a wrong password. The second allows for a double-click on
+    /// its button. Nor when it closes at the press that seemed to send the login, too soon for any site to answer: that was
+    /// its Cancel.
+    nonisolated static func closingTakes(sent: Date, leaving: Bool = false, pressed: Date?, closed: Date) -> Bool {
+        guard leaving || closed.timeIntervalSince(sent) >= 0.1 else { return false }
+        return pressed.map { $0 < sent.addingTimeInterval(1) } ?? true
+    }
+
+    /// A pop-up's window closed: a login the site hasn't answered goes with it, and one it took is asked about, by what's
+    /// saved now. The window may have been open for hours since.
+    func forget(_ popup: PopupWindowController) {
+        let key = ObjectIdentifier(popup)
+        release(key)
+        pendingUsernames[key] = nil
+        for pending in generated where pending.owner === popup { pending.urlToken = nil }
+        guard let login = taken.removeValue(forKey: key) else { return }
+        Task {
+            let offers = Self.offersToSave(in: popup.passwordProfile)
+            guard let kind = await question(about: login, offers: offers, unlessChangedSince: login.sent) else { return }
+            popup.askToSave(kind, origin: login.origin, password: login.password)
+        }
+    }
+
+    #if DEBUG
+    /// A login taken in `popup` is asked about when its window closes.
+    func debugAsks(onClosing popup: PopupWindowController) -> Bool { taken[ObjectIdentifier(popup)] != nil }
+    #endif
+
     /// Asks the tab's page how it looks now. Not while a new page is on its way: that one reports itself once it's
     /// loaded, and a half-built page could look like the form had gone.
     private func check(_ key: ObjectIdentifier, after delay: TimeInterval) {
         guard let login = held[key] else { return }
         let work = DispatchWorkItem { [weak self, weak login] in
             MainActor.assumeIsolated {
-                guard let self, let login, self.held[key] === login, let tab = login.tab, !tab.isClosed,
-                      let webView = tab.webView, !webView.isLoading else { return }
+                guard let self, let login, self.held[key] === login, let owner = login.owner, !owner.isClosed,
+                      let webView = owner.passwordPage, !webView.isLoading else { return }
                 // Only whether there's a password field and whether it's filled; never what's in it.
-                webView.evaluateJavaScript(Self.stateCall, in: nil, in: .defaultClient) { [weak self, weak login, weak tab] result in
-                    guard let self, let login, self.held[key] === login, let tab,
+                webView.evaluateJavaScript(Self.stateCall, in: nil, in: .defaultClient) { [weak self, weak login, weak owner] result in
+                    guard let self, let login, self.held[key] === login, let owner,
                           case .success(let value) = result, let state = value as? [String: Any] else { return }
-                    self.judge(key, page: PageAfterLogin(host: tab.url?.host(), hasPasswordField: state["form"] as? Bool ?? false,
+                    self.judge(key, page: PageAfterLogin(host: owner.passwordPageURL?.host(), hasPasswordField: state["form"] as? Bool ?? false,
                                                          passwordFilled: state["filled"] as? Bool ?? false))
                 }
             }
@@ -222,7 +282,7 @@ final class PasswordCapture: NSObject, WKScriptMessageHandler {
         guard let login = held[key] else { return }
         if let framedOn = login.framedOn {
             // Still on the page that held the frame: wait, and if the tab never moves on, nothing is offered.
-            guard let now = login.tab?.url, now != framedOn else { return }
+            guard let now = login.owner?.passwordPageURL, now != framedOn else { return }
             judge(key, verdict: .offer)
             return
         }
@@ -238,14 +298,31 @@ final class PasswordCapture: NSObject, WKScriptMessageHandler {
             release(key)
         case .offer:
             release(key)
-            guard let tab = login.tab, !tab.isClosed else { return }
-            let offers = Self.offersToSave(in: tab.profile)
+            guard let owner = login.owner, !owner.isClosed else { return }
+            let offers = Self.offersToSave(in: owner.passwordProfile)
             let pending = pendingGenerated(on: login.origin, matching: login.password)
             guard Self.watches(offersToSave: offers, isGenerated: pending != nil) else { return }
-            if let pending { forgetGenerated(pending) }
-            // The form's username, or else the one the strong password was made for.
-            let username = login.username.isEmpty ? (pending?.username ?? "") : login.username
-            Task { await self.consider(origin: login.origin, username: username, password: login.password, isChange: login.isChange, offers: offers, in: tab) }
+            if let pending {
+                forgetGenerated(pending)
+                // The form's username, or else the one the strong password was made for.
+                if login.username.isEmpty { login.username = pending.username }
+            }
+            ask(about: login, in: owner) { await self.question(about: login, offers: offers) }
+        }
+    }
+
+    /// Asks what `question` finds to ask about a login the site took. In a pop-up still open the login waits for its
+    /// window to close (`forget`).
+    private func ask(about login: HeldLogin, in owner: PageOwner, _ question: @escaping () async -> SavePasswordPrompt.Kind?) {
+        let popup = owner as? PopupWindowController
+        if let popup { taken[ObjectIdentifier(popup)] = nil }
+        Task {
+            guard let kind = await question() else { return }
+            if let popup, !popup.isClosed {
+                taken[ObjectIdentifier(popup)] = login
+            } else {
+                owner.askToSave(kind, origin: login.origin, password: login.password)
+            }
         }
     }
 
@@ -270,12 +347,12 @@ final class PasswordCapture: NSObject, WKScriptMessageHandler {
     /// submitting. Another for the same form before submit replaces it, so retries leave one. `sameForm`: the script
     /// found the same fields on the same page.
     @discardableResult
-    func filledGenerated(_ password: SecretString, origin: Origin, username: String, sameForm: Bool, in tab: Tab?) async throws -> Credential {
-        let previous = generated.last { $0.origin == origin && $0.tab === tab }
+    func filledGenerated(_ password: SecretString, origin: Origin, username: String, sameForm: Bool, in owner: PageOwner?) async throws -> Credential {
+        let previous = generated.last { $0.origin == origin && $0.owner === owner }
         let replacing = previous.flatMap { Self.replacesPending(attempted: $0.attempted, sameForm: sameForm) ? $0.id : nil }
-        let credential = try await Self.keepGenerated(password, origin: origin, username: username, replacing: replacing, in: PasswordStore.shared)
+        let credential = try await Self.keepGenerated(password, origin: origin, username: username, replacing: replacing, in: store)
         if let previous, previous.id == credential.id { forgetGenerated(previous) }
-        let pending = PendingGenerated(origin: origin, id: credential.id, password: password, username: username, tab: tab)
+        let pending = PendingGenerated(origin: origin, id: credential.id, password: password, username: username, owner: owner)
         generated.append(pending)
         watch(pending)
         return credential
@@ -318,9 +395,8 @@ final class PasswordCapture: NSObject, WKScriptMessageHandler {
     }
 
     private func watch(_ pending: PendingGenerated) {
-        pending.urlToken = pending.tab?.changed.observe { [weak self, weak pending] change in
-            guard change == .url, let pending else { return }
-            self?.checkGenerated(pending, after: 0.8)
+        pending.urlToken = pending.owner?.observePasswordPageURL { [weak self, weak pending] in
+            if let pending { self?.checkGenerated(pending, after: 0.8) }
         }
         let expire = DispatchWorkItem { [weak self, weak pending] in
             MainActor.assumeIsolated { if let pending { self?.forgetGenerated(pending) } }
@@ -336,20 +412,20 @@ final class PasswordCapture: NSObject, WKScriptMessageHandler {
     }
 
     /// A new page finished loading in a tab: the answer to a strong password's form sent from it, if there is one.
-    private func pageChanged(in tab: Tab, page: PageAfterLogin) {
-        for pending in generated where pending.tab === tab { settleIfTaken(pending, page: page) }
+    private func pageChanged(in owner: PageOwner, page: PageAfterLogin) {
+        for pending in generated where pending.owner === owner { settleIfTaken(pending, page: page) }
     }
 
     /// The tab's address changed without a new page (a single-page app): how its page looks a moment later.
     private func checkGenerated(_ pending: PendingGenerated, after delay: TimeInterval) {
         let work = DispatchWorkItem { [weak self, weak pending] in
             MainActor.assumeIsolated {
-                guard let self, let pending, self.isWatched(pending), pending.attempted != nil, let tab = pending.tab,
-                      !tab.isClosed, let webView = tab.webView, !webView.isLoading else { return }
+                guard let self, let pending, self.isWatched(pending), pending.attempted != nil, let owner = pending.owner,
+                      !owner.isClosed, let webView = owner.passwordPage, !webView.isLoading else { return }
                 // Only whether there's a password field and whether it's filled; never what's in it.
-                webView.evaluateJavaScript(Self.stateCall, in: nil, in: .defaultClient) { [weak self, weak pending, weak tab] result in
-                    guard let self, let pending, let tab, case .success(let value) = result, let state = value as? [String: Any] else { return }
-                    self.settleIfTaken(pending, page: PageAfterLogin(host: tab.url?.host(), hasPasswordField: state["form"] as? Bool ?? false,
+                webView.evaluateJavaScript(Self.stateCall, in: nil, in: .defaultClient) { [weak self, weak pending, weak owner] result in
+                    guard let self, let pending, let owner, case .success(let value) = result, let state = value as? [String: Any] else { return }
+                    self.settleIfTaken(pending, page: PageAfterLogin(host: owner.passwordPageURL?.host(), hasPasswordField: state["form"] as? Bool ?? false,
                                                                      passwordFilled: state["filled"] as? Bool ?? false))
                 }
             }
@@ -359,15 +435,14 @@ final class PasswordCapture: NSObject, WKScriptMessageHandler {
     }
 
     private func settleIfTaken(_ pending: PendingGenerated, page: PageAfterLogin) {
-        guard isWatched(pending),
-              Self.settlesGenerated(attempted: pending.attempted, now: Date(), loginHost: pending.origin.host, page: page) else { return }
+        guard isWatched(pending), let owner = pending.owner, let attempted = pending.attempted,
+              Self.settlesGenerated(attempted: attempted, now: Date(), loginHost: pending.origin.host, page: page) else { return }
         forgetGenerated(pending)
-        let tab = pending.tab
-        Task {
-            let outcome = await Self.settleGenerated(origin: pending.origin, username: pending.username, password: pending.password, in: PasswordStore.shared)
-            if case .ask(let account) = outcome, let tab, !tab.isClosed {
-                SavePasswordPrompt.show(.update(account), origin: pending.origin, password: pending.password, in: tab)
-            }
+        let login = HeldLogin(origin: pending.origin, username: pending.username, password: pending.password, isChange: false, owner: owner,
+                              framedOn: nil, sent: attempted)
+        ask(about: login, in: owner) {
+            let outcome = await Self.settleGenerated(origin: login.origin, username: login.username, password: login.password, in: self.store)
+            return if case .ask(let account) = outcome { .update(account) } else { nil }
         }
     }
 
@@ -443,27 +518,29 @@ final class PasswordCapture: NSObject, WKScriptMessageHandler {
     }
 
     /// Saves nothing by itself: decides whether to ask, and what. A strong password Zigzag filled is settled even
-    /// when Zigzag doesn't `offer` to save, or never saves on the site: you chose to keep it.
-    private func consider(origin: Origin, username: String, password: SecretString, isChange: Bool, offers: Bool, in tab: Tab) async {
-        let store = PasswordStore.shared
-        let settlement = await Self.settleGenerated(origin: origin, username: username, password: password, in: store)
-        if case .ask(let account) = settlement {
-            // Ask regardless of Offer to save: you chose this password.
-            SavePasswordPrompt.show(.update(account), origin: origin, password: password, in: tab)
-            return
+    /// when Zigzag doesn't `offer` to save, or never saves on the site: you chose to keep it. An account saved or changed
+    /// after `unlessChangedSince` isn't asked about: what it has is newer.
+    private func question(about login: HeldLogin, offers: Bool, unlessChangedSince: Date? = nil) async -> SavePasswordPrompt.Kind? {
+        let origin = login.origin, username = login.username, password = login.password, isChange = login.isChange
+        func update(_ account: Credential) -> SavePasswordPrompt.Kind? {
+            if let unlessChangedSince, account.modified > unlessChangedSince { return nil }
+            return .update(account)
         }
+        let settlement = await Self.settleGenerated(origin: origin, username: username, password: password, in: store)
+        // Ask regardless of Offer to save: you chose this password.
+        if case .ask(let account) = settlement { return update(account) }
         if settlement.wasGenerated {
-            guard offers, await !store.neverSaves(on: origin) else { return }
+            guard offers, await !store.neverSaves(on: origin) else { return nil }
             // A change form with no username, on a site with one account saved: that one is offered the new
             // password, for you to say so, as a typed one would be. The pending one keeps it meanwhile.
             let named = ((try? await store.credentials(for: origin)) ?? []).filter { !$0.username.isEmpty && !$0.isPendingGenerated }
             if isChange, username.isEmpty, named.count == 1, let account = named.first {
-                if let current = try? await store.password(for: account.id), current.matches(password) { return }
-                SavePasswordPrompt.show(.update(account), origin: origin, password: password, in: tab)
+                if let current = try? await store.password(for: account.id), current.matches(password) { return nil }
+                return update(account)
             }
-            return
+            return nil
         }
-        guard offers, await !store.neverSaves(on: origin) else { return }
+        guard offers, await !store.neverSaves(on: origin) else { return nil }
         let saved = ((try? await store.credentials(for: origin)) ?? []).filter { !$0.isPendingGenerated }
         // A change form often has no username; if there's one login for the site, it's that one.
         // Email addresses are the same login whatever their capitals ("Sam@x.com" is "sam@x.com").
@@ -472,12 +549,19 @@ final class PasswordCapture: NSObject, WKScriptMessageHandler {
         if let target {
             if let current = try? await store.password(for: target.id), current.matches(password) {
                 try? await store.markUsed(target.id)
-                return
+                return nil
             }
-            SavePasswordPrompt.show(.update(target), origin: origin, password: password, in: tab)
-        } else {
-            SavePasswordPrompt.show(.save(username: username), origin: origin, password: password, in: tab)
+            return update(target)
         }
+        // A page that only confirms your password names no account: one saved with this password is the one meant.
+        if username.isEmpty {
+            for login in saved {
+                guard let current = try? await store.password(for: login.id), current.matches(password) else { continue }
+                try? await store.markUsed(login.id)
+                return nil
+            }
+        }
+        return .save(username: username)
     }
 
     /// Watches password fields and reports a login when it's submitted, or when the page goes away with a
@@ -517,15 +601,17 @@ final class PasswordCapture: NSObject, WKScriptMessageHandler {
         const before = all.slice(0, all.indexOf(password)).filter((el) => el.type !== 'password' && el.value && (isUserField(el) || el.type === 'text'));
         return before.length ? before[before.length - 1].value : '';
       };
-      let typed = new WeakSet(), last = '', pressed = -Infinity;
+      // `canceled`: your last press was on a Cancel or a link elsewhere, so what's typed isn't sent, even if the page
+      // goes away.
+      let typed = new WeakSet(), last = '', lastUser = '', pressed = -Infinity, canceled = false;
       // A password typed again (after a failed try, often the same length) is a new login to report. Only typing a
       // person did counts: a page can fill in a password of its own, but mustn't get it offered for saving.
       document.addEventListener('input', (e) => { if (e.isTrusted && e.target && e.target.type === 'password') { typed.add(e.target); last = ''; } }, true);
       // Typed here, or filled from Lacet's own menu (which marks the fields it fills).
       const yours = (el) => typed.has(el) || !!(window.__zigzagFilled && window.__zigzagFilled.has(el));
       // A form sent just after a click or key press of yours, not one the page sends by itself.
-      for (const kind of ['mousedown', 'keydown']) document.addEventListener(kind, (e) => { if (e.isTrusted) pressed = performance.now(); }, true);
-      const capture = (scope) => {
+      for (const kind of ['mousedown', 'keydown']) document.addEventListener(kind, (e) => { if (e.isTrusted) { pressed = performance.now(); canceled = false; } }, true);
+      const capture = (scope, leaving = false) => {
         const passwords = fields(scope).filter((el) => el.type === 'password' && el.value);
         if (!passwords.length) {
           // The first page of a two-step login: just the username.
@@ -537,12 +623,14 @@ final class PasswordCapture: NSObject, WKScriptMessageHandler {
         const change = fresh.length > 0 || passwords.length >= 2;
         const chosen = change ? (fresh.length ? fresh[fresh.length - 1] : passwords[passwords.length - 1]) : passwords[0];
         if (!yours(chosen)) return;
-        const signature = chosen.value.length + ':' + location.href;
-        if (signature === last) return;
+        const signature = chosen.value.length + ':' + location.href, username = usernameBefore(passwords[0], scope);
+        // The same one again, unless under another name: one mistyped, then put right.
+        if (signature === last && (!username || username === lastUser)) return;
         last = signature;
-        post({ kind: change ? 'change' : 'login', username: usernameBefore(passwords[0], scope), password: chosen.value });
+        lastUser = username;
+        post({ kind: change ? 'change' : 'login', username, password: chosen.value, leaving });
       };
-      document.addEventListener('submit', (e) => { if (e.isTrusted && performance.now() - pressed < 1000) capture(e.target); }, true);
+      document.addEventListener('submit', (e) => { if (e.isTrusted && !canceled && performance.now() - pressed < 1000) capture(e.target); }, true);
       // A button that sends the form, not one that shows the password or links to "Forgot?": a submit button, or
       // one labelled like signing in.
       const label = (el) => ((el.getAttribute('aria-label') || '') + ' ' + (el.value || '') + ' ' + (el.textContent || '')).trim();
@@ -552,10 +640,26 @@ final class PasswordCapture: NSObject, WKScriptMessageHandler {
         if (button.matches('input[type=submit], button[type=submit]') || (button.tagName === 'BUTTON' && !button.getAttribute('type') && button.form)) return true;
         return /log ?in|sign ?in|sign ?up|log ?on|continue|next|submit|register|create|save|update|change|登录|登入|注册|继续|下一步|确定|提交/i.test(text);
       };
+      // One that cancels instead, in the languages Lacet speaks: in a form it's often a submit button too.
+      const cancels = (el) => /^(cancel|annul|abbrechen|anuluj|отмен|vazgeç|[iİ]ptal|キャンセル|취소|取消|close|dismiss|关闭|關閉)/i.test(label(el));
+      // One for a forgotten password, in the same languages.
+      const forgets = (el) => /forgot|vergessen|olvid|oubli|dimentic|忘|잊|vergeten|zapomnia|esquec|забыл|unuttu/i.test(label(el));
+      // A link in this tab to somewhere else, not one drawn as the button that signs in.
+      const goesElsewhere = (el, e) => {
+        const href = el.tagName === 'A' ? (el.getAttribute('href') || '') : '';
+        return !!href && !href.startsWith('#') && !/^javascript:/i.test(href) && el.target !== '_blank' && !e.metaKey && !e.shiftKey && !sends(el);
+      };
       document.addEventListener('click', (e) => {
-        if (!e.isTrusted) return;
-        const button = e.target && e.target.closest ? e.target.closest('button, input[type=submit], [role=button]') : null;
-        if (button && sends(button)) capture(button.form || button.closest('form') || document);
+        if (!e.isTrusted || !e.target || !e.target.closest) return;
+        const el = e.target.closest('button, input[type=submit], input[type=button], [role=button], a');
+        canceled = !!el && cancels(el);
+        if (canceled) post({ kind: 'cancel' });
+        else if (el && (forgets(el) || goesElsewhere(el, e)) && fields(document).some((el) => el.type === 'password' && el.value)) {
+          canceled = true;
+          post({ kind: 'left' });
+        }
+        const button = e.target.closest('button, input[type=submit], [role=button]');
+        if (button && !canceled && sends(button)) capture(button.form || button.closest('form') || document);
       }, true);
       // A press that may send the form a strong password was filled into (Lacet marks those fields), for pages that
       // send it by script: a button, or a link that goes nowhere, in its form if it has one, but not one to cancel,
@@ -570,7 +674,7 @@ final class PasswordCapture: NSObject, WKScriptMessageHandler {
         const generated = generatedForm();
         if (!generated) return;
         const el = e.target.closest('button, input[type=submit], input[type=button], input[type=image], [role=button], a');
-        if (!el || staysHere.test(label(el))) return;
+        if (!el || canceled || staysHere.test(label(el))) return;
         const href = el.tagName === 'A' ? (el.getAttribute('href') || '') : '';
         if (href && href !== '#' && !/^javascript:/i.test(href)) return;
         if (generated.form && el.form !== generated.form && !generated.form.contains(el)) return;
@@ -587,7 +691,7 @@ final class PasswordCapture: NSObject, WKScriptMessageHandler {
         if (e.target.type === 'password' || isUserField(e.target)) capture(e.target.form || document);
       }, true);
       window.addEventListener('pagehide', () => {
-        if (fields(document).some((el) => el.type === 'password' && el.value && typed.has(el))) capture(document);
+        if (!canceled && fields(document).some((el) => el.type === 'password' && el.value && typed.has(el))) capture(document, true);
       });
       // Whether the page shows a password field, and whether anything's in it. Never the password itself.
       const state = () => {

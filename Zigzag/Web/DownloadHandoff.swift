@@ -23,6 +23,8 @@ enum DownloadHandoff {
         var window: NSWindow?
         /// The asking tab: keeps the page answer, and is "This Tab" for an Open URL rule opening in Zigzag.
         var tab: Tab?
+        /// The asking page's, where there is no tab (a pop-up): an Open URL rule's Zigzag Mini opens in the same profile.
+        var configuration: WKWebViewConfiguration?
         /// Place picked in the handoff card, for this handoff only. Only the separate question's Always saves one on
         /// the rule.
         var place: OpenInZigzag.Choice?
@@ -31,6 +33,8 @@ enum DownloadHandoff {
         /// False for pop-ups: no page store of their own and their window can sit behind the browser's, so they never
         /// ask. A kept page answer is still read.
         var mayAsk = true
+        /// The private session it was asked in: once that has ended, no private window lists it.
+        var privateSession = DownloadManager.shared.privateSession
     }
 
     enum Outcome: Equatable {
@@ -70,6 +74,8 @@ enum DownloadHandoff {
     #if DEBUG
     /// For tests: every request a rule is run for.
     static var debugPerformed: ((Request) -> Void)?
+    /// For tests, whose windows are never key: answers a request's question in place of the card. Nil leaves it to that.
+    static var debugAnswer: ((Request) -> Decision?)?
     #endif
 
     /// The matching rule, if any. `appliesToLinks` is true for links, false for downloads.
@@ -93,6 +99,19 @@ enum DownloadHandoff {
     /// kept page answer.
     static func questionCanShow(tabIsInFront: Bool?, windowIsVisible: Bool, windowIsKey: Bool) -> Bool {
         (tabIsInFront ?? true) && windowIsVisible && windowIsKey
+    }
+
+    /// The window a question for `request` would be seen in. None for a pop-up's page, which never asks, a background
+    /// tab, a covered window or Zigzag in the background.
+    private static func questionHost(for request: Request, tab: Tab?) -> PromptHost? {
+        guard request.mayAsk,
+              let host = tab.flatMap({ WindowManager.shared.promptHost(holding: $0) })
+                ?? (request.window?.windowController as? PromptHost)
+                ?? WindowManager.shared.promptHost(for: request.window)
+                ?? WindowManager.shared.promptHost(for: NSApp?.keyWindow),
+              questionCanShow(tabIsInFront: tab.map { host.promptShows($0) }, windowIsVisible: host.window?.isVisible == true,
+                              windowIsKey: host.window?.isKeyWindow == true) else { return nil }
+        return host
     }
 
     enum HandoffGate: Equatable { case handOff, browser, cancel }
@@ -159,31 +178,31 @@ enum DownloadHandoff {
         let origin = pageOrigin ?? SiteOrigin.of(request.url)
         let kind = handoffKind(rule)
         let subject = PermissionSubject.handoff(rule.id)
+        // An Open URL rule with no place yet asks for it: in the card below, or on its own once Hand Off is kept. That
+        // question has to be seen too, except after a File handoff's download, which holds nothing up.
+        let asksPlace = asksWhereToOpen(rule, request: request)
+        func keeping(_ gate: HandoffGate) -> Decision {
+            let hidden = gate == .handOff && asksPlace
+                && (defersToSavedFile(rule, forDownload: forDownload) ? !request.mayAsk : questionHost(for: request, tab: tab) == nil)
+            return Decision(gate: hidden ? .browser : gate)
+        }
         // The page's answer holds even in a background tab.
         if let pageOrigin, let tab, let kept = tab.permissionAnswers.action(key: pageOrigin, kind: kind),
            let answered = keptGate(kept) {
-            return Decision(gate: answered)
+            return keeping(answered)
         }
         // The site's kept answer doesn't apply in a private window.
         if !request.isPrivate, let pageOrigin, let kept = SitePermissions.action(subject, origin: pageOrigin, profile: profile),
            let answered = keptGate(kept) {
-            return Decision(gate: answered)
+            return keeping(answered)
         }
         // The rule's own answer applies in private windows that allow the rule.
-        if let kept = rule.handoffAnswer, let answered = keptGate(kept) { return Decision(gate: answered) }
-        // Pop-ups never ask; their links and downloads stay in Zigzag.
-        guard request.mayAsk else { return Decision(gate: .browser) }
-        guard let controller = tab.flatMap({ WindowManager.shared.promptHost(holding: $0) })
-                ?? (request.window?.windowController as? PromptHost)
-                ?? WindowManager.shared.promptHost(for: request.window)
-                ?? WindowManager.shared.promptHost(for: NSApp?.keyWindow) else { return Decision(gate: .browser) }
-        // Only ask where it can be seen: not a background tab, a covered window, a pop-up's window (not a prompt host
-        // yet) or Zigzag in the background. Otherwise carry on as if no rule matched.
-        let inFront = tab.map { controller.promptShows($0) }
-        guard questionCanShow(tabIsInFront: inFront, windowIsVisible: controller.window?.isVisible == true,
-                              windowIsKey: controller.window?.isKeyWindow == true) else { return Decision(gate: .browser) }
-        // An Open URL rule with no place yet asks for it in the same card, not a second one.
-        let asksPlace = asksWhereToOpen(rule, request: request)
+        if let kept = rule.handoffAnswer, let answered = keptGate(kept) { return keeping(answered) }
+        #if DEBUG
+        if request.mayAsk, let answer = debugAnswer?(request) { return answer }
+        #endif
+        // Only ask where it can be seen. Otherwise carry on as if no rule matched.
+        guard let controller = questionHost(for: request, tab: tab) else { return Decision(gate: .browser) }
         // This time, the site (when there is one), then the rule. A private window can't keep a site answer, so only
         // the rule's is offered there.
         let siteMayKeep = !request.isPrivate && !controller.promptIsPrivate && pageOrigin != nil
@@ -456,8 +475,8 @@ enum DownloadHandoff {
             return openWithTheSystem(url)
         case .thisTab, .newTab, .mini:
             // Put off or nowhere to show: carry on as if no rule matched.
-            guard let place = choice.place, let host = WindowManager.shared.promptHost(for: request.window) else { return .noMatch }
-            OpenInZigzag.open(url, at: place, from: request.tab, in: host)
+            guard let place = choice.place, let host = WindowManager.shared.promptHost(for: request.window),
+                  OpenInZigzag.open(url, at: place, from: request.tab, in: host, configuration: request.configuration) else { return .noMatch }
             return .handedOff
         case .ask:
             return .noMatch
@@ -545,25 +564,14 @@ enum DownloadHandoff {
         if !secret.isEmpty { environment["ZIGZAG_SECRET"] = secret }
         process.environment = environment
         process.standardOutput = FileHandle.nullDevice
-        let errorPipe = Pipe()
-        process.standardError = errorPipe
         process.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
-        let errors = ScriptErrors()
-        errorPipe.fileHandleForReading.readabilityHandler = { handle in
-            errors.append(handle.availableData)
-        }
         let cookieFile = values.cookieFile
         let link = values.link
         let isPrivate = request.isPrivate
         // Card over the page in the tab's window. Quick runs skip "running" and show only the result.
         let script = ScriptNotice(script: (path as NSString).lastPathComponent, state: .running)
         let card = handoffHost(for: request).map { NoticeCard.show(script, tab: request.tab, in: $0) }
-        process.terminationHandler = { finished in
-            errorPipe.fileHandleForReading.readabilityHandler = nil
-            errors.append(errorPipe.fileHandleForReading.readDataToEndOfFile())
-            if !cookieFile.isEmpty { HandoffCookies.removeFile(URL(fileURLWithPath: cookieFile)) }
-            let said = errors.text
-            let status = finished.terminationStatus
+        let ended: @Sendable (Int32, String) -> Void = { status, said in
             Task { @MainActor in
                 // Falls back to the notice below if the card is gone, so failures are never silent.
                 let ended: ScriptNotice.State = status == 0 ? .ran : .failed(said)
@@ -581,8 +589,12 @@ enum DownloadHandoff {
             }
         }
         do {
-            try process.run()
+            try RuleScript.run(process, ended: ended) {
+                if !cookieFile.isEmpty { HandoffCookies.removeFile(URL(fileURLWithPath: cookieFile)) }
+            }
         } catch {
+            // Never started, so nothing would end its card.
+            card?.putAway()
             return .failed(error.localizedDescription)
         }
         return .handedOff
@@ -767,23 +779,88 @@ final class HandoffsUnderWay {
     /// How many wait for a handoff under way.
     var waiterCount: Int { waiting.values.reduce(0) { $0 + $1.count } }
 
-    func once(_ url: URL, asLink: Bool, _ handOff: () async -> Bool) async -> Bool {
+    /// `savesOnce`: when no one takes it, only the last click goes on to save the file, and the others count as taken.
+    /// WebKit may have dropped the earlier ones.
+    func once(_ url: URL, asLink: Bool, savesOnce: Bool = false, _ handOff: () async -> Bool) async -> Bool {
         let key = (asLink ? "link " : "download ") + url.absoluteString
         if waiting[key] != nil {
             return await withCheckedContinuation { waiting[key]?.append($0) }
         }
         waiting[key] = []
         let took = await handOff()
-        for waiter in waiting.removeValue(forKey: key) ?? [] { waiter.resume(returning: took) }
-        return took
+        var waiters = waiting.removeValue(forKey: key) ?? []
+        let last = waiters.popLast()
+        for waiter in waiters { waiter.resume(returning: took || savesOnce) }
+        last?.resume(returning: took)
+        return took || savesOnce && last != nil
+    }
+}
+
+/// Runs a rule's script and listens to what it writes as errors.
+nonisolated enum RuleScript {
+    /// `ended`: once, as the script itself exits, with its status and the last line of its errors, whatever it left
+    /// running. `closed`: once that's done too, or let go of the script's errors: what it was lent can go. Gives back
+    /// where the errors are read, for tests.
+    @discardableResult
+    static func run(_ process: Process, ended: @escaping @Sendable (Int32, String) -> Void, closed: @escaping @Sendable () -> Void) throws -> FileHandle {
+        let pipe = Pipe(), errors = ScriptErrors()
+        // `written` until its errors are let go of; `all` until it has ended too.
+        let written = DispatchGroup(), all = DispatchGroup()
+        written.enter()
+        all.enter()
+        all.enter()
+        let letGo: @Sendable () -> Void = {
+            guard errors.close() else { return }
+            written.leave()
+            all.leave()
+        }
+        let reading = pipe.fileHandleForReading
+        reading.readabilityHandler = { handle in
+            let data = handle.availableData
+            // Closed: stop listening. Left in place, the handler fires again at once, forever, and keeps a core busy.
+            guard !data.isEmpty else {
+                handle.readabilityHandler = nil
+                letGo()
+                return
+            }
+            errors.append(data)
+        }
+        process.standardError = pipe
+        process.terminationHandler = { finished in
+            // Its last words may still be on their way; a player it started may hold them open for hours.
+            _ = written.wait(timeout: .now() + 0.5)
+            ended(finished.terminationStatus, errors.text)
+            all.leave()
+        }
+        do { try process.run() } catch {
+            reading.readabilityHandler = nil
+            process.terminationHandler = nil
+            letGo()
+            all.leave()
+            throw error
+        }
+        // Read until then, so what's still running never writes to a closed pipe.
+        all.notify(queue: .global(qos: .utility)) {
+            withExtendedLifetime(pipe) { closed() }
+        }
+        return reading
     }
 }
 
 /// Tail of a script's stderr for its failure message. Locked: written on a background queue, read on main.
-private nonisolated final class ScriptErrors: @unchecked Sendable {
+fileprivate nonisolated final class ScriptErrors: @unchecked Sendable {
     private let lock = NSLock()
     private var data = Data()
+    private var isClosed = false
     private let limit = 2_000
+
+    /// True the first time only.
+    func close() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        defer { isClosed = true }
+        return !isClosed
+    }
 
     func append(_ chunk: Data) {
         guard !chunk.isEmpty else { return }

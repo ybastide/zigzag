@@ -1,4 +1,5 @@
 import Foundation
+import JavaScriptCore
 import Testing
 @testable import Zigzag
 
@@ -183,10 +184,83 @@ struct LocalizationTests {
     }
 
     @Test func onlyEnglishLimitNamesLowercaseForASubsequentListItem() {
-        #expect(Words.lowercasedForList("Cookie partition details") == "cookie partition details")
-        #expect(Words.lowercasedForList("Cookie 分区详情") == "Cookie 分区详情")
-        #expect(Words.lowercasedForList("Détails des cookies") == "Détails des cookies")
-        #expect(Words.lowercasedForList("") == "")
+        #expect(Words.lowercasedForList("Cookie partition details", language: "en") == "cookie partition details")
+        #expect(Words.lowercasedForList("Notifications", language: "en") == "notifications")
+        #expect(Words.lowercasedForList("Side panel", language: "en-GB") == "side panel")
+        #expect(Words.lowercasedForList("Notifications", language: "fr") == "Notifications")
+        #expect(Words.lowercasedForList("Cookie 分区详情", language: "en") == "Cookie 分区详情")
+        #expect(Words.lowercasedForList("Détails des cookies", language: "fr") == "Détails des cookies")
+        #expect(Words.lowercasedForList("", language: "en") == "")
+    }
+
+    /// A port and an issue's number are written as they're typed, never with a language's thousands separator.
+    @Test func portsAndIssueNumbersArentGrouped() throws {
+        let catalog = try Data(contentsOf: Self.repo.appendingPathComponent("Zigzag/Resources/Localizable.xcstrings"))
+        let strings = try #require((JSONSerialization.jsonObject(with: catalog) as? [String: Any])?["strings"] as? [String: Any])
+        for start in ["Couldn’t start. Port ", "#"] {
+            let keys = strings.keys.filter { $0.hasPrefix(start) && $0.contains("%") }
+            #expect(!keys.isEmpty)
+            #expect(keys.allSatisfy { $0.contains("%@") && !$0.contains("%lld") })
+        }
+    }
+
+    /// Only what came from the Chrome Web Store can be added again from there.
+    @MainActor @Test func removingAnExtensionNamesTheStoreItCameFrom() {
+        #expect(ConfirmSheet.removalMessage(kind: .chromium, staysOnThisMac: false).contains("Chrome Web Store"))
+        #expect(!ConfirmSheet.removalMessage(kind: .chromium, staysOnThisMac: true).contains("Chrome Web Store"))
+        #expect(!ConfirmSheet.removalMessage(kind: .firefox, staysOnThisMac: false).contains("Chrome Web Store"))
+    }
+
+    /// iCloud's version is kept at a first sync, the newer edit when it's turned on again (specs/sync.md).
+    @MainActor @Test func theSyncSheetSaysWhichVersionIsKept() {
+        let first = SyncSettingsRows.turnOnSheet(again: false).message, again = SyncSettingsRows.turnOnSheet(again: true).message
+        #expect(first.contains("iCloud’s version is kept") && !first.contains("newer edit"))
+        #expect(again.contains("the newer edit wins"))
+        #expect([first, again].allSatisfy { $0.contains("Passwords sync separately") })
+    }
+
+    /// The big number an import finishes on has its word in each form the language has, shown without the number again.
+    @Test func anImportsBigNumberTakesTheLanguagesForms() throws {
+        let catalog = try Self.catalog()
+        for (language, forms) in ["ru": ["one": "закладка", "few": "закладки", "many": "закладок"],
+                                  "pl": ["one": "zakładka", "few": "zakładki", "many": "zakładek"],
+                                  "en": ["one": "bookmark", "other": "bookmarks"], "ja": ["other": "ブックマーク"]] {
+            let entry = try #require(catalog["import.lead.bookmarks"] as? [String: Any])
+            let locale = try #require((entry["localizations"] as? [String: [String: Any]])?[language])
+            let plural = try #require((locale["variations"] as? [String: [String: Any]])?["plural"] as? [String: [String: [String: String]]])
+            for (form, word) in forms {
+                let text = try #require(plural[form]?["stringUnit"]?["value"])
+                #expect(ImportLead.word(text.replacingOccurrences(of: "%lld", with: "3")) == word, "\(language) \(form)")
+            }
+        }
+        #expect(ImportLead.word(String(localized: "import.lead.spaces", defaultValue: "\(1)|spaces")) == "space")
+        #expect(ImportLead.word(String(localized: "import.lead.spaces", defaultValue: "\(3)|spaces")) == "spaces")
+    }
+
+    /// History and the Bookmarks page count by themselves: each number takes its language's own form, "3 страницы" and
+    /// "21 страница" in Russian, "3 zakładki" and "21 zakładek" in Polish (#1057).
+    @Test(arguments: [("ru", "%lld pages", ["1 страница", "3 страницы", "5 страниц", "21 страница", "22 страницы"]),
+                      ("pl", "%lld bookmarks", ["1 zakładka", "3 zakładki", "5 zakładek", "21 zakładek", "22 zakładki"]),
+                      ("fr", "%lld pages", ["1 page", "3 pages", "5 pages", "21 pages", "22 pages"]),
+                      ("ja", "%lld pages", ["1ページ", "3ページ", "5ページ", "21ページ", "22ページ"])])
+    func aPagesOwnCountsTakeTheLanguagesForms(_ language: String, _ key: String, _ expected: [String]) throws {
+        let entry = try #require(try Self.catalog()[key] as? [String: Any])
+        let locale = try #require((entry["localizations"] as? [String: [String: Any]])?[language])
+        let plural = try #require((locale["variations"] as? [String: [String: Any]])?["plural"] as? [String: [String: [String: String]]])
+        // The catalog's text for the numbers asked for here, by the language's rule for them.
+        func text(_ number: Int) -> String {
+            let form = [1: "one", 3: "few", 5: "many"][number] ?? "other"
+            return (plural[form] ?? plural["other"])?["stringUnit"]?["value"]?.replacingOccurrences(of: "%lld", with: String(number)) ?? ""
+        }
+        let context = try #require(JSContext())
+        context.setObject(PageCount.forms(text), forKeyedSubscript: "forms" as NSString)
+        context.evaluateScript("""
+        const document = { documentElement: { lang: '\(language)' } };
+        const fill = (text, values) => text.replace(/\\{(\\w+)\\}/g, (m, k) => (k in values ? String(values[k]) : m));
+        \(PageCount.script)
+        """)
+        #expect(context.exception == nil, "\(String(describing: context.exception))")
+        #expect(context.evaluateScript("[1, 3, 5, 21, 22].map((n) => counted(forms, n))")?.toArray() as? [String] == expected)
     }
 
     // MARK: Chinese localizations

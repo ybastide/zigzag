@@ -2086,6 +2086,12 @@
         "value": "Добавьте ⌘, ⌥ или ⌃"
       }
     },
+    "Can’t be used here": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "Здесь недоступно"
+      }
+    },
     "Added %@": {
       "stringUnit": {
         "state": "translated",
@@ -6576,10 +6582,16 @@
         "value": "Его сертификату нет доверия. Вы решили всё равно открыть его, пока не завершите Zigzag."
       }
     },
-    "Its extensions and everything they hold, including any wallets, are deleted, along with its sign-ins and history. Make sure you have your recovery phrases. This can’t be undone.": {
+    "Its extensions and everything they hold, including any wallets, are deleted, along with its sign-ins, history and bookmarks. Make sure you have your recovery phrases. This can’t be undone.": {
       "stringUnit": {
         "state": "translated",
-        "value": "Его расширения и всё, что они хранят, включая кошельки, удаляются вместе с входами и историей. Убедитесь, что у вас есть фразы восстановления. Это нельзя отменить."
+        "value": "Его расширения и всё, что они хранят, включая кошельки, удаляются вместе с входами, историей и закладками. Убедитесь, что у вас есть фразы восстановления. Это нельзя отменить."
+      }
+    },
+    "Its extensions and everything they hold, including any wallets, are deleted, along with its sign-ins, history and bookmarks. Make sure you have your recovery phrases. This can’t be undone.": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "Его расширения и всё, что они хранят, включая кошельки, удаляются вместе с входами, историей и закладками. Убедитесь, что у вас есть фразы восстановления. Это нельзя отменить."
       }
     },
     "Its files changed and now ask for more. Until you allow it, it runs without it.": {
@@ -6630,10 +6642,16 @@
         "value": "Его настройки и данные на этом Mac тоже удаляются. Вы можете добавить его снова из Chrome Web Store."
       }
     },
-    "Its sign-ins, history, favorites and extensions are deleted, with everything the extensions hold, wallets included.": {
+    "Its sign-ins, history, bookmarks, favorites and extensions are deleted, with everything the extensions hold, wallets included.": {
       "stringUnit": {
         "state": "translated",
-        "value": "Его входы, история, избранное и расширения удаляются вместе со всем, что хранят расширения, включая кошельки."
+        "value": "Его входы, история, закладки, избранное и расширения удаляются вместе со всем, что хранят расширения, включая кошельки."
+      }
+    },
+    "Its sign-ins, history, favorites, bookmarks and extensions are deleted, with everything the extensions hold, wallets included.": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "Его входы, история, избранное, закладки и расширения удаляются вместе со всем, что хранят расширения, включая кошельки."
       }
     },
     "Its spaces go with it. Zigzag makes a new AI Apps profile the next time AI apps run in the background.": {
@@ -6654,10 +6672,22 @@
         "value": "Пространства, закреплённые вкладки и избранное из копии в любом случае добавятся к вашим. Её настройки и настройки сайтов могут заменить текущие."
       }
     },
+    "Its spaces, pinned tabs, favorites and bookmarks are added to yours either way. Its settings and site settings can replace the ones here.": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "Пространства, закреплённые вкладки, избранное и закладки из копии в любом случае добавятся к вашим. Её настройки и настройки сайтов могут заменить текущие."
+      }
+    },
     "Its spaces, pinned tabs and favorites are added to yours. Nothing here is removed.": {
       "stringUnit": {
         "state": "translated",
         "value": "Его пространства, закреплённые вкладки и избранное добавятся к вашим. Ничего не удаляется."
+      }
+    },
+    "Its spaces, pinned tabs, favorites and bookmarks are added to yours. Nothing here is removed.": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "Его пространства, закреплённые вкладки, избранное и закладки добавятся к вашим. Ничего не удаляется."
       }
     },
     "Its tabs and pinned tabs close. This can’t be undone.": {
@@ -11758,6 +11788,12 @@
         "value": "Пространства, закреплённые вкладки, избранное и настройки. Восстановить можно в окне импорта."
       }
     },
+    "Spaces, pinned tabs, favorites, bookmarks and settings. Restore it from the Import window.": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "Пространства, закреплённые вкладки, избранное, закладки и настройки. Восстановить можно в окне импорта."
+      }
+    },
     "Speech": {
       "stringUnit": {
         "state": "translated",
@@ -14318,10 +14354,22 @@
         "value": "Ваши пространства в виде папок с закреплёнными вкладками и ваше избранное. Файл можно импортировать в любой браузер."
       }
     },
+    "Your spaces as folders of pinned tabs, with your favorites. Any browser can import it. Bookmarks export from the Bookmarks menu.": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "Ваши пространства в виде папок с закреплёнными вкладками и ваше избранное. Файл можно импортировать в любой браузер. Закладки экспортируются из меню «Закладки»."
+      }
+    },
     "Your spaces, tabs, favorites and history go back to how they were before the last update, and Zigzag restarts. Logins and passwords aren’t affected.": {
       "stringUnit": {
         "state": "translated",
         "value": "Ваши пространства, вкладки, избранное и история вернутся к состоянию до последнего обновления, и Zigzag перезапустится. Входы и пароли это не затронет."
+      }
+    },
+    "Your spaces, tabs, favorites and history go back to how they were before the last update, and Zigzag restarts. Bookmarks missing since then are added back. Logins and passwords aren’t affected.": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "Ваши пространства, вкладки, избранное и история вернутся к состоянию до последнего обновления, и Zigzag перезапустится. Закладки, пропавшие с тех пор, вернутся. Входы и пароли это не затронет."
       }
     },
     "Your tabs and spaces are saved, and History › Reopen Last Session brings them back.": {
@@ -14400,6 +14448,12 @@
       "stringUnit": {
         "state": "translated",
         "value": "Вы не в сети"
+      }
+    },
+    "You’re offline.": {
+      "stringUnit": {
+        "state": "translated",
+        "value": "Вы не в сети."
       }
     },
     "You’re signed in to your sites here too. You can bring more over anytime from Settings.": {

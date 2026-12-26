@@ -42,7 +42,7 @@ final class PageTitleView: NSView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
 
     /// The width it needs.
     var fittingWidth: CGFloat { naturalWidth }
@@ -88,7 +88,7 @@ final class PageHeader: NSView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
     override var wantsUpdateLayer: Bool { true }
     override func updateLayer() { layer?.backgroundColor = cgColor(Tokens.Color.surface) }
 
@@ -273,6 +273,25 @@ nonisolated enum HTMLEscape {
     static func attribute(_ text: String) -> String { escape(text, in: .attribute) }
 }
 
+/// A count's words for a page whose script counts for itself: a text for each plural form a language can have, `{n}`
+/// where the number goes. The script picks among them as the catalog would ("3 страницы", "21 страница").
+nonisolated enum PageCount {
+    static func forms(_ text: (Int) -> String) -> [String: String] {
+        // 1, 3 and 5 take the three forms Russian and Polish have; the last is a number no translation holds.
+        ["one": 1, "few": 3, "many": 5, "other": 1_000_000_007].mapValues { number in
+            // As written in the sentence, with the language's digit grouping ("1,000,000,007"), or plain where it has none.
+            text(number).replacingOccurrences(of: String.localizedStringWithFormat("%lld", number), with: "{n}")
+                .replacingOccurrences(of: String(number), with: "{n}")
+        }
+    }
+
+    /// `counted(forms, n)`, with the page's `fill`.
+    static let script = """
+    const plural = new Intl.PluralRules(document.documentElement.lang);
+    const counted = (forms, n) => fill(forms[plural.select(n)] ?? forms.other, { n });
+    """
+}
+
 /// Fills the `%TOKEN%` placeholders of a page template in one pass. Tokens are read only from the template, never from
 /// a value already put in, so a name that contains `%TITLE%` stays text instead of becoming markup.
 nonisolated enum PageTemplate {
@@ -336,6 +355,24 @@ enum PageStyle {
     static func search(id: String, placeholder: String) -> String {
         #"<label class="search"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="5"/><path d="M11 11l3.5 3.5"/></svg>"#
             + #"<input id="\#(id)" type="search" placeholder="\#(placeholder)" aria-label="\#(placeholder)" autocomplete="off" autofocus></label>"#
+    }
+
+    /// `icon(url)` for a page's script: the site's icon, or the globe where there's none. One in a single ink is drawn
+    /// for light and for dark, and the page takes the other as its look changes. Uses the page's `el`.
+    static let iconScript = """
+    const icon = (url, lazy) => {
+      const picture = el('picture'), dark = el('source'), img = new Image(), address = '\(HistoryPage.scheme)://icon/?u=' + encodeURIComponent(url);
+      dark.media = '(prefers-color-scheme: dark)'; dark.srcset = address + '&dark=1';
+      img.alt = ''; if (lazy) img.loading = 'lazy';
+      img.onerror = () => picture.replaceWith(el('span', 'dot'));
+      picture.append(dark, img); img.src = address;
+      return picture;
+    };
+    """
+
+    /// The colors alone, both looks: what a page already open takes when its space's color or the contrast changes.
+    static func recolor(theme: Brand.Theme) -> String {
+        ":root { \(colors(theme: theme, .aqua)) } @media (prefers-color-scheme: dark) { :root { \(colors(theme: theme, .darkAqua)) } }"
     }
 
     private static func color(_ color: NSColor, _ appearance: NSAppearance.Name) -> String {
@@ -408,6 +445,8 @@ enum PageStyle {
                  -webkit-font-smoothing: antialiased; -webkit-user-select: none; cursor: default; }
     ::selection { background: color-mix(in srgb, var(--accent) 30%, transparent); }
     button { appearance: none; border: 0; background: none; color: inherit; font: inherit; padding: 0; cursor: default; }
+    picture { display: contents; }
+    .empty #emptyText { max-width: var(--empty-width); margin: 0 auto; text-wrap: balance; overflow-wrap: anywhere; }
     /* Keyboard focus: a ring in the accent just outside the control, never the system's blue. */
     :focus-visible { outline: 2px solid color-mix(in srgb, var(--accent) var(--focus), transparent); outline-offset: 2px; }
 
@@ -438,7 +477,7 @@ enum PageStyle {
 
     /* A pill button (PillButton): the secondary look, white with a hairline edge and a faint shadow. `.quiet` shows a
        fill only under the pointer; `.prominent` is the primary, filled with the space's accent, one per page. Hover and press are
-       instant; press darkens, never scales. */
+       instant; hover lightens the primary, press darkens, never scales. */
     .button { height: var(--control-height); padding: 0 14px 1px; border-radius: calc(var(--control-height) / 2); background: var(--control); color: var(--text);
               box-shadow: inset 0 0 0 1px var(--control-edge), 0 0.5px 1.5px var(--control-shadow); font-size: var(--control-text);
               font-weight: 400; white-space: nowrap; display: inline-flex; align-items: center; justify-content: center; text-decoration: none; }
@@ -448,7 +487,7 @@ enum PageStyle {
     .button.quiet:hover, .button.quiet[aria-expanded="true"] { background: var(--hover); }
     .button.quiet:active { background: var(--pressed); }
     .button.prominent { background: var(--accent); color: var(--on-accent); box-shadow: none; }
-    .button.prominent:hover { background: color-mix(in srgb, var(--accent) 88%, black); }
+    .button.prominent:hover { background: color-mix(in srgb, var(--accent) 80%, white); }
     .button.prominent:active { background: color-mix(in srgb, var(--accent) 78%, black); }
     .button:disabled { opacity: var(--disabled); }
 

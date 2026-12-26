@@ -85,7 +85,7 @@ has ended (after Reset Key, say) gets 404 and starts over with `initialize`. MCP
 Zigzag takes the protocol versions from 2025-03-26 to 2025-11-25 this way. An app on version 2026-07-28 skips
 `initialize` and sessions, and sends the version, method and tool name in its headers with every request instead.
 
-A tool that takes longer than 60 seconds is given up, and the app gets an error saying so.
+A tool that takes longer than 60 seconds is given up and does nothing more in the page, and the app gets an error saying so.
 
 A request without the right key, from a web page or to the wrong path is answered and its connection closed. Zigzag
 keeps at most 64 connections open, and only a few of them may be ones that haven't sent the key yet, so connections
@@ -388,8 +388,8 @@ While AI apps work in the background:
   stays out of your downloads list and the Dock. Deleting the profile deletes them.
 
 You can delete the AI Apps profile in Settings › Profiles once AI apps have stopped running in the background (it's
-refused while their window is open). Its space, routes to it and its downloads go with it, and Zigzag makes a new
-one, empty, the next time AI apps run in the background.
+refused while their window, or a tab they opened in yours, is open). Its space, routes to it and its downloads go with
+it, and Zigzag makes a new one, empty, the next time AI apps run in the background.
 
 Opened with `--headless` and nothing else, Zigzag quits on its own 30 minutes after an app last asked it anything
 (never while a download is still coming in), and as soon as AI apps are turned off or another choice is made. Opening it with

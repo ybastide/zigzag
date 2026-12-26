@@ -11,6 +11,8 @@
 - Tables, task lists, strikethrough and fenced code → shown as on GitHub; each heading gets GitHub's anchor.
   Test: MarkdownPageTests.rendersGitHubTablesTaskListsAndFencedCode
   Test: MarkdownPageTests.headingsGetGitHubAnchorsAndNeverTakeTheSourceAnchor
+- Front matter at the start of a file (`key: value` lines between two `---`, as Jekyll, Hugo and Obsidian write it) → a quiet block above the text; it's no heading and doesn't name the tab.
+  Test: MarkdownPageTests.frontMatterShowsApartFromTheText
 - Raw HTML in the file → shown as text; comments are left out, and only plain inline tags like `<br>`, `<kbd>` and `<sup>` work.
   Test: MarkdownPageTests.rawHTMLAndScriptsShowAsTextAndNeverRun
 - The page runs no scripts, frames or forms, whatever the file holds.
@@ -35,6 +37,8 @@
 ## Text and code
 - Open a .txt, .log or source file (.swift, .py, .js, .json5, Makefile, Dockerfile and the like) on your Mac → it shows in the tab in monospace with line numbers, and the address bar names the file.
   Test: FileViewerTests.aCodeFileOpensWithNumbersWrapAndRaw
+- Copy Link or File › Share on a file from the web, in a tab, Zigzag Mini or an installed app's window → the file's own address, never the viewer's.
+  No test yet.
 - A web page sent as plain text, or as JavaScript, CSS or another text type → shows the same way at its own address.
   Test: FileViewerTests.whichResponsesOpenInAViewer
 - A file in a language the viewer knows → comments, strings, numbers and keywords in light colors; plain text, and a file past 2 MB, without colors.
@@ -46,6 +50,8 @@
   Test: FileViewerTests.aCodeFileOpensWithNumbersWrapAndRaw
 - Wrap at the top, on at first → long lines wrap to the window; off, they run on and the page scrolls sideways. Each tab keeps its own choice through a reload, and Back undoes it.
   Test: FileViewerTests.aCodeFileOpensWithNumbersWrapAndRaw
+- Wrap off, then Raw, then Preview → Wrap is still off.
+  Test: FileViewerTests.wrapStaysAsYouLeftItThroughRawAndPreview
 - A local file the viewer doesn't know by name but macOS calls plain text → shows the same way; a local HTML or XML file → shown by WebKit as before.
   Test: FileViewerTests.whichResponsesOpenInAViewer
 - A local file that isn't text after all (a .ts video, a binary .log) → opens as it would without the viewer.
@@ -110,14 +116,38 @@
   Test: MiniPDFTests.aPDFOnYourMacInZigzagMini
   Test: FileViewerShots.translatingAFileInZigzagMiniSpeaksUnderItsBar
   Test: MiniPDFTests.aMessageInAnInstalledAppMovesUnderAFilesBar
+- Open in Zigzag Mini in the right-click menu of a file's tab or a folder's, from the web or on your Mac, or the tab let go outside the windows with ⌥ held → the file or the folder's list moves into Zigzag Mini, as a page or a PDF does.
+  Test: TabToMiniTests.aFileInAViewerCanGo
 - A file's tab → the file's icon as Finder shows it, a PDF's too; a file from the web, its site's icon.
   Test: FileViewerShots.aFileTabWearsItsFilesIcon
 - Pinch, ⌘+ or ⌘− on a Markdown, text, code, JSON or CSV file → it zooms as a page does, in the same steps, kept for the viewer as a site's zoom is; ⌘0 → back to the default page zoom.
   Test: FileViewerShots.codeMarkdownAndPDFsZoomAsAPageDoes
+- Print…, Export as PDF… or ⌘F on a Word or Excel document → the document prints, is saved and is searched as it shows; a rich text file prints and is saved, and Find is gray. A document Quick Look draws in a process of its own (PowerPoint) → all three are gray.
+  Test: FileViewerShots.aDocumentPrintsAndIsSearchedAsItShows
+  Test: FileViewerShots.aPresentationShowsInQuickLooksOwnProcess
 - ⌘0 on a PDF → its pages fit the width again, as it opened; Actual Size in its right-click menu shows them at their printed size.
   Test: FileViewerShots.codeMarkdownAndPDFsZoomAsAPageDoes
 - A PDF scrolled anywhere and left still, at any window size or zoom → what's on screen is drawn sharp and stays so, with nothing redrawn while it rests.
   Test: PDFPagesAtRestTests.aPDFAtRestAsksForNothingMore
+- A PDF's window moved to a screen with more pixels → what's on screen and the sidebar's pages are drawn sharp for it, without a scroll.
+  Test: PDFPagesAtRestTests.aScreenWithMorePixelsDrawsThePagesAgain
+- A PDF's window made taller at the same width → the pages fill it at once, drawn sharp; made shorter → a page that fits has nothing blank to scroll into.
+  Test: PDFPagesAtRestTests.aNewHeightAloneShowsMoreOrLessOfThePages
+- A PDF's Pages and Contents sidebar → opens with the page you're on in sight, and so does Pages when you come back from Contents.
+  Test: SafePDFTests.theSidebarOpensAtThePageYoureOn
+- With VoiceOver, a PDF → every page is there by its number, read as you reach it, on screen or not; its links open with a press, and the pages in the sidebar are buttons, the one you're on selected.
+  Test: SafePDFTests.voiceOverReadsEveryPageAndItsLinks
+  Test: SafePDFTests.voiceOverPressesThePagesInTheSidebar
+- A PDF with thousands of headings → opens without a pause, and Contents scrolls through all of them.
+  Test: SafePDFTests.aLongContentsMakesOnlyTheRowsInView
+- Find or Select All in a long PDF → pages you scroll to are drawn while the rest is still being read.
+  Test: SafePDFTests.picturesGoBetweenALongFindsPages
+- A tab closed while its PDF is still opening → the next PDF opens without waiting for it.
+  Test: SafePDFTests.aPDFClosedAsItOpensGivesItsTurnBack
+- At the end of a PDF → its last page is the one you're on, in the bar and the sidebar, even with pages before it still in view; ← from there goes to the nearest page before it that the view can still scroll up to.
+  Test: SafePDFTests.theEndOfAPDFIsItsLastPage
+- The pointer on a PDF's bar, the find bar or anything else over its pages → that bar's own, whatever text or link lies under it.
+  Test: SafePDFTests.thePointerOnABarOverThePagesIsTheBars
 - A PDF opened again → on the page you left; PDFs told apart only by what follows ? in their address each keep their own page, and what follows ? is never saved.
   Test: SafePDFTests.pdfsAtOneAddressKeepTheirOwnPlaces
 - A link to a page of a PDF (report.pdf#page=42) → it opens on that page, or on the last if it has fewer. Reload, and Back or Forward from another page, keep the page you left; Back and Forward between two pages of the same PDF go to the page each address names.
@@ -132,8 +162,14 @@
 ## Office and Apple documents
 - Open a Word, Excel, PowerPoint, Pages, Numbers, Keynote or RTF file on your Mac → it shows read-only in the tab in macOS's own Quick Look view, and the address bar names the file.
   Test: FileViewerTests.aDocxAndXlsxOnYourMacOpenInQuickLook
+- Open a symbolic link to one → it shows the document it points to.
+  Test: FileViewerTests.officeDocumentsNeverHoldUpTheApp
 - A site sends one of those documents → it's fetched again with the tab's cookies into a private temporary folder, marked as downloaded, and shown the same way; the copy goes when the tab leaves it.
   Test: FileViewerTests.aWebDocumentDownloadsThenPreviews
+- Quit while such a document shows → its copy goes too. One a private window showed when Zigzag stopped without quitting goes at the next launch, any other a day later.
+  Test: FileViewerTests.webDocumentsLeaveNoCopyBehind
+- Leave such a document open for days → its copy stays, so Download still saves it.
+  Test: FileViewerTests.webDocumentsLeaveNoCopyBehind
 - Download on such a document → saves the copy's bytes as they came; the tab holds the document on disk, not in memory too.
   Test: FileViewerTests.aWebDocumentDownloadsThenPreviews
 - A document sent as an attachment, a form's reply, an error, or one past 200 MB → downloads as it would without the viewer.
@@ -147,6 +183,11 @@
   Test: FileViewerShots.richTextZoomsInItsOwnViewWithThinScrollBars
 - Each document's zoom → kept by its tab through Back and Forward.
   Test: FileViewerShots.aWordDocumentFitsItsWidthAndZoomsAsAPage
+- Reload a document, or open it again in its tab → it's read from disk again, or fetched again from the web, and shows from its top at the zoom it had.
+  Test: FileViewerTests.aReloadShowsADocumentAsItIsNow
+  Test: FileViewerTests.aReloadFetchesAWebDocumentAgain
+- Reload a web document when its site sends its sign-in page or an error instead, or can't be reached → the tab shows that, as reloading a page does.
+  Test: FileViewerTests.aReloadShowsWhatTheSiteSendsInPlaceOfADocument
 - A document's scroll bars → thin and shown while scrolling, unless System Settings shows scroll bars always.
   Test: FileViewerShots.richTextZoomsInItsOwnViewWithThinScrollBars
 - A document Quick Look draws in a process of its own → its own pinch zooms it; ⌘+, ⌘− and ⌘0 are off.
@@ -166,6 +207,13 @@
   Test: FileViewerTests.aFolderListsSortsAndOpens
 - Click a folder → its list; a file a tab shows (a page, picture, PDF, text, Markdown, Office or Apple document) → opens in the tab; any other file → Quick Look.
   Test: FileViewerTests.aFolderListsSortsAndOpens
+- ⌘-click or middle-click a file or folder in the list → it opens in a tab behind, ⇧⌘-click in front, as a link does; the list stays, and a column's heading still sorts it.
+  Test: FileViewerTests.aCommandClickInAFolderOpensATab
+- One opened behind with the sidebar hidden → its row slides out for a moment, as a link's does.
+  Test: FileViewerTests.aFolderOpenedBehindShowsItsRowWithTheSidebarHidden
+- A symbolic link to a folder or file → listed under its own name, with the kind and size of what it points to, and a click opens that; /tmp, /var and /etc open as lists too.
+  Test: FileViewerTests.linksInAFolderOpenWhatTheyPointTo
+  Test: FileViewerTests.anAppBehindALinkHasItsIcon
 - The list runs no scripts: sorting and hidden files are links to the same list, and it can send the tab only to itself or to Quick Look for a file in it.
   Test: FileViewerTests.aFolderPageSendsItsTabOnlyToItselfOrItsFiles
 

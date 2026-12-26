@@ -5,19 +5,42 @@
   Test: PermissionPromptTests.denyComesFirstAndTheProminentYesLast
 - A card with less room under its page's top than it needs (the lower page of a split, a low window) → it moves up, so its answers stay in the window.
   Test: MCPUploadTests.theCardStaysInTheWindow
+- A site asks while you type in the command bar, in a window or in Zigzag Mini → the bar stays as it is, and the card comes up once it closes.
+  Test: PageQuestionsTests.aQuestionWaitsForTheCommandBar
+  Test: PageQuestionsTests.aQuestionInZigzagMiniWaitsForTheCommandBar
+- The command bar opens another tab while a question waits for it → the card stays out of sight until you're back on the page that asked. Taking that page to another site puts the question off, and it never shows.
+  Test: PageQuestionsTests.aQuestionWaitsForWhatTheCommandBarOpens
+- A click on the page with a card up → puts the question off, as Esc and × do, but not in its first half second (a second for an AI app's): the second click of a double-click that brought it up leaves it there.
+  Test: PageQuestionsTests.aDoubleClickLeavesTheQuestionItBroughtUp
+- Both pages of a split ask, and you answer one → the other's card stays up.
+  Test: PageQuestionsTests.answeringOnePanesQuestionLeavesTheOthers
 - A site asks to use WebRTC with Protect IP address from WebRTC on → the same card as the rest, Don't Allow and Allow with Remember, and the page reloads into its answer. Allow takes effect on that reload; a page that already has `RTCPeerConnection` can't be handed it back. Allow without Remember holds for that tab until it closes, since the reload that gives it is a new page; a kept Block wins over it, as over every tab's own answer.
   Test: WebRTCChoiceTests.aFreshSiteReadsAsk
   Test: WebRTCChoiceTests.aKeptChoiceReadsBack
   Test: WebRTCChoiceTests.allowWithoutRememberHoldsForTheTab
   Test: WebRTCProtectionTests.theDecision
+- A frame from another site, like an ad, asks to use WebRTC → the card names it and the page it's on, as for the camera, with no Remember: Allow holds for that tab, and Don't Allow keeps such frames on that site from asking again until Zigzag restarts. The site's own question and answer stay its own.
+  Test: WebRTCProtectionTests.aFrameFromAnotherSiteAsksAsItself
 - A page calls `Notification.requestPermission()` → it gets a promise of the answer, never an error, even as it loads.
   Test: WebNotificationsTests.askingReturnsAPromise
 - A notification or WebRTC question follows only your own click or key in that page, within five seconds: a page that asks on its own, or right after you used another tab or window, gets no question. A private window still never shows notifications.
   Test: SitePermissionsPolicyTests.aQuestionNeedsRecentInputInItsOwnPage
+- Zigzag turned on in System Settings › Notifications after macOS had it off → the next notification from a site, an extension or an AI app's sign-in shows, without a relaunch.
+  Test: WebNotificationsTests.turnedOnInSystemSettingsTheyShowAgain
+- macOS's own question about Zigzag's notifications put away without an answer → isn't asked again until Zigzag is opened again.
+  Test: WebNotificationsTests.macOSAsksOnceUntilAnswered
+- A notification clicked → the window its page is in comes forward: the browser window, with that tab selected, the installed app's window, Zigzag Mini, or the browser window a Mini is open over. Swiped away → no window comes forward.
+  Test: WebNotificationsTests.aClickShowsTheTabInItsWindow
+  Test: WebNotificationsTests.aClickShowsTheInstalledAppsWindow
+  Test: WebNotificationsTests.aClickShowsTheMini
 - Camera and microphone → two questions, one answer each; a call that wants both gets them only if both are allowed.
   Test: SiteControlsPermissionTests.aRequestForBothTakesTwoAnswers
 - Screen sharing → Don't Allow, Share Screen… or Share Window…, then macOS's own picker.
   Test: SitePermissionsPolicyTests.screenSharingOffersThreeActionsAndKeepsThem
+- A pop-up window's page asks for the camera, microphone, your location or your screen → the question comes in the window that opened the pop-up, which comes to the front; once it's answered, and any other the pop-up has there, the pop-up is in front again. A request a kept answer settles moves neither window.
+  Test: LiveBlockTests.aPopUpsQuestionBringsTheWindowBehindItForward
+  Test: LiveBlockTests.aPopUpWithTwoQuestionsComesBackAfterTheLast
+  Test: LiveBlockTests.aPopUpsKeptAnswerBringsNothingForward
 - A link to an app (zoommtg:) → Cancel or Open, with "Always allow <site> to open <app>".
   Test: PermissionPromptTests.theAppQuestionPutsCancelFirstAndOpenLast
 - A question to open an app waiting in a tab behind → an app link you click in another tab still asks, on the same site too, and so does another site's page that opens its app by itself; the one waiting comes up when you go to its tab.
@@ -56,6 +79,9 @@
   Test: SiteControlsPermissionTests.aQuestionsAnswerHoldsForThePageOnly
 - Answer with Remember → Allow or Don't Allow is kept for the site.
   Test: SitePermissionsPolicyTests.alwaysStoresADenyToo
+- A page that checks a permission before asking for it (`navigator.permissions`) → camera, microphone, location and notifications answer as a request would, without a question: allowed, or that you'd be asked. A page has to have asked before WebKit tells it of a Block.
+  Test: LiveBlockTests.aPageThatChecksFirstHearsTheKeptAnswer
+  Test: LiveBlockTests.aCheckIsAnsweredAsARequestWouldBe
 - A site is its scheme, host and port → http and https, or localhost:3000 and :3001, keep their own answers.
   Test: SiteOriginPermissionTests.anAnswerStaysWithItsOrigin
 - A frame from another site → asks as itself on that page; the page's Block holds it back, the page's Allow never lets it in.
@@ -90,6 +116,8 @@
   Test: LivePermissionsTests.anEmbeddedFramesNoLeavesTheSitesAllow
 - A kept Block for WebRTC → it wins over any tab's own answer, which goes.
   Test: LiveBlockTests.aKeptBlockBeatsATabsOwnWebRTCAnswer
+- Click a link that opens a new tab, to a site with another WebRTC answer → the page you clicked it in keeps its own.
+  Test: ClickedLinkTests.aLinkForANewTabLeavesThisPagesSettingsAlone
 - On the open page, the refusal is the page's own guard and best effort against a page set on getting around it; the kept Block holds from the page's next load. Best effort; nothing on `window`: what it wraps reads as native, with its own name and length, though another frame's `toString` or an error's stack can still tell. A page hooking the built-ins it uses can't stop a Block or watch it.
   Test: LiveBlockTests.theGuardsAddNothingToWindow
   Test: LiveBlockTests.theGuardedFunctionsReadAsNative
@@ -105,7 +133,7 @@
   Test: DarkReaderTests.aPageHearsNoOldProxyEvent
 - Changed to Allow → location works again on the open page; the camera and microphone are given on the page's next request, and WebRTC on its next load.
   Test: LocationBlockTests.theGuardComesOffAgainForAnAllowedSite
-- Changed to Ask, or Reset Permissions → nothing the page holds ends; it's asked on its next request, except for location after a Block, below. Reset Permissions also forgets every open tab's own WebRTC answer for the site.
+- Changed to Ask, or Reset Permissions → nothing the page holds ends; it's asked on its next request, except for location after a Block, below. Reset Permissions also forgets every open tab's own WebRTC answer for the site. A notification or WebRTC question you put off may come again.
   Test: LivePermissionsTests.onlyABlockTakesSomethingAway
   Test: LiveBlockTests.resetForgetsEveryTabsOwnWebRTCAnswer
 - Forget on a site, or Reset All…, in Settings › Privacy → the site's open pages hear it at once, as when each permission is changed to Ask. An answer given for one page only stays, and so does a tab's own WebRTC answer.
@@ -158,8 +186,9 @@
 ## Settings › Privacy › Site Permissions
 - Every choice kept for a site → listed there; a change in Site Controls shows in Settings and back.
   Test: SettingsSitePermissionsTests.aChangeInEitherShowsInTheOther
-- Forget on a site's row → every choice made for that site goes.
-  No test yet.
+- Forget on a site's row → every choice made for that site goes; one made for a site it's part of stays, and covers it again. Automatic on its Dark page row does the same for that choice.
+  Test: SiteControlTests.forgetOnASubdomainLeavesTheParentsChoices
+  Test: SiteControlTests.automaticInSettingsLeavesTheParentsDarkPageChoice
 - Reset All… → after asking, every choice made for single sites goes, permissions and the rest; permissions, certificates, extensions turned off and kept cookies go in the profile Settings is showing, and the rest everywhere.
   Test: SitePermissionsPolicyTests.forgetAllClearsBothStores
 - Each site → a box headed by its name, how many choices it has and Forget, its choices inside; folded when more than three sites are listed, open otherwise.
@@ -168,6 +197,9 @@
   Test: SettingsFoldingTests.aFoldIsKeptWhileSettingsStaysOpen
 - Find a setting matching a choice → that site's box opens to the rows that match.
   Test: SettingsFoldingTests.findASettingOpensTheBoxAMatchIsIn
+- A site turned on under Apps on this Mac → listed too, with a switch, also while Settings › Privacy's own switch for it is off.
+  Test: SettingsFoldingTests.aSiteThatReachesAppsOnThisMacIsListed
+- Custom style's or Zapped elements' ×, Forget or Reset All… → the site's open pages lose the style and show what was hidden at once.
 - Eight or more sites → a search beside the heading narrows the list to the sites that match.
   Test: SettingsFoldingTests.manySitesGetASearchOfTheirOwn
 - A permission's name or its choice in that search or Find a setting (camera, notifications, block) → every site with a matching choice, each under its own name, its box opened to the rows that match.
@@ -182,14 +214,28 @@
   Test: SiteDataListTests.aBoxIsADisclosureTriangleWithItsKindsInside
 - Clearing one kind → the site stays listed with what's left, and goes once nothing is.
   Test: SiteDataListTests.clearingOneKindLeavesTheRestListed
+- Clearing a site's cookies and its cache → nothing it stored is left, media keys and device IDs included. A site of which only a note about it is left (Screen Time's, or WebKit's that it asks for https) isn't listed.
+  Test: SiteDataListTests.clearingBothKindsLeavesNothingToList
+  Test: SiteDataListTests.aSiteThatKeepsNothingIsntListed
+- Clearing a site's cookies or removing what it keeps → WebKit's own record that the site asks for https goes, as Zigzag's does.
+  Test: SiteDataListTests.clearingTakesWebKitsHTTPSRecordToo
 
 ## Apps on This Mac
 - Out of the box → off; no site can reach programs listening on this Mac.
   Test: LocalReceiversTests.theSiteDoorIsOffUntilItIsTurnedOn
 - Turned on in Settings › Privacy → a site still needs its own switch in Site Controls; both must be on.
   Test: LocalReceiversTests.theSiteDoorNeedsBothSwitches
-- Turned off again → every site is shut out, whatever it was allowed.
+- The site's own switch turned on with its page open → the page loads again, since it gets its way to them only as it loads.
+  Test: LocalAppPageTests.turningASiteOnLoadsItsPageAgain
+- Turned off again → every site is shut out, whatever it was allowed. A connection or a call a page has open then, by that switch or the site's own, ends at once, and the page hears so.
   Test: LocalReceiversTests.theMasterSwitchShutsEverySiteDoor
+  Test: LocalAppPageTests.turningASwitchOffEndsWhatIsOpen
+- A link that turns out to be a download, or a load that's stopped → the page keeps its connections. They end when another page takes its place; back on one WebKit kept, the page hears they ended, so it can connect again.
+  Test: LocalAppPageTests.onlyAPageThatLeavesLosesItsSocket
+  Test: LocalAppPageTests.aPageComeBackToHearsItsSocketEnded
+- An app slow to answer → has five minutes of silence, and an hour in all, unless the page stops waiting sooner; the call to the app then ends too.
+  Test: LocalReceiversTests.aSlowAppHasMinutesToAnswer
+  Test: LocalAppPageTests.aPageCanStopWaitingForAnApp
 - An extension's background opening a WebSocket to this Mac → only with that setting and the extension's own Apps on This Mac switch in Settings › Extensions both on, or with site access to that address, as for its requests; refused, the socket gets an error and closes.
   Test: ExtensionLocalReceiversTests.anExtensionNeedsBothSwitches
   Test: ExtensionBridgeTests.backgroundSocketsToThisMacNeedTheSwitches
@@ -204,8 +250,12 @@
   Test: CertificateTrustTests.anExceptionRunsOut
 - Visit anyway on a local server (this Mac, a .local name, a home network address) → kept across launches in Settings › Developer for that profile, per port, until its certificate changes or you remove it; never from a private window.
   Test: CertificateTrustTests.aLocalServersCertificateIsRemembered
+- Visit anyway → opens the page's address exactly as it was, a %2B in it included.
+  Test: CertificateTrustTests.certificateProceedKeepsTheAddressAsWritten
 - A choice made in one profile → never read in another profile.
   Test: CertificateTrustTests.aRememberedChoiceIsTheProfilesOwn
+- A profile deleted → the servers trusted in it are forgotten with it.
+  Test: CertificateTrustTests.aDeletedProfileLeavesNoTrustedServer
 - A choice kept before there were profiles → still the first profile's choice.
   Test: CertificateTrustTests.aChoiceKeptBeforeProfilesIsTheFirstProfiles
 - A choice kept when choices were one list for every profile → every profile there was then keeps it, so nobody is asked again; a profile made later starts with none.
@@ -220,6 +270,16 @@
 - A site asks which certificate to use, and its page is stopped or goes elsewhere before you answer → the question goes, or never shows, and that isn't taken as a no. A page beside it waiting for the same answer then asks for itself.
   Test: ClientCertificatesTests.aPageWaitingAsksOnceTheOneThatAskedHasGone
   Test: ClientCertificatesTests.aPageGoneDuringTheSearchIsntAsked
+- A site refuses the certificate it was sent, or won't open without one after Cancel, and its error page shows → Try Again asks which to use. The one you always send stays kept until you choose another. One that opened the site earlier this session is sent once more first, as the connection may only have dropped.
+  Test: ClientCertificatesTests.tryAgainAsksAgain
+  Test: ClientCertificatesTests.aCertificateThatOpenedTheSiteIsTriedOnceMore
+- A site asks which certificate to use in a tab behind the one you're on, or while the window is minimized or Zigzag hidden → the page waits, and the question is there when you go to it.
+  Test: ClientCertificatesTests.aPageOutOfSightKeepsItsQuestion
+- Two tabs want the same certificate, one out of the other's sight → each asks for itself, and the one you choose goes for both. Closing the tab that asks isn't a no: one beside it then asks for itself.
+  Test: ClientCertificatesTests.aTabLeftInFrontAsksForItself
+  Test: ClientCertificatesTests.closingTheTabThatAsksLeavesTheOtherToAsk
+- The question which certificate to use has just come up → Return, Continue and a double-click on a certificate do nothing in its first half second, and a Return held down never answers it. Cancel and Esc answer at once.
+  Test: DialogPasswordFixesTests.aReturnMeantForThePageSendsNoCertificate
 
 ## User agent
 - Nothing chosen for a site → its pages get Zigzag's own user agent, as before.
@@ -273,10 +333,24 @@
 - A page that refuses Zigzag with an error status and says the browser is too old or not supported → a notice says so, with Site Controls to change the user agent; once per address. A bot check or an ad-block wall that refuses the page → no notice.
   Test: BrowserRefusalTests.aSiteSayingTheBrowserIsOldIsAnswered
   Test: BrowserRefusalTests.aRefusalAboutSomethingElseIsLeftAlone
+- That notice about a page in a split → its Site Controls opens the panel for that page, whichever pane you're in, and that pane becomes the one you're in.
+  Test: PaneSiteControlsTests.aPagesNoticeOpensItsOwnControls
 
 ## Compatibility mode
 - Compatibility mode on for a site in Site Controls → extensions, ad blocking, cookie banners, zapped elements and custom style are all off there and on its subdomains; other sites keep theirs.
   Test: SiteCompatibilityTests.onSetsEverythingAsideForThatSiteOnly
+- A page without ad blocking (Compatibility mode, or Ad blocking off for its site) that opens another site in a new tab, or downloads a file from one → stays without it, before and after a reload; the new tab follows its own site.
+  Test: ContentBlockerTests.aTabAPageOpensLeavesThePagesOwnBlocking
+  Test: PageDownloadsTests.anotherSitesFileLeavesThePagesOwnBlocking
+- An address on such a site that sends you on to another (google.com/url, a sign-in) → the page follows the site it lands on, in the same tab or a new one; leaving a page with changes still asks once, and a file you clicked for is still your click's.
+  Test: ContentBlockerTests.aPageSentOnFollowsTheSiteItLandsOn
+  Test: LeavePageTests.aLinkSentOnAsksOnce
+  Test: PageDownloadsTests.aFileSentOnIsStillTheClicks
+- Sent on by Back, Forward or Reload, or in a window that still has the page that opened it (a sign-in window, which talks to it) → the page it lands on goes without ad blocking until it's next loaded, and the two pages stay connected.
+  Test: ContentBlockerTests.aWindowSentOnKeepsThePageThatOpenedIt
+- A pop-up window → without ad blocking where its own site has it off, as in a tab, and where the page that opened it, in a tab or another pop-up, goes without.
+  Test: ContentBlockerTests.aPopUpWindowFollowsItsSiteAndItsOpener
+  Test: ContentBlockerTests.aPopUpsOwnPopUpGoesWithoutAsItDoes
 - Turned off again → the site's own choices for each come back exactly as they were; none of them changed while it was on.
   Test: SiteCompatibilityTests.offRestoresTheChoicesExactly
 - Turned off on a subdomain of a site it's on for → off for that site too, as allowing ads is.

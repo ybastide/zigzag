@@ -110,7 +110,7 @@ protocol FindBarHost: AnyObject {
     var findBarHeaderHeight: CGFloat { get }
     /// View the bar is added to.
     var findBarOverlay: NSView { get }
-    /// Something over the page (the command bar) gets Esc first.
+    /// Something over the page (the command bar, a panel, a menu) gets Esc first.
     var findBarIsCovered: Bool { get }
     var findableWebView: WKWebView? { get }
     /// Zigzag's PDF viewer, which searches the PDF itself.
@@ -124,13 +124,9 @@ extension FindBarHost {
 }
 
 extension BrowserWindowController: FindBarHost {
-    var findBarHeaderHeight: CGFloat {
-        // A file's bar counts the pane's strip in.
-        let overFile = (root.paneCards.first { $0.isFocusedPane } ?? root.card).fileBarRoom > 0
-        return (root.card.showsHeader && !overFile ? PaneHeaderView.height : 0) + promptTopRoom(for: nil)
-    }
+    var findBarHeaderHeight: CGFloat { promptTopRoom(for: nil) }
     var findBarOverlay: NSView { root.overlay }
-    var findBarIsCovered: Bool { commandBar.isVisible }
+    var findBarIsCovered: Bool { hasFloatingPanel || MenuPanel.isOpen(in: window) }
     var findablePDF: PDFViewerView? { selectedTab?.pdfViewer }
 }
 
@@ -198,7 +194,8 @@ final class FindBarController: NSObject, NSTextFieldDelegate {
         guard let window else { return .zero }
         let card = window.focusedPaneFrame
         let height = Tokens.Metric.findBarHeight
-        let width = Tokens.Metric.findBarWidth
+        // Never wider than the page it's over, in a narrow half of a split.
+        let width = min(Tokens.Metric.findBarWidth, card.width - Tokens.Space.x3 * 2)
         // Below a split pane's header or a file's bar, as far into the page as without one, clear of their buttons.
         let header = window.findBarHeaderHeight
         return NSRect(x: card.maxX - width - Tokens.Space.x3, y: card.minY + header + Tokens.Space.x3, width: width, height: height)
@@ -241,6 +238,8 @@ final class FindBarController: NSObject, NSTextFieldDelegate {
                                                    for: #selector(BrowserWindowController.findPreviousMatch(_:)))
         nextButton.toolTip = Shortcuts.tooltip(String(localized: "Next", comment: "Tooltip of the find bar's button that goes to the next match."),
                                                for: #selector(BrowserWindowController.findNextMatch(_:)))
+        // Back in the bar for the search it already shows: the page stays where it is.
+        let shown = isVisible && newQuery == nil && searched != nil && searched === window.findableWebView && searchedPDF === window.findablePDF
         if !isVisible {
             isVisible = true
             panel.frame = frame
@@ -255,7 +254,7 @@ final class FindBarController: NSObject, NSTextFieldDelegate {
             window.window?.makeFirstResponder(field)
             field.currentEditor()?.selectAll(nil)
         }
-        if searches, !query.isEmpty { search(backwards: false, fromStart: !focus) }
+        if searches, !shown, !query.isEmpty { search(backwards: false, fromStart: !focus) }
     }
 
     /// Esc closes the bar from the page too, not only from its field, so you never need the mouse for it.
@@ -263,21 +262,68 @@ final class FindBarController: NSObject, NSTextFieldDelegate {
     private func watchEscape() {
         guard escapeMonitor == nil else { return }
         escapeMonitor = EventMonitors.add(matching: .keyDown) { [weak self] event in
-            guard let self, event.keyCode == 53, self.isVisible, event.window === self.window?.window,
-                  event.modifierFlags.intersection(.deviceIndependentFlagsMask).isEmpty,
-                  // Something else in front (the address bar) takes its own Esc first.
-                  self.window?.findBarIsCovered != true else { return event }
+            guard let self, self.takesEscape(event) else { return event }
             self.hide()
             return nil
         }
     }
 
-    /// What you were finding in each tab: switching away puts the bar away, and coming back brings it back.
-    private let remembered = NSMapTable<WKWebView, NSString>.weakToStrongObjects()
+    private func takesEscape(_ event: NSEvent) -> Bool {
+        event.keyCode == 53 && isVisible && event.window === window?.window
+            // Caps Lock on doesn't count.
+            && event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty
+            // Mid-word in a Chinese or Japanese input method, Esc belongs to it.
+            && !Self.isComposing(event.window?.firstResponder)
+            // Something else in front (the address bar, a panel, a menu) takes its own Esc first.
+            && window?.findBarIsCovered != true
+    }
 
-    func reposition() {
+    private static func isComposing(_ responder: NSResponder?) -> Bool { (responder as? NSTextInputClient)?.hasMarkedText() == true }
+
+    /// What you were finding in each tab: switching away puts the bar away, and coming back brings it back.
+    private let remembered = NSMapTable<WKWebView, Search>.weakToStrongObjects()
+
+    private final class Search {
+        let query: String
+        /// The match you were on, from 0, on the page it was on.
+        let place: Int?
+        let url: URL?
+        init(query: String, place: Int?, url: URL?) { self.query = query; self.place = place; self.url = url }
+    }
+
+    /// Back on a tab you were finding in: the bar, the marks and the match you were on, as you left them. The page stays
+    /// where it is, and Return goes on from that match.
+    private func comeBack(to webView: WKWebView) {
+        guard let saved = remembered.object(forKey: webView) else { return }
+        show(query: saved.query, focus: false, animated: false, searches: false)
+        let query = saved.query, place = saved.url == webView.url ? saved.place : nil
+        if let pdf = window?.findablePDF {
+            guard pdf.document != nil else { search(backwards: false, fromStart: true); return }
+            searched = webView
+            searchedPDF = pdf
+            Task { @MainActor [weak self, weak pdf] in
+                guard let pdf, let found = await pdf.findAgain(query, at: place ?? 0), let self, self.query == query, self.searchedPDF === pdf else { return }
+                self.show(found)
+            }
+            return
+        }
+        // Without marks, WebKit's find starts from the top again: no place to say.
+        guard PageFind.isAvailable, FindMarks.isAvailable else { search(backwards: false, fromStart: true); return }
+        watch(webView)
+        Task { @MainActor [weak self, weak webView] in
+            guard let webView, let count = await PageFind.count(query, in: webView) else { return }
+            guard let self, self.isVisible, self.query == query, self.searched === webView, !self.countsInPDF else { return }
+            self.show(PageFind.Result(count: count, index: place.flatMap { $0 < count ? $0 : nil }))
+            await self.refreshMarks(in: webView, found: count, at: self.place)
+        }
+    }
+
+    /// `slide`: how long the sidebar or a strip takes to slide, on `timing`; the bar rides along with the page then.
+    func reposition(slide: TimeInterval? = nil, timing: CAMediaTimingFunction = Tokens.Motion.drawer) {
         guard isVisible else { return }
-        panel.frame = frame
+        let target = frame
+        guard let slide, slide > 0 else { panel.frame = target; return }
+        panel.rePlace(slide: slide, timing: timing) { panel.frame = target }
     }
 
     /// Another page came to the front. The other pane of a split: the bar moves over it and searches there. Another
@@ -285,16 +331,18 @@ final class FindBarController: NSObject, NSTextFieldDelegate {
     func pageChanged() {
         let current = window?.findableWebView
         guard isVisible else {
-            if let current, let saved = remembered.object(forKey: current) as String? { show(query: saved, focus: false, animated: false) }
+            if let current { comeBack(to: current) }
             return
         }
         guard current !== searched else { return }
         // Still on screen (the other half of a split): follow over to the pane you're in. Otherwise it was another tab.
         let stillShown = searched.map { $0.window != nil && !$0.isHiddenOrHasHiddenAncestor } ?? false
         if !stillShown {
-            if let searched, !query.isEmpty { remembered.setObject(query as NSString, forKey: searched) }
+            if let searched, !query.isEmpty {
+                remembered.setObject(Search(query: query, place: searchedPDF.map(\.findPlace) ?? place, url: searched.url), forKey: searched)
+            }
             hide(keepingMemory: true, focusPage: false, animated: false)
-            if let current, let saved = remembered.object(forKey: current) as String? { show(query: saved, focus: false, animated: false) }
+            if let current { comeBack(to: current) }
             return
         }
         clearHighlights()
@@ -318,12 +366,35 @@ final class FindBarController: NSObject, NSTextFieldDelegate {
         self.window?.findBarVisibilityChanged(false)
     }
 
+    /// Use Selection for Find: what's selected on the page, or in the PDF over it, found from there on, so the match you
+    /// land on is the one you picked.
+    func findSelection() {
+        if let pdf = window?.findablePDF {
+            Task { @MainActor [weak self] in
+                guard let text = await pdf.selectionToFind(), !text.isEmpty else { return }
+                self?.show(query: text)
+            }
+            return
+        }
+        // Left as a caret where it started, which the find goes on from.
+        let script = "(() => { const s = getSelection(); const text = s ? s.toString() : ''; if (text && s.rangeCount) s.collapseToStart(); return text; })()"
+        window?.findableWebView?.runOwnScript(script) { [weak self] answer in
+            let result = try? answer.get()
+            MainActor.assumeIsolated {
+                guard let text = result as? String, !text.isEmpty else { return }
+                self?.show(query: text)
+            }
+        }
+    }
+
     func next(backwards: Bool) {
         if !isVisible { show(searches: false) }
         search(backwards: backwards)
     }
 
     func controlTextDidChange(_ obj: Notification) {
+        // Half a Chinese or Japanese word: searched once its characters are picked, which is a change too.
+        guard !Self.isComposing(field.currentEditor()) else { return }
         query = field.stringValue
         if query.isEmpty { countLabel.stringValue = ""; clearHighlights(); layoutPanel(); return }
         search(backwards: false, fromStart: true)
@@ -367,11 +438,7 @@ final class FindBarController: NSObject, NSTextFieldDelegate {
                 Task { @MainActor [weak self, weak pdf] in
                     guard let pdf, let found = await pdf.find(query, backwards: backwards, fromStart: fromStart),
                           let self, self.query == query, self.searchedPDF === pdf else { return }
-                    self.showCount(query.isEmpty ? "" : found.count == 0 ? Self.noMatches
-                        : found.count == 1 ? Self.matches(found.count) : Self.place(found.place, of: found.count))
-                    self.countLabel.textColor = found.count > 0 ? Tokens.Color.textSecondary : Tokens.Color.textTertiary
-                    self.nothingFound = found.count == 0
-                    self.layoutPanel()
+                    self.show(found)
                 }
             }
             pdfSearch = work
@@ -414,19 +481,23 @@ final class FindBarController: NSObject, NSTextFieldDelegate {
         }
     }
 
-    /// Marks all matches and adds edge ticks. `found`: WebKit's count; zero means nothing is marked.
-    private func refreshMarks(in webView: WKWebView, found: Int) async {
+    /// Marks all matches and adds edge ticks. `found`: WebKit's count; zero means nothing is marked. `at`: the match to be
+    /// on, back on a page where nothing is selected.
+    private func refreshMarks(in webView: WKWebView, found: Int, at: Int? = nil) async {
         guard found > 0 else { clearMarks(in: webView); return }
         let asked = query
         // Refresh requested while another window is key (a page finished loading): wait until it's key again.
         let away = window?.window?.isKeyWindow == false
-        guard let snapshot = await FindMarks.mark(asked, in: webView, paused: away), isVisible, query == asked, searched === webView else { return }
+        guard let snapshot = await FindMarks.mark(asked, in: webView, paused: away, at: at, of: found), isVisible, query == asked, searched === webView else { return }
         ticks.attach(to: webView)
         ticks.snapshot = snapshot
         // WebKit counts from its last found match, so after a tick or page click its index can be wrong. When both
         // counts agree, use the marks' index.
         if let current = snapshot.current, snapshot.count == found, found <= PageFind.maxCount, current != place {
             show(PageFind.Result(count: found, index: current))
+        } else if at != nil, snapshot.current == nil {
+            // The page has other matches now: Return starts from the top, so no match is said to be the current one.
+            show(PageFind.Result(count: found))
         }
         FindMarks.listen(to: webView) { [weak self, weak webView] snapshot in
             guard let self, let webView, self.isVisible, self.searched === webView, self.query == asked else { return }
@@ -476,6 +547,15 @@ final class FindBarController: NSObject, NSTextFieldDelegate {
         }
     }
 
+    /// The count for what was found in a PDF, where you are counted from 1.
+    private func show(_ found: (place: Int, count: Int)) {
+        showCount(query.isEmpty ? "" : found.count == 0 ? Self.noMatches
+            : found.count == 1 ? Self.matches(found.count) : Self.place(found.place, of: found.count))
+        countLabel.textColor = found.count > 0 ? Tokens.Color.textSecondary : Tokens.Color.textTertiary
+        nothingFound = found.count == 0
+        layoutPanel()
+    }
+
     /// The count for what was found: "3 of 12", "1 match", "No matches". Nil: found, how many unknown.
     private func show(_ result: PageFind.Result?) {
         place = result?.index
@@ -484,16 +564,16 @@ final class FindBarController: NSObject, NSTextFieldDelegate {
         switch result {
         case nil: text = ""
         case let result? where result.count == 0: text = Self.noMatches
-        case let result? where result.isOverMax: text = Self.moreThanMax
+        case let result? where result.isOverMax: text = String(localized: "\(PageFind.maxCount)+", comment: "Find bar count when the page has more matches than are counted, short so the field keeps its room. The number is 1,000.")
         case let result? where result.count == 1: text = Self.matches(1)
         case let result?: text = result.index.map { Self.place($0 + 1, of: result.count) } ?? Self.matches(result.count)
         }
-        showCount(text)
+        showCount(text, inFull: result?.isOverMax == true ? Self.moreThanMax : nil)
         countLabel.textColor = result?.count == 0 ? Tokens.Color.textTertiary : Tokens.Color.textSecondary
         layoutPanel()
     }
 
-    /// Past what's counted: "More than 1,000 matches".
+    /// Past what's counted, in full: "More than 1,000 matches". The bar itself says "1,000+".
     private static var moreThanMax: String {
         String(localized: "More than \(PageFind.maxCount) matches", comment: "Find bar count when the page has more matches than are counted. The number is 1,000.")
     }
@@ -508,10 +588,12 @@ final class FindBarController: NSObject, NSTextFieldDelegate {
         String(localized: "\(place) of \(count)", comment: "Find bar count: the match you're on, and how many there are, like 3 of 12.")
     }
 
-    /// Shows the match count, and has VoiceOver say it when it changes.
-    private func showCount(_ text: String) {
-        if text != countLabel.stringValue { Announcement.post(text) }
+    /// Shows the match count, and has VoiceOver say it when it changes. `inFull`: said instead, and shown on pointing.
+    private func showCount(_ text: String, inFull: String? = nil) {
+        if text != countLabel.stringValue { Announcement.post(inFull ?? text) }
         countLabel.stringValue = text
+        countLabel.toolTip = inFull
+        countLabel.setAccessibilityValue(inFull ?? text)
     }
 
     private func clearHighlights() {
@@ -553,6 +635,9 @@ final class FindBarController: NSObject, NSTextFieldDelegate {
 
     /// What the count beside the field says ("2 of 3", "No matches").
     var debugCount: String { countLabel.stringValue }
+    var debugCountInFull: String? { countLabel.toolTip }
+    var debugTicks: Int { ticks.snapshot.marks.count }
+    func debugTakesEsc(_ event: NSEvent) -> Bool { takesEscape(event) }
     var debugArrowsEnabled: Bool { previousButton.isEnabled && nextButton.isEnabled }
 
     /// Where the bar is, and which PDF it last searched (`panestate`).
@@ -612,7 +697,21 @@ class FloatingPanelView: NSView {
         refreshColors()
     }
 
-    override var isFlipped: Bool { true }
+    /// Stays where it is as its window resizes, and hears of it (`resize(withOldSuperviewSize:)`): macOS 27 doesn't tell
+    /// a view without a mask.
+    static let hearsResizes: NSView.AutoresizingMask = [.maxXMargin, .maxYMargin]
+    private var placesAgain = false
+
+    override func resize(withOldSuperviewSize oldSize: NSSize) {
+        super.resize(withOldSuperviewSize: oldSize)
+        placesAgain = true
+        needsLayout = true
+    }
+
+    /// Back by what it opened from after its window resized, once that has moved too.
+    func placeAgain() {}
+
+    nonisolated override var isFlipped: Bool { true }
     /// A panel is never a handle for the window (#216).
     override var mouseDownCanMoveWindow: Bool { false }
 
@@ -746,6 +845,10 @@ class FloatingPanelView: NSView {
 
     override func layout() {
         super.layout()
+        if placesAgain {
+            placesAgain = false
+            placeAgain()
+        }
         surface.frame = bounds
         material.frame = bounds
         if let arrowX {
@@ -960,8 +1063,22 @@ class FloatingPanelView: NSView {
     }
 
     override func viewWillMove(toSuperview newSuperview: NSView?) {
-        if newSuperview == nil { recede(false) }
+        if newSuperview == nil {
+            recede(false)
+            if !dismissing { uncover() }
+        }
         super.viewWillMove(toSuperview: newSuperview)
+    }
+
+    /// Hover for what it covered under the pointer, in the next turn of the run loop: what closing it does comes first.
+    private func uncover() {
+        guard let area = window?.contentView else { return }
+        RunLoop.main.perform(inModes: [.common]) { [weak area] in
+            MainActor.assumeIsolated {
+                guard let area, MenuPanel.current == nil else { return }
+                HoverHold.refresh(in: area)
+            }
+        }
     }
 
     /// For things that live at the top edge of the page (offers, prompts): they slide down from above the window's
@@ -1018,10 +1135,17 @@ class FloatingPanelView: NSView {
     }
 
     /// Dismissing: ignores clicks so they reach what's below (`MenuPanel` sets it).
-    var dismissing = false
+    var dismissing = false { didSet { if dismissing { uncover() } } }
     override func hitTest(_ point: NSPoint) -> NSView? { dismissing ? nil : super.hitTest(point) }
     /// Counts the times it's been sent off, so only the latest going takes it away.
     private var exits = 0
+
+    /// Before a panel over the window leaves: if it has the keyboard, the page gets it back, as after the command bar.
+    func giveKeyboardBack() {
+        guard let controller = window?.windowController as? BrowserWindowController, superview === controller.root.overlay,
+              (window?.firstResponder as? NSView)?.isDescendant(of: self) == true else { return }
+        controller.commandBarRestoreFocus()
+    }
 
     /// The one way a panel leaves: back the way it came, quicker and quieter, from wherever it is on screen.
     /// `instantly`: gone at once, for what arrived at once (the command bar from a key, the switchers).
@@ -1042,8 +1166,8 @@ class FloatingPanelView: NSView {
             // Shown again while leaving (a repeat toast, ⌘F twice), or sent off again, which finishes the going: it
             // stays for now.
             guard let self, self.dismissing, self.exits == exit else { completion?(); return }
-            self.dismissing = false
             self.removeFromSuperview()
+            self.dismissing = false
             Tokens.Motion.settle(self)
             completion?()
         }
@@ -1101,6 +1225,10 @@ final class ToastView: FloatingPanelView {
     }
 
     static let height = Tokens.Metric.toastHeight
+    /// The most lines beside its buttons; words that need more have the toast's width, the buttons under them.
+    private static let mostLines = 4
+    /// Its buttons are under the words.
+    private(set) var stacks = false { didSet { if stacks != oldValue { needsLayout = true } } }
 
     var fittingWidth: CGFloat {
         (icon.image == nil ? Tokens.Space.x4 : Tokens.Space.x3 + Tokens.Metric.favicon + Tokens.Space.x2) + label.inkWidth + trailingWidth
@@ -1129,59 +1257,83 @@ final class ToastView: FloatingPanelView {
     /// The space around the text: the icon on the left, the action (or padding) on the right.
     private var chromeWidth: CGFloat { fittingWidth - label.inkWidth }
 
-    /// One line if it fits, else two wrapped lines, never wider than the page.
+    /// Where the words start: after the icon.
+    private var textX: CGFloat { icon.image == nil ? Tokens.Space.x4 : Tokens.Space.x3 + Tokens.Metric.favicon + Tokens.Space.x2 }
+
+    /// The words' width in a toast `width` wide: beside the buttons, or over them, beside only what closes it.
+    private func textWidth(in width: CGFloat) -> CGFloat {
+        guard stacks else { return width - chromeWidth }
+        let corner = [closeButton, optionsButton].filter { !$0.isHidden }.reduce(0) { $0 + $1.frame.width + Tokens.Space.x1 }
+        return width - textX - (corner == 0 ? Tokens.Space.x4 : corner + Tokens.Space.x2)
+    }
+
+    private func textHeight(in width: CGFloat) -> CGFloat {
+        ceil(label.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: width + Label.inset * 2, height: 1000)).height ?? label.lineHeight * 2)
+    }
+
+    /// One line if it fits, else wrapped into as many as its words need, up to `mostLines`, never wider than the page.
+    /// More than that beside its buttons, and they go under the words.
     func size(maxWidth: CGFloat) -> NSSize {
         let width = min(ceil(fittingWidth), maxWidth)
-        let textWidth = width - chromeWidth
-        let wraps = label.inkWidth > textWidth + 0.5
+        stacks = false
+        let beside = textWidth(in: width)
+        let wraps = label.inkWidth > beside + 0.5
         label.usesSingleLineMode = !wraps
-        label.maximumNumberOfLines = wraps ? 2 : 1
+        label.maximumNumberOfLines = wraps ? 0 : 1
         label.lineBreakMode = wraps ? .byWordWrapping : .byTruncatingTail
         label.cell?.wraps = wraps
         label.cell?.truncatesLastVisibleLine = true
-        let textHeight = wraps ? ceil(label.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: textWidth + Label.inset * 2, height: 200)).height ?? label.lineHeight * 2) : label.lineHeight
         radius = wraps ? Tokens.Radius.panel : Self.height / 2
-        return NSSize(width: width, height: max(Self.height, textHeight + Tokens.Space.x4))
+        guard wraps else { return NSSize(width: width, height: Self.height) }
+        stacks = hasActions && textHeight(in: beside) > label.lineHeight * (CGFloat(Self.mostLines) + 0.5)
+        // Without buttons to put under them, or longer still (a page's title), they're cut there.
+        label.maximumNumberOfLines = Self.mostLines
+        let height = textHeight(in: textWidth(in: width))
+        return NSSize(width: width, height: max(Self.height, height + Tokens.Space.x4) + (stacks ? Tokens.Metric.toastButtonHeight + buttonInset : 0))
     }
 
+    /// From the toast's edge to its buttons, bottom and right alike: closer in a capsule, whose ends they run with.
+    private var buttonInset: CGFloat { stacks ? Tokens.Space.x2 : (Self.height - Tokens.Metric.toastButtonHeight) / 2 }
+
     private func layoutContent() {
-        var x = icon.image == nil ? Tokens.Space.x4 : Tokens.Space.x3
+        // What's beside the words is on their middle; over the buttons, on the middle of their first line.
+        let middle = stacks ? Self.height / 2 : bounds.height / 2
         if icon.image != nil {
-            icon.frame = NSRect(x: x, y: (bounds.height - Tokens.Metric.favicon) / 2, width: Tokens.Metric.favicon, height: Tokens.Metric.favicon)
+            icon.frame = NSRect(x: Tokens.Space.x3, y: middle - Tokens.Metric.favicon / 2, width: Tokens.Metric.favicon, height: Tokens.Metric.favicon)
             spinner.frame = icon.frame
-            x = icon.frame.maxX + Tokens.Space.x2
         }
         let actionWidth = actionButton.isHidden ? 0 : actionButton.fittingWidth
         var right = bounds.width
         if !closeButton.isHidden {
             let side = closeButton.frame.width
-            closeButton.frame.origin = NSPoint(x: bounds.width - (Self.height - side) / 2 - side, y: (bounds.height - side) / 2)
+            closeButton.frame.origin = NSPoint(x: bounds.width - (Self.height - side) / 2 - side, y: middle - side / 2)
             right = closeButton.frame.minX - Tokens.Space.x1
         }
         if !optionsButton.isHidden {
             let side = optionsButton.frame.width
-            optionsButton.frame.origin = NSPoint(x: right - side, y: (bounds.height - side) / 2)
+            optionsButton.frame.origin = NSPoint(x: right - side, y: middle - side / 2)
             right = optionsButton.frame.minX - Tokens.Space.x1
         }
         if hasActions {
             // Inset evenly from the toast's edge, top, bottom and right alike, so the pill runs with the capsule. The
             // right inset is a one-line toast's, the room `fittingWidth` keeps, so wrapped text never runs under it.
             let h = Tokens.Metric.toastButtonHeight
-            var end = closeButton.isHidden ? bounds.width - (Self.height - h) / 2 : right
+            let y = stacks ? bounds.height - buttonInset - h : (bounds.height - h) / 2
+            var end = stacks || closeButton.isHidden ? bounds.width - buttonInset : right
             if !actionButton.isHidden {
-                actionButton.frame = NSRect(x: end - actionWidth, y: (bounds.height - h) / 2, width: actionWidth, height: h)
+                actionButton.frame = NSRect(x: end - actionWidth, y: y, width: actionWidth, height: h)
                 end = actionButton.frame.minX - Tokens.Space.x1
             }
             if !secondaryButton.isHidden {
                 let width = secondaryButton.fittingWidth
-                secondaryButton.frame = NSRect(x: end - width, y: (bounds.height - h) / 2, width: width, height: h)
+                secondaryButton.frame = NSRect(x: end - width, y: y, width: width, height: h)
             }
         }
-        let textWidth = bounds.width - chromeWidth
-        let h = label.usesSingleLineMode ? label.lineHeight : bounds.height - Tokens.Space.x4
+        let textWidth = textWidth(in: bounds.width)
+        let h = label.usesSingleLineMode ? label.lineHeight : stacks ? textHeight(in: textWidth) : bounds.height - Tokens.Space.x4
         // The text field draws its text Label.inset in from its edges: set it that much wider, so the ink sits
         // exactly where the padding ends, the same both ends.
-        label.frame = NSRect(x: x - Label.inset, y: label.usesSingleLineMode ? label.centeredY(in: bounds.height) : (bounds.height - h) / 2,
+        label.frame = NSRect(x: textX - Label.inset, y: label.usesSingleLineMode ? label.centeredY(in: bounds.height) : stacks ? Tokens.Space.x2 : (bounds.height - h) / 2,
                              width: textWidth + Label.inset * 2, height: h)
     }
 }
@@ -1301,19 +1453,7 @@ enum Toast {
     static func reposition(in controller: BrowserWindowController, slide: TimeInterval? = nil, timing: CAMediaTimingFunction = Tokens.Motion.drawer) {
         let host = controller.root.overlay
         guard let toast = showing[ObjectIdentifier(host)]?.toast, toast.superview === host, !toast.dismissing else { return }
-        let old = toast.frame
-        place(toast, in: area(in: controller))
-        let dx = old.minX - toast.frame.minX, dy = old.minY - toast.frame.minY
-        // Dragging the window's edge, it simply stays with the page; gliding there would trail behind.
-        guard abs(dx) > 0.5 || abs(dy) > 0.5, !Tokens.Motion.reduceMotion, controller.window?.inLiveResize != true,
-              let layer = toast.layer else { return }
-        let move = CABasicAnimation(keyPath: "transform")
-        move.fromValue = NSValue(caTransform3D: CATransform3DMakeTranslation(dx, dy, 0))
-        move.toValue = NSValue(caTransform3D: CATransform3DIdentity)
-        move.duration = slide ?? Tokens.Motion.standard
-        move.timingFunction = slide == nil ? Tokens.Motion.drawer : timing
-        move.fillMode = .backwards
-        layer.add(move, forKey: "follow")
+        toast.rePlace(slide: slide, timing: timing) { place(toast, in: area(in: controller)) }
     }
 
     /// Moves a notice below a question that just appeared in a window without browser chrome (Zigzag Mini, an installed
@@ -1376,8 +1516,9 @@ enum Toast {
             let shownAt = Date()
             toast.actionButton.onClick = { [weak toast] _ in
                 guard Toast.acceptsAction(shownAt: shownAt) else { return }
-                action.run()
+                // First, so what the action says itself (why an Undo couldn't) stays up.
                 toast?.dismiss()
+                action.run()
             }
         }
         toast.optionsButton.isHidden = options == nil

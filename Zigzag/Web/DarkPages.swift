@@ -138,6 +138,19 @@ enum DarkPages {
         setSiteChoice(on ? .force : .on, for: url)
     }
 
+    /// Whether a choice is kept under this exact name, not a parent site's.
+    static func hasChoice(forSite site: String) -> Bool {
+        sitesOn.contains(site) || sitesOff.contains(site) || sitesForced.contains(site)
+    }
+
+    /// Forgets the choice under this exact name; one kept for a parent site still covers it.
+    static func forget(site: String) {
+        sitesOn.remove(site)
+        sitesOff.remove(site)
+        sitesForced.remove(site)
+        refreshAll()
+    }
+
     /// Every site's choice forgotten (Settings › Privacy › Sites › Reset All).
     static func forgetAll() {
         sitesOn = []
@@ -415,7 +428,7 @@ enum DarkPages {
     /// kilobytes each, as each next changed its address (#89); the list is only read for the page's own site.
     static func siteChanged(_ site: String?, given: Set<String>, now: Set<String>) -> Bool {
         guard let site else { return false }
-        return given.contains(site) != now.contains(site)
+        return covers(given, site) != covers(now, site)
     }
 
     private static func installIfStale(in webView: WKWebView) {
@@ -751,7 +764,6 @@ enum DarkPages {
         // Not from a page whose look was chosen for it, or that the developer tools changed some other way: what it
         // shows then says nothing of the site as you'd find it.
         if wanted, !standsBack(for: webView), isUntouched(webView), learn(state, in: nativeScope(of: webView.configuration.websiteDataStore)) {
-            generation += 1
             install(in: webView)
         }
         // Left alone: record its own look for the next load (#250).
@@ -780,23 +792,27 @@ enum DarkPages {
 
     /// Whether something Dark Reader can't fetch itself may be fetched for the page: public web only, never this Mac
     /// or its network, checked by the written address (any spelling) and every resolved address
-    /// (`IconAddress.mayFetchForPage`). Rechecked on every redirect. `proxied`: through the profile's proxy.
-    nonisolated static func fetchable(_ url: URL?, proxied: Bool = false) async -> Bool {
+    /// (`IconAddress.mayFetchForPage`). Rechecked on every redirect. `proxied`: through the profile's proxy. `secureDNS`:
+    /// through Secure DNS's tunnel, which checks the resolved address itself.
+    nonisolated static func fetchable(_ url: URL?, proxied: Bool = false, secureDNS: Bool = false) async -> Bool {
         guard let url else { return false }
-        return await IconAddress.mayFetchForPage(url, proxied: proxied ? true : nil)
+        return await IconAddress.mayFetchForPage(url, proxied: proxied ? true : nil, secureDNS: secureDNS)
     }
 
     /// Allows a redirect only to where the fetch itself could go, and keeps the fetch's metrics: where it connected.
     nonisolated private final class FetchWatch: NSObject, URLSessionTaskDelegate, Sendable {
-        let proxied: Bool
+        let proxied: Bool, secureDNS: Bool
         private let collected = OSAllocatedUnfairLock<(metrics: URLSessionTaskMetrics?, waiting: CheckedContinuation<URLSessionTaskMetrics?, Never>?)>(initialState: (nil, nil))
-        init(proxied: Bool) { self.proxied = proxied }
+        init(proxied: Bool, secureDNS: Bool) {
+            self.proxied = proxied
+            self.secureDNS = secureDNS
+        }
 
         func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                         newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
             guard let url = request.url else { completionHandler(nil); return }
-            let proxied = proxied
-            Task { completionHandler(await DarkPages.fetchable(url, proxied: proxied) ? request : nil) }
+            let proxied = proxied, secureDNS = secureDNS
+            Task { completionHandler(await DarkPages.fetchable(url, proxied: proxied, secureDNS: secureDNS) ? request : nil) }
         }
 
         func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
@@ -862,17 +878,17 @@ enum DarkPages {
 
     nonisolated private static let session = URLSession(configuration: configuration())
 
-    /// A style sheet or image as type and base64, or nil if neither, too big or missing. `proxies`: the profile's own
-    /// (an extension's), used as for page requests. `@concurrent`: the address check may read the Mac's proxy
+    /// A style sheet or image as type and base64, or nil if neither, too big or missing. `route`: the profile's own
+    /// (`ProfileProxy.pageFetchRoute`), as its pages go. `@concurrent`: the address check may read the Mac's proxy
     /// settings, and the answer is encoded, both off the main thread.
-    @concurrent nonisolated static func fetch(_ url: URL, proxies: [ProxyConfiguration] = []) async -> [String: String]? {
+    @concurrent nonisolated static func fetch(_ url: URL, route: PageFetchRoute = PageFetchRoute()) async -> [String: String]? {
         var request = URLRequest(url: url)
         request.setValue("text/css,image/*,*/*;q=0.1", forHTTPHeaderField: "Accept")
-        let proxied = !proxies.isEmpty
-        guard await fetchable(url, proxied: proxied) else { return nil }
-        let session = proxied ? URLSession(configuration: configuration(proxies: proxies)) : session
+        let proxied = !route.proxies.isEmpty
+        guard await fetchable(url, proxied: proxied, secureDNS: route.secureDNS) else { return nil }
+        let session = proxied ? URLSession(configuration: configuration(proxies: route.proxies)) : session
         defer { if proxied { session.finishTasksAndInvalidate() } }
-        let watch = FetchWatch(proxied: proxied)
+        let watch = FetchWatch(proxied: proxied, secureDNS: route.secureDNS)
         guard let (data, response) = try? await session.data(for: request, delegate: watch), let http = response as? HTTPURLResponse,
               (200..<300).contains(http.statusCode), data.count <= maxFetchBytes else { return nil }
         let type = http.value(forHTTPHeaderField: "Content-Type") ?? ""
@@ -894,9 +910,9 @@ enum DarkPages {
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage, replyHandler: @escaping @MainActor @Sendable (Any?, String?) -> Void) {
             guard let webView = message.webView, nativeScope(of: webView.configuration.websiteDataStore) != nil,
                   let href = message.body as? String, let url = URL(string: href) else { replyHandler(nil, nil); return }
-            let proxies = webView.configuration.websiteDataStore.proxyConfigurations
+            let route = ProfileProxy.pageFetchRoute(in: webView.configuration.websiteDataStore)
             Task {
-                let got = await DarkPages.fetch(url, proxies: proxies)
+                let got = await DarkPages.fetch(url, route: route)
                 replyHandler(got, nil)
             }
         }

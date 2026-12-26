@@ -50,6 +50,55 @@ struct HeadlessTests {
         #expect(DownloadManager.aiAppsFolder(for: yours) == nil)
     }
 
+    /// AI Apps isn't yours to take to another browser: with one profile of your own, a bookmarks file has no profile
+    /// folders, and nothing of AI Apps'.
+    @Test func aBookmarksFileLeavesTheirSpaceOut() {
+        let (backup, yours) = Self.backupWithTheirs()
+        #expect(BookmarksExport.tree(backup) == [.folder(name: "Yours", children: [.page(title: "Mine", url: yours)])])
+    }
+
+    /// Restored, AI Apps is the hidden profile it was: the one here or a new one, never one of yours, and what's kept
+    /// in it never lands in yours.
+    @Test func aBackupRestoresTheirProfileHidden() throws {
+        let (backup, _) = Self.backupWithTheirs()
+        let theirs = try #require(backup.profiles.last?.id)
+        let read = try ZigzagBackup.decode(try backup.encoded()).get()
+        var here = ProfileDirectory()
+        for hasOwn in [false, true] {
+            if hasOwn { here.addHeadless(name: "AI Apps") }
+            let merge = read.merged(into: Library.Contents(spaces: [], favorites: [], favoriteSplits: [], siteRoutes: [], directory: here))
+            let directory = merge.contents.directory
+            let hidden = try #require(directory.headless)
+            if hasOwn { #expect(hidden == here.headless) }
+            #expect(directory.all.filter { !$0.isHeadless }.map(\.id) == [Profile.defaultID])
+            #expect(directory.all.count == 2)
+            // History goes where the profile did.
+            #expect(merge.profileIDs[theirs] == hidden.id)
+            #expect(merge.contents.spaces.map(\.name) == ["Yours", "AI Apps"])
+            #expect(merge.contents.spaces.map { directory.profileID(ofSpace: $0.id) } == [Profile.defaultID, hidden.id])
+            #expect(merge.spaces == 1)
+            // Again: nothing twice.
+            let again = read.merged(into: merge.contents)
+            #expect(again.contents.directory == directory)
+            #expect(again.contents.spaces.count == 2)
+        }
+    }
+
+    /// Your one space with a pinned page, and AI Apps' with one of its own.
+    private static func backupWithTheirs() -> (backup: ZigzagBackup, yours: URL) {
+        let mine = URL(string: "https://example.com/mine")!
+        var directory = ProfileDirectory()
+        let theirs = directory.addHeadless(name: "AI Apps")
+        var yours = SpaceInfo(name: "Yours", color: .sky), hidden = SpaceInfo(name: "AI Apps", color: .rose)
+        yours.bookmarks = [Bookmark(url: mine, title: "Mine")]
+        hidden.bookmarks = [Bookmark(url: URL(string: "https://example.com/theirs")!, title: "Theirs")]
+        var backup = ZigzagBackup()
+        backup.profiles = directory.all
+        backup.spaces = [yours, hidden]
+        backup.spaceProfiles = [hidden.id.uuidString: theirs.id]
+        return (backup, mine)
+    }
+
     /// A --headless request from another copy is ignored while headless mode is off.
     @Test func notAskedForWhileOff() {
         let waiting = Headless.waitingSince
@@ -72,6 +121,78 @@ struct HeadlessTests {
     /// Opened by you while it's already yours: nothing to become.
     @Test func openedByYouOnlyMattersInTheBackground() {
         #expect(!Headless.isBackgroundOnly && !Headless.openedByYou())
+    }
+
+    /// A page handed off from your iPhone, or a file opened from Finder, while it runs for AI apps alone makes it yours,
+    /// as a link does: it no longer quits by itself with your windows open.
+    @Test func aHandedOffPageOrAFileMakesItYours() throws {
+        let page = try #require(URL(string: "http://127.0.0.1:9/handed-off"))
+        let delegate = AppDelegate(), windows = WindowManager.shared
+        delegate.launched = true
+        let controller = windows.newWindow(url: URL(string: "http://127.0.0.1:9/"), showCommandBar: false, placement: .behind)
+        windows.debugTarget = controller
+        defer {
+            Headless.becomeRegular()
+            windows.debugTarget = nil
+            controller.window?.close()
+            windows.forgetClosedForTesting()
+        }
+        Headless.runAloneForTesting()
+        let activity = NSUserActivity(activityType: NSUserActivityTypeBrowsingWeb)
+        activity.webpageURL = page
+        #expect(delegate.application(NSApp, continue: activity, restorationHandler: { _ in }))
+        #expect(!Headless.isBackgroundOnly)
+        #expect(controller.tabManager.selectedTab?.url == page)
+
+        // An extension that isn't there: only its notice comes up.
+        Headless.runAloneForTesting()
+        delegate.application(NSApp, open: [URL(fileURLWithPath: "/nonexistent/example.crx")])
+        #expect(!Headless.isBackgroundOnly)
+        // An address Zigzag doesn't open changes nothing.
+        Headless.runAloneForTesting()
+        delegate.application(NSApp, open: [try #require(URL(string: "zigzag://nothing"))])
+        #expect(Headless.isBackgroundOnly)
+    }
+
+    private final class Handed {
+        var given: [[URL]] = [], ends: [Bool] = []
+        var answers = false
+    }
+
+    /// A second copy opened with a link and a file gives both to the one running, and is done once that has them; opened
+    /// with nothing, or with a running copy that doesn't answer, it's done all the same.
+    @Test func aSecondCopyHandsOverWhatItWasOpenedWith() async throws {
+        let link = try #require(URL(string: "https://example.com/a?b=c#d")), file = URL(fileURLWithPath: "/tmp/page.html")
+        let launched = Notification(name: NSApplication.didFinishLaunchingNotification)
+        let seen = Handed()
+        let handoff = CopyHandoff(open: { seen.given.append($0); return true }, done: { seen.ends.append($0) })
+        let event = NSAppleEventDescriptor(eventClass: AEEventClass(kInternetEventClass), eventID: AEEventID(kAEGetURL), targetDescriptor: nil,
+                                           returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID))
+        event.setParam(NSAppleEventDescriptor(string: link.absoluteString), forKeyword: keyDirectObject)
+        handoff.handleGetURL(event, withReply: .null())
+        handoff.application(NSApp, open: [file])
+        handoff.applicationDidFinishLaunching(launched)
+        for _ in 0..<100 where seen.ends.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(seen.given == [[link, file]] && seen.ends == [true])
+
+        seen.given = []
+        seen.ends = []
+        CopyHandoff(open: { seen.given.append($0); return true }, done: { seen.ends.append($0) }).applicationDidFinishLaunching(launched)
+        #expect(seen.given.isEmpty && seen.ends == [false])
+
+        seen.ends = []
+        let unanswered = CopyHandoff(wait: 0.05, open: { _ in
+            while !seen.answers { try? await Task.sleep(for: .milliseconds(20)) }
+            return true
+        }, done: { seen.ends.append($0) })
+        unanswered.application(NSApp, open: [file])
+        unanswered.applicationDidFinishLaunching(launched)
+        for _ in 0..<100 where seen.ends.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(seen.ends == [false])
+        // An answer after that changes nothing.
+        seen.answers = true
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(seen.ends == [false])
     }
 
     /// Opened for AI apps alone, your windows wait (as for Zigzag Mini alone): nothing saves over them.
@@ -489,6 +610,35 @@ struct HeadlessWindowSpacesTests {
         Headless.closeWindow()
         #expect(library.removeProfile(profile.id))
         library.finishedRemovingProfile(profile.id)
+    }
+
+    /// With a space of yours made after theirs, one of yours carried along the bar, or moved by VoiceOver, still goes
+    /// where the bar showed.
+    @Test func yourSpacesMoveWhereTheBarShowsWithTheirsAmongThem() throws {
+        let library = Library.shared
+        let before = library.snapshot
+        let work = library.addSpace(name: "Work")
+        let theirs = library.headlessSpace().id
+        let profile = try #require(library.directory.headless)
+        defer {
+            library.restore(before)
+            _ = library.removeProfile(profile.id)
+            library.finishedRemovingProfile(profile.id)
+        }
+        let travel = library.addSpace(name: "Travel")
+        let manager = TabManager(spaceID: work.id)
+        defer { manager.invalidate() }
+        let controller = BrowserWindowController(tabManager: manager, frame: NSRect(x: 0, y: 0, width: 900, height: 600))
+        defer { controller.window?.close() }
+        let first = try #require(manager.listedSpaces.first).id
+        for (id, index) in [(work.id, manager.listedSpaces.count - 1), (first, manager.listedSpaces.count - 1), (travel.id, 0), (first, 1)] {
+            var order = manager.listedSpaces.map(\.id)
+            order.removeAll { $0 == id }
+            order.insert(id, at: index)
+            controller.sidebar.onMoveSpace?(id, index)
+            #expect(manager.listedSpaces.map(\.id) == order, "to \(index)")
+        }
+        #expect(library.space(theirs) != nil)
     }
 
     /// A tab made there lands in their space, whatever space was asked.

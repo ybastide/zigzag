@@ -45,7 +45,9 @@ struct HistoryRemoval {
     let icons: URL?
     /// The profile whose history it was taken from.
     var profile = Profile.defaultID
-    var isEmpty: Bool { visits.isEmpty && archive.isEmpty }
+    /// Set when History's file was only in memory: the removal takes the file's own pages once it opens.
+    var fromFile: HistoryDatabase.Taken?
+    var isEmpty: Bool { visits.isEmpty && archive.isEmpty && fromFile == nil }
 }
 
 /// Every page visited in one profile, kept locally in SQLite. Used by the command bar. Each profile has its own
@@ -89,6 +91,7 @@ final class HistoryStore {
     /// Waits for what's still being written, in every store: for quitting, so nothing recorded or cleared is cut short.
     static func finishWriting() {
         for store in opened.allObjects { store.database.finishWriting() }
+        backupCleaning.sync {}
     }
 
     nonisolated static func shouldRecord(_ url: URL) -> Bool {
@@ -121,64 +124,78 @@ final class HistoryStore {
     /// Bulk import inside one transaction, with one statement. A page already here keeps the larger count, not
     /// the sum: importing the same browser again never doubles its visits. Returns how many pages are new here,
     /// how many valid pages were left out by the cap, and whether it failed and rolled back instead of changing
-    /// anything. `limit`: tests pass a small one. `whileInMemory`: ⌘Z putting pages back, kept to write when the file opens.
+    /// anything. `limit`: tests pass a small one. `whileInMemory`: ⌘Z putting pages back (`restore`).
     @discardableResult
     func importVisits(_ entries: [(URL, String, Int, Date)], limit: Int = HistoryDatabase.maximumImportRows, whileInMemory: Bool = false) -> HistoryImport {
         database.sync { db in importVisits(entries, limit: limit, whileInMemory: whileInMemory, into: db) }
     }
 
     /// `importVisits`' work, on the history's queue.
-    private func importVisits(_ entries: [(URL, String, Int, Date)], limit: Int, whileInMemory: Bool, into db: OpaquePointer?) -> HistoryImport {
+    nonisolated private func importVisits(_ entries: [(URL, String, Int, Date)], limit: Int, whileInMemory: Bool, into db: OpaquePointer?) -> HistoryImport {
         // Pages only in memory are dropped when the real file opens, so an import there would say it worked and
         // then vanish: say it failed, and let the Import window offer trying again once History's file is free.
         guard whileInMemory || !database.isOnlyInMemory else { return HistoryImport(failed: true) }
         let cap = max(0, limit)
+        // Over the cap the newest pages come in, whichever of the browser's profiles they were in.
+        let isOver = entries.count > cap
+        let entries = isOver ? entries.sorted { $0.3 > $1.3 } : entries
         var rows: [HistoryDatabase.ImportRow] = []
         rows.reserveCapacity(min(entries.count, cap))
+        var places: [String: Int] = [:], leftOut = Set<String>()
         var skipped = 0
         for (url, title, count, date) in entries {
             guard Self.shouldRecord(url) else { continue }
-            guard rows.count < cap else { skipped += 1; continue }
-            rows.append((url: url.absoluteString, host: Self.normalizedHost(url), title: title,
-                         count: Int32(clamping: max(1, count)), when: date.timeIntervalSince1970))
+            let address = url.absoluteString, count = Int32(clamping: max(1, count))
+            if isOver {
+                // A page several of the profiles have takes one place, with the largest count.
+                if let place = places[address] {
+                    rows[place].count = max(rows[place].count, count)
+                    if rows[place].title.isEmpty { rows[place].title = title }
+                    continue
+                }
+                guard rows.count < cap else { skipped += leftOut.insert(address).inserted ? 1 : 0; continue }
+                places[address] = rows.count
+            }
+            rows.append((url: address, host: Self.normalizedHost(url), title: title, count: count, when: date.timeIntervalSince1970))
         }
         let result = HistoryDatabase.importRows(rows, into: db)
-        if !result.failed { database.keepPending(rows) }
         return HistoryImport(imported: result.imported, skipped: result.skipped + skipped, failed: result.failed)
     }
 
-    /// `importVisits`, keeping each page it changed as it was before and after, so a stopped import can put
-    /// them back (`undoImport`). Only an import that may be stopped pays for the two readings around it; the
-    /// import itself keeps its cap, rollback and in-memory rules.
-    func importVisitsRecording(_ entries: [(URL, String, Int, Date)], limit: Int = HistoryDatabase.maximumImportRows,
-                               whileInMemory: Bool = false) -> (result: HistoryImport, changes: [ImportedVisit]) {
-        let urls = entries.filter { Self.shouldRecord($0.0) }.map { $0.0.absoluteString }
+    /// `importVisits` off the main thread. `recording` keeps each page it changed as it was before and after, so a
+    /// stopped import can put them back (`undoImport`). Only an import that may be stopped pays for the two readings
+    /// around it; the import itself keeps its cap, rollback and in-memory rules.
+    func importVisits(_ entries: [(URL, String, Int, Date)], limit: Int = HistoryDatabase.maximumImportRows,
+                      recording: Bool) async -> (result: HistoryImport, changes: [ImportedVisit]) {
         // One turn on the queue, so a visit written meanwhile is never taken for the import's.
-        let (before, result, after) = database.sync { db in
-            (Self.visitRows(urls, in: db), importVisits(entries, limit: limit, whileInMemory: whileInMemory, into: db), Self.visitRows(urls, in: db))
+        await database.read { [self] db in
+            let urls = recording ? entries.filter { Self.shouldRecord($0.0) }.map { $0.0.absoluteString } : []
+            let before = Self.visitRows(urls, in: db)
+            let result = importVisits(entries, limit: limit, whileInMemory: false, into: db)
+            let after = Self.visitRows(urls, in: db)
+            var changes: [ImportedVisit] = []
+            var seen = Set<String>()
+            for url in urls where seen.insert(url).inserted {
+                guard before[url] != after[url], let address = URL(string: url) else { continue }
+                changes.append(ImportedVisit(url: address, before: before[url], after: after[url]))
+            }
+            return (result, changes)
         }
-        var changes: [ImportedVisit] = []
-        var seen = Set<String>()
-        for url in urls where seen.insert(url).inserted {
-            guard before[url] != after[url], let address = URL(string: url) else { continue }
-            changes.append(ImportedVisit(url: address, before: before[url], after: after[url]))
-        }
-        return (result, changes)
     }
 
-    /// Puts back what `importVisitsRecording` changed, where the page is still as the import left it. A page visited
-    /// again since keeps what was added to it, and counts as skipped.
+    /// Puts back what a recorded import changed, off the main thread, where the page is still as the import left it. A
+    /// page visited again since keeps what was added to it, and counts as skipped.
     @discardableResult
-    func undoImport(_ visits: [ImportedVisit]) -> (restored: Int, skipped: Int) {
+    func undoImport(_ visits: [ImportedVisit]) async -> (restored: Int, skipped: Int) {
         guard !visits.isEmpty else { return (0, 0) }
-        var removed: [URL] = []
-        let result = database.sync { db -> (restored: Int, skipped: Int) in
+        let (restored, skipped, removed) = await database.read { db -> (Int, Int, [URL]) in
             var restored = 0, skipped = 0
+            var removed: [URL] = []
             var select: OpaquePointer?, update: OpaquePointer?, delete: OpaquePointer?
             guard sqlite3_prepare_v2(db, "SELECT title, visit_count, last_visit FROM visits WHERE url = ?1", -1, &select, nil) == SQLITE_OK,
                   sqlite3_prepare_v2(db, "UPDATE visits SET title = ?1, visit_count = ?2, last_visit = ?3 WHERE url = ?4", -1, &update, nil) == SQLITE_OK,
                   sqlite3_prepare_v2(db, "DELETE FROM visits WHERE url = ?1", -1, &delete, nil) == SQLITE_OK,
-                  let select, let update, let delete else { return (0, visits.count) }
+                  let select, let update, let delete else { return (0, visits.count, []) }
             defer {
                 sqlite3_finalize(select); sqlite3_finalize(update); sqlite3_finalize(delete)
             }
@@ -208,14 +225,14 @@ final class HistoryStore {
                 }
                 restored += 1
             }
-            return (restored, skipped)
+            return (restored, skipped, removed)
         }
         if !removed.isEmpty { onRemove?(removed) }
-        return result
+        return (restored, skipped)
     }
 
     /// The rows `urls` have now, by address. On the history's queue.
-    private static func visitRows(_ urls: [String], in db: OpaquePointer?) -> [String: ImportedRow] {
+    nonisolated private static func visitRows(_ urls: [String], in db: OpaquePointer?) -> [String: ImportedRow] {
         guard !urls.isEmpty else { return [:] }
         var found: [String: ImportedRow] = [:]
         var statement: OpaquePointer?
@@ -238,59 +255,76 @@ final class HistoryStore {
     /// sites. All of it comes back as `HistoryRemoval`, so ⌘Z can put it back.
     func remove(since date: Date? = nil) -> HistoryRemoval {
         let since = date?.timeIntervalSince1970
-        let visits = database.sync { db -> [HistoryEntry] in
-            let visits = HistoryDatabase.select(db, since.map { _ in "last_visit >= ?1" }) { statement in
-                if let since { sqlite3_bind_double(statement, 1, since) }
-            }
-            if let since {
-                HistoryDatabase.run(db, "DELETE FROM visits WHERE last_visit >= ?1") { sqlite3_bind_double($0, 1, since) }
-            } else {
-                HistoryDatabase.exec(db, "DELETE FROM visits")
-            }
-            database.forgetPending(since == nil ? nil : Set(visits.map(\.url.absoluteString)))
-            return visits
-        }
+        let (visits, fromFile) = database.take(since.map(HistoryDatabase.Pages.since) ?? .all)
         // The log the deleted rows passed through goes too, and the copies kept from before each update: cleared
-        // means cleared there as well. Both after the rows are gone, on the history's own queue; quitting waits for them.
-        let backups = backupFiles
-        database.write { db in
-            HistoryDatabase.exec(db, "PRAGMA wal_checkpoint(TRUNCATE)")
-            HistoryDatabase.scrub(backups, since.map { "DELETE FROM visits WHERE last_visit >= \($0)" } ?? "DELETE FROM visits")
-        }
+        // means cleared there as well. Both after the rows are gone, off the main thread; quitting waits for them.
+        database.write { db in HistoryDatabase.exec(db, "PRAGMA wal_checkpoint(TRUNCATE)") }
+        scrubBackups(since.map { "DELETE FROM visits WHERE last_visit >= \($0)" } ?? "DELETE FROM visits")
         // What went wrong lately names its sites too. That, where you were in PDFs and the sites' icons aren't
-        // kept by profile, so with several profiles they go for all: cleared never leaves a trace behind.
+        // kept by profile, so with several profiles they go for all: cleared never leaves a trace behind. An icon stays
+        // where a site still has a page, here or in another profile.
         Diagnostics.forget(since: date)
+        ProblemReport.forget(since: date)
         // Dark pages' sites seen dark are a list of sites visited in the profile, so they go too.
         DarkSeen.forget(scope: DarkSeen.scope(ofProfile: profile), since: date)
         // So are the sites held near 60 fps.
         FramePacing.forget(since: date)
         onRemove?(date == nil ? nil : visits.map(\.url))
         return HistoryRemoval(visits: visits, archive: TabArchive.shared.take(since: date, where: isOurs),
-                              pdfPlaces: PDFViewerView.takePlaces(since: date), icons: FaviconStore.shared.setAsideVisited(since: date), profile: profile)
+                              pdfPlaces: PDFViewerView.takePlaces(since: date), icons: FaviconStore.shared.setAsideVisited(since: date, leaving: [self] + others), profile: profile,
+                              fromFile: fromFile)
     }
 
-    /// The history files in every update backup.
-    private var backupFiles: [URL] { UpdateBackup.all().map { $0.appendingPathComponent(backupPath) } }
+    /// The other profiles' histories, of those that have one.
+    private var others: [HistoryStore] {
+        Profiles.shared.all.filter {
+            $0.id != profile && !$0.isHeadless && FileManager.default.fileExists(atPath: $0.folder.appendingPathComponent("History.sqlite").path)
+        }.map(\.history)
+    }
+
+    /// The icon files among `icons` (`FaviconStore`) of sites with a page in this history.
+    func sitesLeft(among icons: [String]) -> Set<String> {
+        database.sync { Self.sitesLeft(among: icons, in: $0) }
+    }
+
+    nonisolated private static func sitesLeft(among icons: [String], in db: OpaquePointer?) -> Set<String> {
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "SELECT url FROM visits WHERE host = ?1", -1, &statement, nil) == SQLITE_OK, let statement else { return [] }
+        defer { sqlite3_finalize(statement) }
+        return Set(icons.filter { icon in
+            FaviconStore.hosts(ofIcon: icon).contains { host in
+                sqlite3_reset(statement)
+                HistoryDatabase.bind(statement, 1, host)
+                while sqlite3_step(statement) == SQLITE_ROW {
+                    guard let text = sqlite3_column_text(statement, 0), let page = URL(string: String(cString: text)) else { continue }
+                    if FaviconStore.isIcon(icon, of: page) { return true }
+                }
+                return false
+            }
+        })
+    }
+
+    /// Update backups are cleaned on a queue of their own, so History never waits for it.
+    static let backupCleaning = DispatchQueue(label: "app.zigzag.history.backups", qos: .utility)
+
+    /// Runs a removal on this history in every update backup too.
+    private func scrubBackups(_ sql: String) {
+        let files = UpdateBackup.all().map { $0.appendingPathComponent(backupPath) }
+        Self.backupCleaning.async { HistoryDatabase.scrub(files, sql) }
+    }
 
     /// Takes these pages out of History, and their archived tabs with them.
     func remove(_ urls: [URL]) -> HistoryRemoval {
-        let addresses = urls.map(\.absoluteString)
-        let visits = database.sync { db -> [HistoryEntry] in
-            var visits: [HistoryEntry] = []
-            for address in addresses {
-                visits += HistoryDatabase.select(db, "url = ?1") { HistoryDatabase.bind($0, 1, address) }
-                HistoryDatabase.run(db, "DELETE FROM visits WHERE url = ?1") { HistoryDatabase.bind($0, 1, address) }
-            }
-            database.forgetPending(Set(addresses))
-            return visits
-        }
-        let quoted = addresses.map { "'" + $0.replacingOccurrences(of: "'", with: "''") + "'" }.joined(separator: ",")
-        if !urls.isEmpty {
-            let backups = backupFiles
-            database.write { _ in HistoryDatabase.scrub(backups, "DELETE FROM visits WHERE url IN (\(quoted))") }
-        }
-        if !visits.isEmpty { onRemove?(visits.map(\.url)) }
-        return HistoryRemoval(visits: visits, archive: TabArchive.shared.take(urls, where: isOurs), pdfPlaces: [:], icons: nil, profile: profile)
+        removal(of: urls, database.take(.addresses(urls.map(\.absoluteString))))
+    }
+
+    /// The rest of a removal by address, once History's own rows are out.
+    private func removal(of urls: [URL], _ taken: (visits: [HistoryEntry], fromFile: HistoryDatabase.Taken?)) -> HistoryRemoval {
+        let quoted = urls.map { "'" + $0.absoluteString.replacingOccurrences(of: "'", with: "''") + "'" }.joined(separator: ",")
+        if !urls.isEmpty { scrubBackups("DELETE FROM visits WHERE url IN (\(quoted))") }
+        if !taken.visits.isEmpty { onRemove?(taken.visits.map(\.url)) }
+        return HistoryRemoval(visits: taken.visits, archive: TabArchive.shared.take(urls, where: isOurs), pdfPlaces: [:], icons: nil, profile: profile,
+                              fromFile: taken.fromFile)
     }
 
     /// Takes every page on one site out of History, with or without "www.".
@@ -298,37 +332,45 @@ final class HistoryStore {
         let site = host.lowercased().withoutWWW
         // By host in one statement, here and in the backups: a site with thousands of pages is one delete, not one per
         // page and a backup statement listing every address.
-        let visits = database.sync { db -> [HistoryEntry] in
-            let visits = HistoryDatabase.select(db, "host = ?1") { HistoryDatabase.bind($0, 1, site) }
-            HistoryDatabase.run(db, "DELETE FROM visits WHERE host = ?1") { HistoryDatabase.bind($0, 1, site) }
-            database.forgetPending(Set(visits.map(\.url.absoluteString)))
-            return visits
-        }
+        let (visits, fromFile) = database.take(.site(site))
         let urls = visits.map(\.url)
-        if !urls.isEmpty {
-            let backups = backupFiles
-            let quoted = "'" + site.replacingOccurrences(of: "'", with: "''") + "'"
-            database.write { _ in HistoryDatabase.scrub(backups, "DELETE FROM visits WHERE host = \(quoted)") }
-            onRemove?(urls)
+        // Memory alone doesn't say whether the file and its backups have pages on it.
+        if !urls.isEmpty || fromFile != nil {
+            scrubBackups("DELETE FROM visits WHERE host = '\(site.replacingOccurrences(of: "'", with: "''"))'")
         }
-        return HistoryRemoval(visits: visits, archive: TabArchive.shared.take(urls, where: isOurs), pdfPlaces: [:], icons: nil, profile: profile)
+        if !urls.isEmpty { onRemove?(urls) }
+        return HistoryRemoval(visits: visits, archive: TabArchive.shared.take(urls, where: isOurs), pdfPlaces: [:], icons: nil, profile: profile,
+                              fromFile: fromFile)
     }
 
     /// Puts back what a removal took, as it was: all of it, never stopping at an import's cap.
     func restore(_ removal: HistoryRemoval) {
-        importVisits(removal.visits.map { ($0.url, $0.title, $0.visitCount, $0.lastVisit) }, limit: .max, whileInMemory: true)
+        // What came out of the file has this session's pages in it too.
+        let visits = removal.fromFile.flatMap(database.putBack) ?? removal.visits
+        importVisits(visits.map { ($0.url, $0.title, $0.visitCount, $0.lastVisit) }, limit: .max, whileInMemory: true)
         TabArchive.shared.putBack(removal.archive)
         PDFViewerView.putBackPlaces(removal.pdfPlaces)
         if let icons = removal.icons { FaviconStore.shared.putBack(icons) }
     }
 
-    /// Newest first, for the History window; `before` pages further back.
-    func page(before date: Date? = nil, limit: Int = 300) -> [HistoryEntry] {
-        let before = (date ?? .distantFuture).timeIntervalSince1970
-        return database.sync { db in
-            HistoryDatabase.query(db, "SELECT url, title, visit_count, last_visit FROM visits WHERE last_visit < ?1 ORDER BY last_visit DESC LIMIT \(limit)") {
-                sqlite3_bind_double($0, 1, before)
-            }
+    /// Newest first, for the History page; `after` goes on from the last row had, by its time and then its address, as
+    /// pages can share a time.
+    func page(after: (when: Double, url: String)? = nil, limit: Int = 300) -> [HistoryEntry] {
+        database.sync { Self.page(after: after, limit: limit, in: $0) }
+    }
+
+    /// `page`, read off the main thread.
+    func pages(after: (when: Double, url: String)?, limit: Int) async -> [HistoryEntry] {
+        await database.read { Self.page(after: after, limit: limit, in: $0) }
+    }
+
+    nonisolated private static func page(after: (when: Double, url: String)?, limit: Int, in db: OpaquePointer?) -> [HistoryEntry] {
+        HistoryDatabase.query(db, """
+        SELECT url, title, visit_count, last_visit FROM visits WHERE (last_visit, url) < (?1, ?2)
+        ORDER BY last_visit DESC, url DESC LIMIT \(limit)
+        """) {
+            sqlite3_bind_double($0, 1, after?.when ?? .greatestFiniteMagnitude)
+            HistoryDatabase.bind($0, 2, after?.url ?? "")
         }
     }
 
@@ -413,8 +455,9 @@ final class HistoryStore {
         SiteIdentity(url: url)?.exactHost.withoutWWW ?? ""
     }
 
+    /// The words typed, split at any space (a full-width one too).
     nonisolated static func words(_ query: String) -> [String] {
-        query.lowercased().split(separator: " ").map(String.init).filter { !$0.isEmpty }
+        query.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
     }
 
     /// Ranked matches: every word must appear in the URL or title.
@@ -432,8 +475,9 @@ final class HistoryStore {
         // later one taking an older ticket would be dropped as superseded with no answer.
         let ticket = reader.claim(asker)
         // What was recorded just before is in by then.
-        await database.written()
-        return await reader.search(Self.words(query), limit: limit, asker: asker, ticket: ticket, then: then)
+        let words = Self.words(query)
+        guard await database.written() else { return await database.read { then(Self.runSearch(words, limit: limit, in: $0)) } }
+        return await reader.search(words, limit: limit, asker: asker, ticket: ticket, then: then)
     }
 
     /// The History page's search (`HistorySearch`), off the main thread. Nil when a newer one from `asker` took over.
@@ -441,17 +485,34 @@ final class HistoryStore {
         let words = HistorySearch.words(query)
         guard let reader else { return then(database.sync { HistorySearch.find(words, in: HistorySearch.rows(in: $0)) }) }
         let ticket = reader.claim(asker)
-        await database.written()
+        guard await database.written() else { return await database.read { then(HistorySearch.find(words, in: HistorySearch.rows(in: $0))) } }
         return await reader.pageSearch(words, asker: asker, ticket: ticket, then: then)
     }
 
     nonisolated fileprivate static func runSearch(_ words: [String], limit: Int, in db: OpaquePointer?) -> [HistoryEntry] {
         guard !words.isEmpty else { return [] }
-        let clause = words.indices.map { "(url LIKE ?\($0 + 1) ESCAPE '\\' OR title LIKE ?\($0 + 1) ESCAPE '\\')" }.joined(separator: " AND ")
+        let (clauses, patterns) = likes(words, from: 1), clause = clauses.joined(separator: " AND ")
         let sql = "SELECT url, title, visit_count, last_visit FROM visits WHERE \(clause) ORDER BY visit_count * 1.0 / (1 + (strftime('%s','now') - last_visit) / 604800.0) DESC LIMIT \(limit * 3)"
         return HistoryDatabase.query(db, sql) { statement in
-            for (i, word) in words.enumerated() { HistoryDatabase.bind(statement, Int32(i + 1), "%\(HistoryDatabase.escapeLike(word))%") }
+            for (i, pattern) in patterns.enumerated() { HistoryDatabase.bind(statement, Int32(i + 1), pattern) }
         }
+    }
+
+    /// A condition for each word, in the address or the title, and what its parameters hold, numbered from `first`.
+    /// SQLite's LIKE ignores case only in ASCII, so a word with other letters looks for its capitals in titles as well.
+    nonisolated static func likes(_ words: [String], from first: Int) -> (clauses: [String], patterns: [String]) {
+        var clauses: [String] = [], patterns: [String] = []
+        for word in words {
+            var forms = [word]
+            if !word.utf8.allSatisfy({ $0 < 0x80 }) {
+                for form in [word.prefix(1).uppercased() + word.dropFirst(), word.uppercased()] where !forms.contains(form) { forms.append(form) }
+            }
+            let number = first + patterns.count
+            let titles = forms.indices.map { "title LIKE ?\(number + $0) ESCAPE '\\'" }.joined(separator: " OR ")
+            clauses.append("(url LIKE ?\(number) ESCAPE '\\' OR \(titles))")
+            patterns += forms.map { "%\(HistoryDatabase.escapeLike($0))%" }
+        }
+        return (clauses, patterns)
     }
 
     /// Sites whose host starts with the typed text, for inline completion: the most used first, each with the page
@@ -471,7 +532,7 @@ final class HistoryStore {
         }
         guard let reader else { return database.sync { lookup($0) } }
         let ticket = reader.claim(asker)
-        await database.written()
+        guard await database.written() else { return await database.read(lookup) }
         return await reader.read(asker: asker, ticket: ticket, lookup) { $0 }
     }
 
@@ -514,21 +575,26 @@ final class HistoryStore {
         return results
     }
 
+    /// The most `items` gives.
+    nonisolated static let mostItems = 10_000
+
     /// Pages for an extension's `history.search`: the text in the address or title (every word, or anything when
-    /// empty), last visited in the range, newest first, each with its row's number as a stable ID.
-    func items(matching text: String, from start: Date?, to end: Date?, limit: Int) -> [(id: Int64, entry: HistoryEntry)] {
-        let words = text.lowercased().split(separator: " ").map(String.init).filter { !$0.isEmpty }
+    /// empty), last visited in the range, newest first, each with its row's number as a stable ID. Read off the main
+    /// thread: it can go through every page.
+    func items(matching text: String, from start: Date?, to end: Date?, limit: Int) async -> [(id: Int64, entry: HistoryEntry)] {
+        let words = Self.words(text)
         var clauses = ["last_visit >= ?1", "last_visit <= ?2"]
-        clauses += words.indices.map { "(url LIKE ?\($0 + 3) ESCAPE '\\' OR title LIKE ?\($0 + 3) ESCAPE '\\')" }
-        let sql = "SELECT rowid, url, title, visit_count, last_visit FROM visits WHERE \(clauses.joined(separator: " AND ")) ORDER BY last_visit DESC LIMIT \(max(1, min(limit, 10_000)))"
+        let (matching, patterns) = Self.likes(words, from: 3)
+        clauses += matching
+        let sql = "SELECT rowid, url, title, visit_count, last_visit FROM visits WHERE \(clauses.joined(separator: " AND ")) ORDER BY last_visit DESC LIMIT \(max(1, min(limit, Self.mostItems)))"
         let from = (start ?? .distantPast).timeIntervalSince1970, to = (end ?? .distantFuture).timeIntervalSince1970
-        return database.sync { db in
+        return await database.read { db in
             var statement: OpaquePointer?
             guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement else { return [] }
             defer { sqlite3_finalize(statement) }
             sqlite3_bind_double(statement, 1, from)
             sqlite3_bind_double(statement, 2, to)
-            for (i, word) in words.enumerated() { HistoryDatabase.bind(statement, Int32(i + 3), "%\(HistoryDatabase.escapeLike(word))%") }
+            for (i, pattern) in patterns.enumerated() { HistoryDatabase.bind(statement, Int32(i + 3), pattern) }
             var results: [(Int64, HistoryEntry)] = []
             while sqlite3_step(statement) == SQLITE_ROW {
                 guard let cURL = sqlite3_column_text(statement, 1), let url = URL(string: String(cString: cURL)) else { continue }
@@ -556,18 +622,18 @@ final class HistoryStore {
         }
     }
 
-    /// The pages visited most, weighed by how recent, for `topSites.get`.
-    func mostVisited(limit: Int) -> [HistoryEntry] {
-        database.sync { HistoryDatabase.query($0, "SELECT url, title, visit_count, last_visit FROM visits ORDER BY visit_count * 1.0 / (1 + (strftime('%s','now') - last_visit) / 604800.0) DESC LIMIT \(limit)") { _ in } }
+    /// The pages visited most, weighed by how recent, for `topSites.get`. Every page is scored, so off the main thread.
+    func mostVisited(limit: Int) async -> [HistoryEntry] {
+        await database.read { HistoryDatabase.query($0, "SELECT url, title, visit_count, last_visit FROM visits ORDER BY visit_count * 1.0 / (1 + (strftime('%s','now') - last_visit) / 604800.0) DESC LIMIT \(limit)") { _ in } }
     }
 
     /// Takes out what was last visited between two times, for `history.deleteRange`.
     func remove(from start: Date, to end: Date) -> HistoryRemoval {
         let from = start.timeIntervalSince1970, to = end.timeIntervalSince1970
-        let visits = database.sync { db in
-            HistoryDatabase.select(db, "last_visit >= ?1 AND last_visit <= ?2") { sqlite3_bind_double($0, 1, from); sqlite3_bind_double($0, 2, to) }
-        }
-        return visits.isEmpty ? HistoryRemoval(visits: [], archive: [], pdfPlaces: [:], icons: nil) : remove(visits.map(\.url))
+        let taken = database.take(.between(from, to))
+        // Memory alone doesn't say which of the file's pages are in the range, so the backups go by the range too.
+        if taken.fromFile != nil { scrubBackups("DELETE FROM visits WHERE last_visit >= \(from) AND last_visit <= \(to)") }
+        return removal(of: taken.visits.map(\.url), taken)
     }
 
     /// Pages last visited since `start`, newest first, read off the main thread: for the History menu.
@@ -620,17 +686,36 @@ nonisolated final class HistoryDatabase: @unchecked Sendable {
     private var retryAttempts = 0
     private var toldUser = false
 
+    /// What was done while the file was only in memory, in order, to do again on the file once it opens.
     private enum PendingWrite {
         case visit(url: String, host: String, title: String, count: Int32, when: Double)
         case title(String, url: String)
-        case restored(ImportRow)
+        case removed(Pages, Taken)
+        case putBack(Taken)
 
-        var url: String {
+        var isRemoval: Bool { if case .removed = self { true } else { false } }
+    }
+
+    /// Which pages a removal takes.
+    enum Pages: Sendable {
+        case all, since(Double), between(Double, Double), addresses([String]), site(String)
+
+        /// Each a condition on a row (nil: every row) and what it's bound to.
+        fileprivate var conditions: [(sql: String?, bind: (OpaquePointer) -> Void)] {
             switch self {
-            case .visit(let url, _, _, _, _), .title(_, let url): url
-            case .restored(let row): row.url
+            case .all: [(nil, { _ in })]
+            case .since(let start): [("last_visit >= ?1", { sqlite3_bind_double($0, 1, start) })]
+            case .between(let start, let end): [("last_visit >= ?1 AND last_visit <= ?2", { sqlite3_bind_double($0, 1, start); sqlite3_bind_double($0, 2, end) })]
+            case .addresses(let urls): urls.map { url in ("url = ?1", { HistoryDatabase.bind($0, 1, url) }) }
+            case .site(let host): [("host = ?1", { HistoryDatabase.bind($0, 1, host) })]
             }
         }
+    }
+
+    /// What a removal made while the file was only in memory took from it once it opened, for ⌘Z.
+    final class Taken: @unchecked Sendable {
+        // Only touched on `queue`.
+        fileprivate var visits: [HistoryEntry] = []
     }
 
     init(path: String, busyWaits: [TimeInterval] = [0.25, 0.5, 1], busyTimeout: Int32 = 2000,
@@ -648,17 +733,29 @@ nonisolated final class HistoryDatabase: @unchecked Sendable {
     /// Whether the file is still closed and every page is only in memory. Read on `queue`.
     var isOnlyInMemory: Bool { fallback }
 
-    /// Pages taken out while the file is only in memory aren't written to it when it opens; nil takes them all. On `queue`.
-    func forgetPending(_ urls: Set<String>?) {
-        guard fallback else { return }
-        guard let urls else { return pending.removeAll() }
-        pending.removeAll { urls.contains($0.url) }
+    /// Whether pages taken out while the file is only in memory are still in it. Read on `queue`.
+    private var hasRemovalsWaiting: Bool { pending.contains(where: \.isRemoval) }
+
+    /// Takes pages out, giving back what they were. While the file is only in memory they go from it when it opens,
+    /// and `fromFile` has them then.
+    func take(_ pages: Pages) -> (visits: [HistoryEntry], fromFile: Taken?) {
+        sync { db in
+            let visits = Self.take(pages, from: db).visits
+            guard fallback else { return (visits, nil) }
+            let taken = Taken()
+            pending.append(.removed(pages, taken))
+            return (visits, taken)
+        }
     }
 
-    /// Pages ⌘Z put back while the file is only in memory, to write when it opens. On `queue`.
-    func keepPending(_ rows: [ImportRow]) {
-        guard fallback else { return }
-        pending += rows.map(PendingWrite.restored)
+    /// ⌘Z on a removal made while the file was only in memory: the pages it took from the file, or nil while the file
+    /// is still closed, which gets them back when it opens.
+    func putBack(_ taken: Taken) -> [HistoryEntry]? {
+        sync { _ in
+            guard fallback else { return taken.visits }
+            pending.append(.putBack(taken))
+            return nil
+        }
     }
 
     /// Done on the queue, in order, without waiting for it.
@@ -693,16 +790,26 @@ nonisolated final class HistoryDatabase: @unchecked Sendable {
 
     /// Done on the queue, after what's already there, without the caller's thread waiting.
     func read<T: Sendable>(_ work: @escaping @Sendable (OpaquePointer?) -> T) async -> T {
-        await withCheckedContinuation { (done: CheckedContinuation<T, Never>) in queue.async { done.resume(returning: work(self.db)) } }
+        // Something on screen waits for it, so it doesn't run at the queue's own low priority.
+        await withCheckedContinuation { (done: CheckedContinuation<T, Never>) in
+            queue.async(qos: .userInitiated, flags: .enforceQoS) { done.resume(returning: work(self.db)) }
+        }
     }
 
-    /// Once everything sent before has been done.
-    func written() async {
-        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in queue.async { done.resume() } }
+    /// Once everything sent before has been done. False while the file still has pages taken out of History: only the
+    /// connection in memory answers without them.
+    func written() async -> Bool {
+        await withCheckedContinuation { (done: CheckedContinuation<Bool, Never>) in queue.async { done.resume(returning: !self.hasRemovalsWaiting) } }
     }
 
-    /// Waits for everything sent so far.
-    func finishWriting() { queue.sync {} }
+    /// Waits for everything sent so far. For quitting: a file that still has pages taken out of History is tried once more.
+    func finishWriting() {
+        queue.sync {
+            guard hasRemovalsWaiting else { return }
+            let (candidate, result) = Self.openFile(path, busyTimeout: min(busyTimeout, 500))
+            retryFinished(candidate, result)
+        }
+    }
 
     /// Opens the file. A damaged one (a disk error, a half-copied restore) would leave history off for good, silently:
     /// it's set aside, named for when, and history starts afresh. A file that's only busy, or can't be opened for
@@ -778,7 +885,7 @@ nonisolated final class HistoryDatabase: @unchecked Sendable {
         retryFailed()
     }
 
-    /// Opens the file and puts the pages visited meanwhile into it; if that can't be done, stays in memory.
+    /// Opens the file and does what was done meanwhile on it; if that can't be done, stays in memory.
     private func adopt(_ candidate: OpaquePointer) {
         guard applyPending(to: candidate) else {
             Self.close(candidate)
@@ -788,13 +895,16 @@ nonisolated final class HistoryDatabase: @unchecked Sendable {
         closeFile()
         db = candidate
         fallback = false
+        // As after any clearing, the log the deleted rows passed through goes too.
+        if hasRemovalsWaiting { Self.exec(db, "PRAGMA wal_checkpoint(TRUNCATE)") }
         pending.removeAll()
         retryAttempts = 0
     }
 
     private func applyPending(to db: OpaquePointer) -> Bool {
         guard !pending.isEmpty else { return true }
-        guard sqlite3_exec(db, "BEGIN", nil, nil, nil) == SQLITE_OK else { return false }
+        // The lock is taken up front: SQLite waits for it here, but not once a removal has started by reading.
+        guard sqlite3_exec(db, "BEGIN IMMEDIATE", nil, nil, nil) == SQLITE_OK else { return false }
         for write in pending {
             let done: Bool
             switch write {
@@ -802,14 +912,15 @@ nonisolated final class HistoryDatabase: @unchecked Sendable {
                 done = Self.insertVisit(db, url: url, host: host, title: title, count: count, when: when)
             case .title(let title, let url):
                 done = Self.updateTitle(db, title: title, url: url)
-            case .restored(let row):
-                done = Self.run(db, Self.importStatement) { statement in
-                    Self.bind(statement, 1, row.url)
-                    Self.bind(statement, 2, row.host)
-                    Self.bind(statement, 3, row.title)
-                    sqlite3_bind_int(statement, 4, row.count)
-                    sqlite3_bind_double(statement, 5, row.when)
-                }
+            case .removed(let pages, let taken):
+                let (visits, removed) = Self.take(pages, from: db)
+                taken.visits = visits
+                done = removed
+            case .putBack(let taken):
+                done = Self.insert(taken.visits.map { visit in
+                    (url: visit.url.absoluteString, host: HistoryStore.normalizedHost(visit.url), title: visit.title,
+                     count: Int32(clamping: visit.visitCount), when: visit.lastVisit.timeIntervalSince1970)
+                }, into: db)
             }
             guard done else {
                 Self.exec(db, "ROLLBACK")
@@ -957,6 +1068,16 @@ nonisolated final class HistoryDatabase: @unchecked Sendable {
         query(db, "SELECT url, title, visit_count, last_visit FROM visits" + (condition.map { " WHERE " + $0 } ?? ""), bind: bind)
     }
 
+    /// Takes pages out: what they were, and whether every one could be deleted.
+    private static func take(_ pages: Pages, from db: OpaquePointer?) -> (visits: [HistoryEntry], done: Bool) {
+        var visits: [HistoryEntry] = [], done = true
+        for condition in pages.conditions {
+            visits += select(db, condition.sql, bind: condition.bind)
+            if !run(db, "DELETE FROM visits" + (condition.sql.map { " WHERE " + $0 } ?? ""), bind: condition.bind) { done = false }
+        }
+        return (visits, done)
+    }
+
     /// An imported page: one already here keeps the larger count, not the sum.
     private static let importStatement = """
     INSERT INTO visits (url, host, title, visit_count, last_visit) VALUES (?1, ?2, ?3, ?4, ?5)
@@ -969,28 +1090,31 @@ nonisolated final class HistoryDatabase: @unchecked Sendable {
     /// reports zero imported, so a summary never says more came over than the file holds.
     static func importRows(_ rows: [ImportRow], into db: OpaquePointer?) -> HistoryImport {
         guard !rows.isEmpty else { return HistoryImport() }
-        var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(db, importStatement, -1, &statement, nil) == SQLITE_OK, let statement else {
-            return HistoryImport(failed: true)
-        }
-        defer { sqlite3_finalize(statement) }
         guard sqlite3_exec(db, "BEGIN", nil, nil, nil) == SQLITE_OK else {
             return HistoryImport(failed: true)
         }
         let before = pageCount(db)
+        guard insert(rows, into: db), sqlite3_exec(db, "COMMIT", nil, nil, nil) == SQLITE_OK else {
+            return rollbackImport(db)
+        }
+        return HistoryImport(imported: max(0, pageCount(db) - before))
+    }
+
+    /// Every row with one statement; false at the first that can't be written.
+    private static func insert(_ rows: [ImportRow], into db: OpaquePointer?) -> Bool {
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, importStatement, -1, &statement, nil) == SQLITE_OK, let statement else { return false }
+        defer { sqlite3_finalize(statement) }
         for row in rows {
-            guard sqlite3_reset(statement) == SQLITE_OK else { return rollbackImport(db) }
+            guard sqlite3_reset(statement) == SQLITE_OK else { return false }
             bind(statement, 1, row.url)
             bind(statement, 2, row.host)
             bind(statement, 3, row.title)
             sqlite3_bind_int(statement, 4, row.count)
             sqlite3_bind_double(statement, 5, row.when)
-            guard sqlite3_step(statement) == SQLITE_DONE else { return rollbackImport(db) }
+            guard sqlite3_step(statement) == SQLITE_DONE else { return false }
         }
-        guard sqlite3_exec(db, "COMMIT", nil, nil, nil) == SQLITE_OK else {
-            return rollbackImport(db)
-        }
-        return HistoryImport(imported: max(0, pageCount(db) - before))
+        return true
     }
 
     private static func rollbackImport(_ db: OpaquePointer?) -> HistoryImport {

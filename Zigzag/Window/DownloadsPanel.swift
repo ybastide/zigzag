@@ -59,7 +59,7 @@ final class DownloadRowView: InteractiveView, NSDraggingSource {
     private var fileMissing = false
     private var isFresh: Bool {
         guard isNewest, let item, item.state == .finished, !fileMissing else { return false }
-        return Date().timeIntervalSince(item.started) < 5 * 60
+        return Date().timeIntervalSince(item.arrived) < 5 * 60
     }
 
     override init(frame: NSRect) {
@@ -104,7 +104,8 @@ final class DownloadRowView: InteractiveView, NSDraggingSource {
     }
 
     func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
-        context == .outsideApplication ? [.copy, .link, .generic] : []
+        // Onto a page in Zigzag too, as a file from Finder goes.
+        context == .outsideApplication ? [.copy, .link, .generic] : .copy
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -208,6 +209,7 @@ final class DownloadRowView: InteractiveView, NSDraggingSource {
     func configure(_ item: DownloadItem) {
         self.item = item
         fileMissing = item.fileIsMissing
+        let missingDisk = item.missingDisk
         name.stringValue = item.filename
         let formatter = ByteCountFormatter()
         formatter.countStyle = .file
@@ -234,6 +236,7 @@ final class DownloadRowView: InteractiveView, NSDraggingSource {
             let total = formatter.string(fromByteCount: item.totalBytes)
             status.stringValue = item.totalBytes > 0 ? String(localized: "Paused, \(done) of \(total)", comment: "Under a download's name in the downloads panel: a paused download, and how much of it has come, like 3.7 MB of 9 MB.")
                                                      : String(localized: "Paused", comment: "Under a download's name in the downloads panel: the download is paused.")
+            if let missingDisk { status.stringValue = missingDisk }
             actionButton.symbol = "xmark"
             actionButton.toolTip = String(localized: "Cancel", comment: "Tooltip of a download's button in the downloads panel: stops the download.")
             pauseButton.symbol = "play"
@@ -276,7 +279,8 @@ final class DownloadRowView: InteractiveView, NSDraggingSource {
             actionButton.symbol = canRetry ? "arrow.clockwise" : "xmark"
             actionButton.toolTip = canRetry ? String(localized: "Try Again", comment: "Tooltip of a download's button in the downloads panel: downloads the file again.") : String(localized: "Remove", comment: "Tooltip of a download's button in the downloads panel: takes the download off the list.")
         }
-        bar.isHidden = item.state != .downloading && item.state != .paused
+        // Without its disk the row has a sentence instead, which may need the room to wrap.
+        bar.isHidden = (item.state != .downloading && item.state != .paused) || missingDisk != nil
         stateDidChange(animated: false)
         pauseButton.isHidden = !(item.state == .paused || DownloadManager.shared.canPause(item))
         // A paused bar is quiet, so it reads as stopped.
@@ -437,6 +441,10 @@ enum DownloadsPanel {
     static var isOpen: Bool { current?.superview != nil }
     static func isOpen(in window: NSWindow?) -> Bool { isOpen && current?.window === window }
     static func closeCurrent() { current?.close() }
+    /// Keeps the one open in `window` above its button as the window is laid out again.
+    static func reposition(in window: NSWindow?) { if isOpen(in: window) { current?.followLayout() } }
+    /// Closes it if the button it hangs from is one of `view`'s.
+    static func closeCurrent(hangingFrom view: NSView) { if let current, current.hangs(from: view) { current.close() } }
 
     /// Opened by a download landing in the button, or by one finishing: it goes away by itself a while after that
     /// download is done, unless you're using it; a click elsewhere closes it sooner, as always.
@@ -464,7 +472,7 @@ enum DownloadsPanel {
 
     static func show(from anchor: NSView, in controller: BrowserWindowController, arrival: FloatingPanelView.Arrival = .pop) {
         // Open here: the click closes it. Left open in another window, it goes, and this window's opens.
-        if let current {
+        if let current, !current.dismissing {
             let here = current.window === controller.window
             current.close()
             if here { return }
@@ -478,7 +486,7 @@ enum DownloadsPanel {
     /// The same panel over the edge sidebar's lane, in the panel's own window, not the browser window behind it.
     static func show(from anchor: NSView, in controller: BrowserWindowController, host: NSView, lane: NSRect,
                      receding: [NSView]) {
-        if let current {
+        if let current, !current.dismissing {
             let here = current.window === host.window
             current.close()
             if here { return }
@@ -511,6 +519,11 @@ final class DownloadsPanelView: FloatingPanelView {
     /// How long a download counts as recent: opened yourself, the panel lists these and the ones under way.
     static let recentAge: TimeInterval = 60 * 60
 
+    /// The one that just came in, however long it took: the last to be done, not the last begun.
+    static func newest(of all: [DownloadItem]) -> DownloadItem? {
+        all.filter { $0.state == .finished }.reduce(nil) { best, item in best.map { $0.arrived >= item.arrived } == true ? best : item }
+    }
+
     /// What the panel lists, newest first, and whether Show All Downloads offers more (#586). Opened on a download:
     /// that one and any still coming in. Opened yourself: the recent ones and any under way or paused, at most
     /// `recentCount`, or the newest alone when none is recent. Show All Downloads: the newest `room`.
@@ -522,7 +535,7 @@ final class DownloadsPanelView: FloatingPanelView {
         } else if let focused {
             items = all.filter { $0 === focused || $0.state == .downloading || $0.state == .paused }
         } else {
-            let recent = all.filter { [.downloading, .paused].contains($0.state) || now.timeIntervalSince($0.started) < recentAge }
+            let recent = all.filter { [.downloading, .paused].contains($0.state) || now.timeIntervalSince($0.arrived) < recentAge }
             items = recent.isEmpty ? Array(all.prefix(1)) : Array(recent.prefix(recentCount))
         }
         return (items, all.count > items.count)
@@ -551,6 +564,7 @@ final class DownloadsPanelView: FloatingPanelView {
     /// temporary folder as it likes, so the rows ask again rather than waiting for the panel to be reopened.
     private var activationObserver: NSObjectProtocol?
     private weak var anchor: NSView?
+    fileprivate func hangs(from view: NSView) -> Bool { anchor?.isDescendant(of: view) == true }
     /// In the edge panel: the view it sits in and the lane it takes there.
     private weak var host: NSView?
     private var hostLane: NSRect?
@@ -714,8 +728,13 @@ final class DownloadsPanelView: FloatingPanelView {
     private weak var watched: DownloadItem?
     /// Clicked inside: it's being used, so it stays until you click away.
     private var touched = false
+    /// The close that's counting down: the shown download's alone, never an earlier one's.
+    private var closing: DispatchWorkItem?
+    /// How long it stays once its download is done.
+    static var staysFor: TimeInterval = 6
 
     fileprivate func closeWhenDone(_ item: DownloadItem) {
+        closing?.cancel()
         watched = item
         checkWatched()
     }
@@ -736,10 +755,13 @@ final class DownloadsPanelView: FloatingPanelView {
 
     /// Six seconds after the download is done, if nobody has reached for it; with the pointer on it, it waits.
     private func closeLater() {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in
+        closing?.cancel()
+        let work = DispatchWorkItem { [weak self] in
             guard let self, self.superview != nil, !self.touched else { return }
             if self.isPointerInside { self.closeLater() } else { self.close() }
         }
+        closing = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + Self.staysFor, execute: work)
     }
 
     private var isPointerInside: Bool {
@@ -747,7 +769,15 @@ final class DownloadsPanelView: FloatingPanelView {
         return bounds.contains(convert(window.mouseLocationOutsideOfEventStream, from: nil))
     }
 
+    /// The window changed size: it stays above its button, there at once.
+    fileprivate func followLayout() {
+        guard superview != nil, !dismissing, host == nil, let place = placement(), place != frame else { return }
+        frame = place
+        needsLayout = true
+    }
+
     func close() {
+        closing?.cancel()
         if let monitor { TouchPress.removeMonitor(monitor) }
         monitor = nil
         if let activationObserver { NotificationCenter.default.removeObserver(activationObserver) }
@@ -782,7 +812,7 @@ final class DownloadsPanelView: FloatingPanelView {
         rows = items.map { item in kept.first { $0.item === item } ?? makeRow() }
         let arriving = rows.filter { row in !kept.contains { $0 === row } }
         let leaving = kept.filter { row in !rows.contains { $0 === row } }
-        let newest = all.first { $0.state == .finished }
+        let newest = Self.newest(of: all)
         for (row, item) in zip(rows, items) {
             row.isNewest = item === newest
             row.configure(item)
@@ -849,21 +879,23 @@ final class DownloadsPanelView: FloatingPanelView {
                 DownloadManager.shared.open(item)
             }
         }
-        row.onAction = { [weak row] in
+        row.onAction = { [weak self, weak row] in
             guard let item = row?.item else { return }
+            // The browser window, also when the panel is in the edge sidebar's own.
+            let window = self?.controller?.window
             switch item.state {
             case .downloading, .paused: DownloadManager.shared.cancel(item)
             case .finished, .handedOff:
                 // A handed-off link has no file: its button is hidden and does nothing (#699).
                 guard item.destination != nil else { return }
                 if item.fileIsMissing {
-                    if !DownloadManager.shared.downloadAgain(item) { DownloadManager.shared.remove(item) }
+                    if !DownloadManager.shared.downloadAgain(item, in: window) { DownloadManager.shared.remove(item) }
                 } else {
                     DownloadManager.shared.reveal(item)
                 }
             default:
                 // Fetched on the download's own data store, so a private one never uses your cookies.
-                if !DownloadManager.shared.retry(item) { DownloadManager.shared.remove(item) }
+                if !DownloadManager.shared.retry(item, in: window) { DownloadManager.shared.remove(item) }
             }
         }
         row.pauseButton.onClick = { [weak row] _ in

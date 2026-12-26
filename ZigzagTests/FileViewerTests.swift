@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import os
 import Testing
+import UniformTypeIdentifiers
 import WebKit
 @testable import Zigzag
 
@@ -9,6 +10,16 @@ import WebKit
 /// files: what the HTML holds, what it leaves out, and the page in a real tab.
 @MainActor
 struct FileViewerTests {
+    /// ⌘O offers every kind of file a tab can show.
+    @Test func openFileOffersEveryKindATabShows() {
+        for name in ["html", "xhtml", "pdf", "png", "svg", "webarchive", "md", "txt", "log", "json", "jsonl", "geojson", "csv", "tsv", "docx", "xlsx", "pptx",
+                     "pages", "numbers", "key", "rtf", "yaml", "toml", "go", "rs", "swift", "py", "mp4", "mp3"] {
+            let type = UTType(filenameExtension: name)
+            #expect(type.map { type in FilePages.openableTypes.contains { type.conforms(to: $0) } } == true, "\(name): \(String(describing: type))")
+        }
+        #expect(!FilePages.openableTypes.contains { UTType.zip.conforms(to: $0) || UTType.application.conforms(to: $0) })
+    }
+
     private let fileBase = URL(fileURLWithPath: "/tmp/notes/main.swift")
 
     /// The lines, without their numbers.
@@ -63,13 +74,15 @@ struct FileViewerTests {
         try wordDocument().write(to: docx)
         let xlsx = folder.appendingPathComponent("Budget.xlsx")
         try spreadsheet(in: folder).write(to: xlsx)
+        let linked = folder.appendingPathComponent("Linked.docx")
+        try FileManager.default.createSymbolicLink(at: linked, withDestinationURL: docx)
         let broken = folder.appendingPathComponent("Broken.pptx")
         try Data("not a deck".utf8).write(to: broken)
         let window = NSWindow(contentRect: NSRect(x: -6000, y: 200, width: 900, height: 640), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         defer { window.close() }
         window.orderFrontRegardless()
-        for file in [pptx, docx, xlsx, broken] {
+        for file in [pptx, docx, xlsx, linked, broken] {
             let viewer = QuickLookViewerView(source: file, name: file.lastPathComponent, isPrivate: true)
             viewer.frame = NSRect(x: 0, y: 0, width: 900, height: 640)
             window.contentView = viewer
@@ -133,7 +146,7 @@ struct FileViewerTests {
             #expect(await viewer.debugDownloadBytes() == document)
             let copy = try #require(viewer.file)
             #expect(copy.lastPathComponent == name)
-            #expect(copy.path.hasPrefix(QuickLookPage.copies.resolvingSymlinksInPath().path) || copy.path.hasPrefix(QuickLookPage.copies.path))
+            #expect(copy.path.hasPrefix(DocumentCopies.shared.folder.path))
             #expect(try Data(contentsOf: copy) == document)
             // Marked as from the web, as a download is.
             #expect((try copy.resourceValues(forKeys: [.quarantinePropertiesKey])).quarantineProperties != nil)
@@ -143,6 +156,173 @@ struct FileViewerTests {
             for _ in 0..<100 where tab.quickLookViewer != nil { try await Task.sleep(for: .milliseconds(50)) }
             #expect(tab.quickLookViewer == nil)
             #expect(!FileManager.default.fileExists(atPath: copy.path))
+        }
+    }
+
+    /// A private window's copies are in a folder every launch empties; none is left when Zigzag quits.
+    @Test func webDocumentsLeaveNoCopyBehind() async throws {
+        let folder = try scratch()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        func there(_ url: URL) -> Bool { FileManager.default.fileExists(atPath: url.path) }
+        let copies = DocumentCopies(folder: folder.appendingPathComponent("Any", isDirectory: true), privateFolder: folder.appendingPathComponent("Private", isDirectory: true))
+        let bytes = Data("words".utf8)
+        func age(_ copy: URL) throws {
+            try FileManager.default.setAttributes([.creationDate: Date().addingTimeInterval(-2 * 86_400)], ofItemAtPath: copy.deletingLastPathComponent().path)
+        }
+        let shown = try #require(copies.write(bytes, named: "a.docx", isPrivate: false))
+        // Open for two days, it stays as other documents come and go.
+        try age(shown)
+        let secret = try #require(copies.write(bytes, named: "b.docx", isPrivate: true))
+        let left = try #require(copies.write(bytes, named: "c.docx", isPrivate: true))
+        #expect(shown.path.hasPrefix(copies.folder.path) && secret.path.hasPrefix(copies.privateFolder.path))
+        #expect(try Data(contentsOf: secret) == bytes)
+        #expect(try FileManager.default.attributesOfItem(atPath: copies.privateFolder.path)[.posixPermissions] as? Int == 0o700)
+        // A tab leaves one, then Zigzag quits.
+        copies.remove(left)
+        #expect(!there(left.deletingLastPathComponent()) && there(shown) && there(secret))
+        copies.removeAll()
+        #expect(!there(shown.deletingLastPathComponent()) && !there(secret.deletingLastPathComponent()))
+        // Left by a crash: the private one goes at launch, another only once it's a day old.
+        let crashed = DocumentCopies(folder: copies.folder, privateFolder: copies.privateFolder)
+        let fresh = try #require(crashed.write(bytes, named: "d.docx", isPrivate: false))
+        let old = try #require(crashed.write(bytes, named: "e.docx", isPrivate: false))
+        let hidden = try #require(crashed.write(bytes, named: "f.docx", isPrivate: true))
+        try age(old)
+        copies.cleanUpAtLaunch()
+        #expect(there(fresh) && !there(old) && !there(hidden))
+
+        // A private tab's document goes to the private folder, and with the tab.
+        let document = try wordDocument()
+        let server = try LocalPageServer { _, _ in
+            .init(headers: ["Content-Type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"], body: document)
+        }
+        let site = try await server.start()
+        defer { server.stop() }
+        let tab = Tab(url: nil, spaceID: UUID())
+        tab.privateStore = .nonPersistent()
+        defer { tab.close() }
+        tab.load(site.appendingPathComponent("statement.docx"))
+        let viewer = try await previewing(in: tab)
+        let copy = try #require(viewer.file)
+        #expect(copy.path.hasPrefix(DocumentCopies.shared.privateFolder.path))
+        tab.close()
+        #expect(!there(copy))
+    }
+
+    /// Reload, and going to the same document again, read it from disk once more, at the zoom it had.
+    @Test func aReloadShowsADocumentAsItIsNow() async throws {
+        let folder = try scratch()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("Report.docx")
+        try wordDocument().write(to: file)
+        let tab = Tab(url: nil, spaceID: UUID())
+        defer { tab.close() }
+        tab.load(file)
+        var viewer = try await previewing(in: tab)
+        viewer.setZoom(1.5)
+        let ways: [(String, @MainActor () -> Void)] = [("Reload", { tab.reload() }), ("Reload from origin", { tab.reloadFromOrigin() }), ("Opened again", { tab.load(file) })]
+        for (name, again) in ways {
+            try wordDocument(name).write(to: file)
+            again()
+            let next = try await previewing(in: tab)
+            #expect(next !== viewer, "\(name)")
+            #expect(viewer.preview == nil && viewer.file == nil, "\(name)")
+            #expect(next.file == file && next.zoom == 1.5, "\(name)")
+            #expect(tab.shownURL == file, "\(name)")
+            viewer = next
+        }
+        // Read once for each: its page arriving under it changes nothing.
+        let page = tab.ensureWebView()
+        for _ in 0..<100 where page.isLoading { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(tab.quickLookViewer === viewer)
+    }
+
+    @Test func aReloadFetchesAWebDocumentAgain() async throws {
+        nonisolated final class Count: @unchecked Sendable { var asked = 0 }
+        let count = Count()
+        let document = try wordDocument()
+        let server = try LocalPageServer { _, path in
+            guard path == "/report.docx" else { return .init(status: "404 Not Found", body: Data()) }
+            count.asked += 1
+            // WebKit's request gets the document; the viewer's own fetch fails the first time.
+            if count.asked == 2 { return .init(status: "503 Service Unavailable", body: Data()) }
+            return .init(headers: ["Content-Type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"], body: document)
+        }
+        let site = try await server.start()
+        defer { server.stop() }
+        let address = site.appendingPathComponent("report.docx")
+        let tab = Tab(url: nil, spaceID: UUID())
+        defer { tab.close() }
+        // Its web view first, so WebKit asks for the address once.
+        tab.ensureWebView()
+        tab.load(address)
+        for _ in 0..<200 where tab.quickLookViewer?.showsMessage != true { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(tab.quickLookViewer?.showsMessage == true)
+        #expect(count.asked == 2)
+        tab.reload()
+        let viewer = try await previewing(in: tab)
+        #expect(!viewer.showsMessage)
+        #expect(await viewer.debugDownloadBytes() == document)
+        #expect(tab.shownURL == address)
+        #expect(count.asked == 3)
+    }
+
+    /// Signed out since, or the document gone from its site: Reload shows the page it sends, in a tab a page opened too.
+    @Test func aReloadShowsWhatTheSiteSendsInPlaceOfADocument() async throws {
+        let document = try wordDocument()
+        // The status the document is answered with.
+        let status = OSAllocatedUnfairLock(initialState: "200 OK")
+        // How often the picky address was asked: it sends WebKit the document and the viewer a page.
+        let asked = OSAllocatedUnfairLock(initialState: 0)
+        let word = ["Content-Type": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"]
+        let server = try LocalPageServer { _, path in
+            switch path {
+            case "/report.docx":
+                switch status.withLock({ $0 }) {
+                case "200 OK": return .init(headers: word, body: document)
+                case "302 Found": return .init(status: "302 Found", headers: ["Location": "/signin"])
+                case let error: return .init(status: error, body: Data("<title>Gone</title>".utf8))
+                }
+            case "/signin": return .html("<title>Sign in</title>")
+            case "/picky.docx":
+                let turn = asked.withLock { $0 += 1; return $0 }
+                return [1, 4].contains(turn) ? .init(headers: word, body: document) : .html("<title>Sign in</title>")
+            default: return .init(status: "404 Not Found", body: Data())
+            }
+        }
+        let site = try await server.start()
+        defer { server.stop() }
+        let opener = Tab(url: nil, spaceID: UUID())
+        defer { opener.close() }
+        for (byPage, later, title, path) in [(false, "302 Found", "Sign in", "signin"), (true, "302 Found", "Sign in", "signin"), (false, "410 Gone", "Gone", "report.docx")] {
+            let tab = Tab(url: nil, spaceID: UUID(), configuration: byPage ? opener.ensureWebView().configuration : nil)
+            defer { tab.close() }
+            // Its web view first, so WebKit asks for each address once.
+            let page = tab.ensureWebView()
+            status.withLock { $0 = "200 OK" }
+            tab.load(site.appendingPathComponent("report.docx"))
+            let viewer = try await previewing(in: tab)
+            let copy = try #require(viewer.file)
+            status.withLock { $0 = later }
+            tab.reload()
+            for _ in 0..<200 where page.isLoading || page.title != title || tab.quickLookViewer != nil { try await Task.sleep(for: .milliseconds(50)) }
+            #expect(page.title == title, "\(byPage)")
+            #expect(tab.quickLookViewer == nil && tab.shownURL == site.appendingPathComponent(path), "\(byPage) \(later)")
+            #expect(!FileManager.default.fileExists(atPath: copy.path))
+
+            // A page sent to the viewer isn't taken as the document, and Reload asks for it only once more.
+            asked.withLock { $0 = 0 }
+            let picky = site.appendingPathComponent("picky.docx")
+            tab.load(picky)
+            for _ in 0..<200 where tab.quickLookViewer?.showsMessage != true { try await Task.sleep(for: .milliseconds(50)) }
+            #expect(tab.quickLookViewer?.showsMessage == true && tab.quickLookViewer?.file == nil, "\(byPage)")
+            #expect(asked.withLock({ $0 }) == 2, "\(byPage)")
+            tab.reload()
+            for _ in 0..<200 where asked.withLock({ $0 }) < 5 || tab.quickLookViewer?.showsMessage != true { try await Task.sleep(for: .milliseconds(50)) }
+            try await Task.sleep(for: .milliseconds(500))
+            let state = "\(byPage): \(tab.shownURL?.path ?? "-"), page \(page.url?.path ?? "-") \(page.title ?? "-") loading \(page.isLoading), viewer \(tab.quickLookViewer != nil) \(tab.quickLookViewer?.file?.lastPathComponent ?? "-")"
+            #expect(tab.quickLookViewer?.showsMessage == true && tab.shownURL == picky, "\(state)")
+            #expect(asked.withLock({ $0 }) == 5, "\(state)")
         }
     }
 
@@ -167,6 +347,8 @@ struct FileViewerTests {
         let big = HTTPURLResponse(url: URL(string: "https://example.com/big.docx")!, statusCode: 200, httpVersion: "HTTP/1.1",
                                   headerFields: ["Content-Type": docx, "Content-Length": String(QuickLookPage.maxBytes + 1)])!
         #expect(QuickLookPage.shows(big, isGet: true) == nil)
+        #expect(QuickLookPage.isWebPage(type: "text/html") && QuickLookPage.isWebPage(type: "application/xhtml+xml"))
+        #expect(!QuickLookPage.isWebPage(type: docx) && !QuickLookPage.isWebPage(type: "application/octet-stream") && !QuickLookPage.isWebPage(type: nil))
         // On your Mac, by name.
         #expect(QuickLookPage.showsFile(URL(fileURLWithPath: "/tmp/a.PAGES")))
         #expect(QuickLookPage.showsFile(URL(fileURLWithPath: "/tmp/a.numbers", isDirectory: true)))
@@ -243,6 +425,146 @@ struct FileViewerTests {
         #expect(archive.source.resolvingSymlinksInPath() == folder.appendingPathComponent("d.zip").resolvingSymlinksInPath())
     }
 
+    /// ⌘-click on a row opens it in a tab of its own: a file by its address, a folder's list and a file nothing in a
+    /// tab shows by Zigzag's. A column's heading still sorts the list (#1057).
+    @Test func aCommandClickInAFolderOpensATab() async throws {
+        let folder = try scratch()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try Data("a".utf8).write(to: folder.appendingPathComponent("a.txt"))
+        try Data([0x50, 0x4B, 0x05, 0x06] + [UInt8](repeating: 0, count: 18)).write(to: folder.appendingPathComponent("d.zip"))
+        try FileManager.default.createDirectory(at: folder.appendingPathComponent("Sub", isDirectory: true), withIntermediateDirectories: false)
+        let host = LinkRecordingHost()
+        let tab = Tab(url: nil, spaceID: UUID())
+        tab.host = host
+        defer { tab.close() }
+        tab.load(folder)
+        let page = try await listing(in: tab, folder: folder)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        page.frame = NSRect(x: 0, y: 0, width: 900, height: 600)
+        window.contentView?.addSubview(page)
+        for _ in 0..<100 where try await ask(page, "innerWidth") as? Int != 900 { try await Task.sleep(for: .milliseconds(50)) }
+
+        func click(_ element: String, _ flags: NSEvent.ModifierFlags) async throws {
+            let found = try await ask(page, "(() => { const r = \(element).getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()")
+            let middle = try #require(found as? [Double])
+            window.makeFirstResponder(page)
+            let point = page.convert(NSPoint(x: middle[0], y: page.isFlipped ? middle[1] : page.bounds.height - middle[1]), to: nil)
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                let event = try #require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
+                                                            windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+                if type == .leftMouseDown { page.mouseDown(with: event) } else { page.mouseUp(with: event) }
+            }
+        }
+        let rows: [(String, NSEvent.ModifierFlags)] = [("a.txt", .command), ("d.zip", .command), ("Sub", [.command, .shift])]
+        for (row, flags) in rows {
+            let opened = host.opened.count
+            try await click("[...document.querySelectorAll('.row')].find(r => r.textContent.includes('\(row)'))", flags)
+            for _ in 0..<100 where host.opened.count == opened { try await Task.sleep(for: .milliseconds(50)) }
+        }
+        try #require(host.opened.count == 3)
+        #expect(host.opened.map(\.disposition) == [.backgroundTab, .backgroundTab, .foregroundTab])
+        #expect(host.opened.map(\.sender) == [.page, .zigzag, .zigzag])
+        #expect(host.opened[0].url.lastPathComponent == "a.txt" && host.opened[0].url.isFileURL)
+        #expect(QuickLookPage.source(of: host.opened[1].url)?.lastPathComponent == "d.zip")
+        #expect(FolderPage.source(of: host.opened[2].url)?.lastPathComponent == "Sub")
+        // The list stays where it was.
+        #expect(FolderPage.source(of: page.url)?.standardizedFileURL == FolderPage.asFolder(folder).standardizedFileURL && !page.isLoading)
+        try await click("document.querySelector('.head a.size')", .command)
+        try await waitFor(tab) { FolderPage.choice(of: $0).sort == .size }
+        #expect(host.opened.count == 3)
+    }
+
+    /// With the sidebar hidden, a folder opened behind from a list shows its row for a moment, as a site's link does; a
+    /// tab Zigzag opens itself shows none (#1057).
+    @Test func aFolderOpenedBehindShowsItsRowWithTheSidebarHidden() throws {
+        let folder = try scratch()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let sub = folder.appendingPathComponent("Sub", isDirectory: true)
+        try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: false)
+        let before = Library.shared.snapshot
+        defer { Library.shared.restore(before) }
+        let manager = TabManager(spaceID: Library.shared.spaces[0].id)
+        defer { manager.invalidate() }
+        let list = manager.newTab(url: FolderPage.address(for: folder))
+        let controller = BrowserWindowController(tabManager: manager, frame: NSRect(x: -6000, y: 200, width: 900, height: 600))
+        defer { controller.window?.close() }
+        controller.root.sidebarVisible = false
+        controller.open(FolderPage.address(for: sub), disposition: .backgroundTab)
+        #expect(!controller.newTabNote.isShowing)
+        controller.tab(list, openURL: FolderPage.address(for: sub), disposition: .backgroundTab, by: .zigzag)
+        #expect(controller.newTabNote.isShowing)
+        #expect(manager.selectedTab === list)
+    }
+
+    /// A link to a folder or file elsewhere shows as what it points to, under its own name, and opens as that does.
+    @Test func linksInAFolderOpenWhatTheyPointTo() async throws {
+        let folder = try scratch(), elsewhere = try scratch()
+        defer { for made in [folder, elsewhere] { try? FileManager.default.removeItem(at: made) } }
+        let notes = elsewhere.appendingPathComponent("notes.txt")
+        try Data("shared notes".utf8).write(to: notes)
+        let deeper = elsewhere.appendingPathComponent("Deeper", isDirectory: true)
+        try FileManager.default.createDirectory(at: deeper, withIntermediateDirectories: false)
+        try Data("# In deeper".utf8).write(to: deeper.appendingPathComponent("inner.md"))
+        let archive = elsewhere.appendingPathComponent("files.zip")
+        try Data([0x50, 0x4B, 0x05, 0x06] + [UInt8](repeating: 0, count: 18)).write(to: archive)
+        let project = folder.appendingPathComponent("Project"), shared = folder.appendingPathComponent("Shared")
+        try FileManager.default.createSymbolicLink(at: project, withDestinationURL: elsewhere)
+        try FileManager.default.createSymbolicLink(at: shared, withDestinationURL: notes)
+        let packed = folder.appendingPathComponent("Packed")
+        try FileManager.default.createSymbolicLink(at: packed, withDestinationURL: archive)
+        try FileManager.default.createSymbolicLink(at: folder.appendingPathComponent("Gone"), withDestinationURL: elsewhere.appendingPathComponent("nothing"))
+
+        let real = try #require(FolderPage.entries(of: elsewhere, hidden: false))
+        let entries = try #require(FolderPage.entries(of: folder, hidden: false))
+        func entry(_ name: String, in list: [FolderPage.Entry]) throws -> FolderPage.Entry { try #require(list.first { $0.name == name }) }
+        let linkedFolder = try entry("Project", in: entries), linkedFile = try entry("Shared", in: entries), gone = try entry("Gone", in: entries)
+        let realFolder = try entry("Deeper", in: real), realFile = try entry("notes.txt", in: real)
+        #expect(linkedFolder.isFolder && linkedFolder.size == nil && linkedFolder.kind == realFolder.kind)
+        #expect(linkedFile.kind == realFile.kind && linkedFile.size == 12 && linkedFile.opensInTab && !linkedFile.isFolder)
+        #expect(linkedFile.url.standardizedFileURL.path == shared.standardizedFileURL.path)
+        let linkedArchive = try entry("Packed", in: entries), realArchive = try entry("files.zip", in: real)
+        #expect(linkedArchive.kind == realArchive.kind && linkedArchive.size == 22 && !linkedArchive.opensInTab)
+        #expect(!gone.isFolder && !gone.opensInTab)
+        #expect(FolderPage.lists(project) && !FolderPage.lists(shared) && !FolderPage.lists(gone.url))
+        // The startup disk's own links.
+        #expect(FolderPage.lists(URL(fileURLWithPath: "/tmp", isDirectory: false)))
+        #expect(FolderPage.entries(of: URL(fileURLWithPath: "/etc", isDirectory: true), hidden: false)?.contains { $0.url.path == "/etc/hosts" } == true)
+
+        let tab = Tab(url: nil, spaceID: UUID())
+        defer { tab.close() }
+        func click(_ name: String, on page: WKWebView) async throws {
+            _ = try await ask(page, "[...document.querySelectorAll('.row')].find(r => r.textContent.includes('\(name)')).click()")
+        }
+        tab.load(folder)
+        let page = try await listing(in: tab, folder: folder)
+        try await click("Project", on: page)
+        _ = try await listing(in: tab, folder: project)
+        #expect(try await names(page) == ["Deeper", "files.zip", "notes.txt"])
+        // A folder and a file past the link open too, at the address you came by.
+        try await click("Deeper", on: page)
+        _ = try await listing(in: tab, folder: project.appendingPathComponent("Deeper", isDirectory: true))
+        #expect(try await names(page) == ["inner.md"])
+        tab.goBack()
+        _ = try await listing(in: tab, folder: project)
+        try await click("notes.txt", on: page)
+        #expect(try await body(of: tab, contains: "shared notes"))
+        #expect(tab.shownURL?.standardizedFileURL.path == project.appendingPathComponent("notes.txt").standardizedFileURL.path)
+        tab.load(folder)
+        _ = try await listing(in: tab, folder: folder)
+        try await click("Shared", on: page)
+        #expect(try await body(of: tab, contains: "shared notes"))
+        #expect(tab.shownURL?.standardizedFileURL.path == notes.standardizedFileURL.path)
+        // A file only Quick Look shows: it's given the file itself, under the link's name.
+        tab.load(folder)
+        _ = try await listing(in: tab, folder: folder)
+        try await click("Packed", on: page)
+        let viewer = try await previewing(in: tab)
+        #expect(viewer.name == "Packed" && viewer.source.standardizedFileURL.path == packed.standardizedFileURL.path)
+        #expect(viewer.file?.standardizedFileURL.path == archive.standardizedFileURL.path)
+    }
+
     /// A request for an icon, keeping what it's answered.
     @MainActor private final class IconRequest: NSObject, WKURLSchemeTask {
         let request: URLRequest
@@ -269,6 +591,22 @@ struct FileViewerTests {
         #expect(!request.failed && !request.data.isEmpty)
         #expect(FolderPage.icons["public.plain-text"] == request.data)
         #expect(FolderPage.icons.count == 401)
+    }
+
+    @Test func anAppBehindALinkHasItsIcon() throws {
+        let kept = FolderPage.icons
+        defer { FolderPage.icons = kept }
+        let folder = try scratch(), elsewhere = try scratch()
+        defer { for made in [folder, elsewhere] { try? FileManager.default.removeItem(at: made) } }
+        let app = elsewhere.appendingPathComponent("Notes.app", isDirectory: true)
+        try FileManager.default.createDirectory(at: app.appendingPathComponent("Contents", isDirectory: true), withIntermediateDirectories: true)
+        try Data().write(to: app.appendingPathComponent("Contents/Info.plist"))
+        try FileManager.default.createSymbolicLink(at: folder.appendingPathComponent("Notes.app"), withDestinationURL: app)
+        let entry = try #require(FolderPage.entries(of: folder, hidden: false)?.first)
+        #expect(entry.isApp && !entry.isFolder)
+        let request = IconRequest(URL(string: "\(FilePage.scheme)://\(FolderPage.iconHost)?app=\(entry.url.absoluteString)")!, page: FolderPage.address(for: folder))
+        FolderPage.serveIcon(request)
+        #expect(!request.failed && !request.data.isEmpty)
     }
 
     @Test func anIconCacheForgetsTheLeastRecentlyServedAndAnAppsOldIcon() throws {
@@ -319,6 +657,14 @@ struct FileViewerTests {
         #expect(FolderPage.opening(escaping) == nil)
         #expect(!FilePages.mayLink(fromHost: FolderPage.host, current: page, to: escaping))
         #expect(FolderPage.opening(FolderPage.address(for: folder, opening: URL(fileURLWithPath: "/tmp/notes/sub/deeper.txt"))) == nil)
+        // What ⌘-click opens in a tab: a file, another folder, a Quick Look page; never the list in another order.
+        #expect(FolderPage.opensApart(opening, from: page) == URL(fileURLWithPath: "/tmp/notes/a.txt"))
+        for link in [FolderPage.address(for: URL(fileURLWithPath: "/tmp/notes/sub")), FolderPage.address(for: URL(fileURLWithPath: "/tmp")),
+                     QuickLookPage.address(for: folder.appendingPathComponent("a.zip"))] {
+            #expect(FolderPage.opensApart(link, from: page) == link)
+        }
+        #expect(FolderPage.opensApart(sorted, from: page) == nil)
+        #expect(FolderPage.opensApart(opening, from: HistoryPage.url) == nil)
         #expect(FilePages.mayLink(fromHost: "history", current: HistoryPage.url, to: URL(string: "zigzag://settings")!))
         #expect(AddressView.name(of: page) == "notes")
         #expect(Tab.route(forPageLink: URL(fileURLWithPath: "/tmp/notes/a.txt"), from: page) == .load)
@@ -865,6 +1211,52 @@ struct FileViewerTests {
         #expect(page.title == "main.swift")
     }
 
+    @Test func wrapStaysAsYouLeftItThroughRawAndPreview() async throws {
+        let folder = try scratch()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("server.log")
+        try Data((String(repeating: "word ", count: 120) + "\n").utf8).write(to: file)
+        let tab = Tab(url: nil, spaceID: UUID())
+        defer { tab.close() }
+        tab.load(file)
+        let page = try await shown(in: tab, kind: .text, title: "server.log")
+        let header = try #require(tab.fileHeader)
+        let wrapping = "getComputedStyle(document.querySelector('.lines .l')).whiteSpace"
+        func goes(to fragment: String) async throws {
+            for _ in 0..<100 where (tab.url?.fragment ?? "") != fragment { try await Task.sleep(for: .milliseconds(50)) }
+            #expect((tab.url?.fragment ?? "") == fragment)
+            // The address is told as Back is pressed, before the page has gone there: the next step waits for the page.
+            let hash = fragment.isEmpty ? "" : "#" + fragment
+            for _ in 0..<100 {
+                if try await ask(page, "location.hash") as? String == hash { return }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            Issue.record("the page didn't get to \(hash)")
+        }
+        // Wrap off, Raw, Preview: still off, and Back goes through each.
+        header.onWrap?(false)
+        try await goes(to: FilePage.noWrapAnchor)
+        header.onRaw?(true)
+        try await goes(to: FilePage.sourceAnchor)
+        header.onRaw?(false)
+        try await goes(to: FilePage.noWrapAnchor)
+        #expect(header.wrapBox?.isOn == false && header.viewSwitch?.selectedIndex == 0)
+        #expect(try await ask(page, wrapping) as? String == "pre")
+        tab.goBack()
+        try await goes(to: FilePage.sourceAnchor)
+        tab.goBack()
+        try await goes(to: FilePage.noWrapAnchor)
+        // Wrap on: still on.
+        header.onWrap?(true)
+        try await goes(to: "")
+        header.onRaw?(true)
+        try await goes(to: FilePage.sourceAnchor)
+        header.onRaw?(false)
+        try await goes(to: "")
+        #expect(header.wrapBox?.isOn == true)
+        #expect(try await ask(page, wrapping) as? String == "pre-wrap")
+    }
+
     @Test func jsonAndCSVFromALocalServerOpenInTheirViewers() async throws {
         let json = #"{"name": "Lacet", "tags": ["browser", "mac"], "site": "https://zigzagbrowser.com", "n": 1.0}"#
         let server = try LocalPageServer { _, path in
@@ -1018,8 +1410,8 @@ struct FileViewerTests {
     }
 
     /// A Word document, written by macOS's own converter.
-    private func wordDocument() throws -> Data {
-        let text = NSAttributedString(string: "Quarterly report\n\nEverything is on track.", attributes: [.font: NSFont.systemFont(ofSize: 14)])
+    private func wordDocument(_ words: String = "Quarterly report\n\nEverything is on track.") throws -> Data {
+        let text = NSAttributedString(string: words, attributes: [.font: NSFont.systemFont(ofSize: 14)])
         return try text.data(from: NSRange(location: 0, length: text.length), documentAttributes: [.documentType: NSAttributedString.DocumentType.officeOpenXML])
     }
 

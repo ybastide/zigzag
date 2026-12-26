@@ -146,6 +146,22 @@ import WebKit
         #expect(page.webView.debugMarkedLetters == nil)
     }
 
+    /// A live search that writes each query into the address is still the page being typed on.
+    @Test func anAddressThePageChangesItselfKeepsTheComposition() async throws {
+        let page = try await page()
+        defer { page.window.close() }
+        try await using(Self.pinyin) {
+            try await compose("ni hao", in: page.client)
+            _ = try await page.webView.evaluateJavaScript("history.replaceState(null, '', '/?q=nihao'); 0")
+            for _ in 0..<50 where page.webView.url?.query() == nil { try await Task.sleep(for: .milliseconds(20)) }
+            #expect(page.webView.url?.query() == "q=nihao")
+            #expect(page.webView.debugMarkedLetters == "ni hao")
+            page.client.unmarkText()
+            try await Task.sleep(for: .milliseconds(200))
+        }
+        #expect(try await page.value() == "nihao")
+    }
+
     /// Only selectors WKWebView has are taken over; a missing one is left as it is, not forwarded blind.
     @Test func onlyWebKitsOwnSelectorsAreTakenOver() throws {
         #expect(Set(BrowserWebView.imeSelectors.map(\.webKit)).isSubset(of: Set(BrowserWebView.interposed)))
@@ -236,6 +252,30 @@ import WebKit
         await using(Self.pinyin) { editor.insertText("a b", replacementRange: Self.none) }
         #expect(field.stringValue == "a b")
         window.close()
+    }
+
+    /// A field of several lines (a site's custom style) takes the letters without the spaces too.
+    @Test func aMultilineFieldTakesTheLettersTyped() async throws {
+        let field = MultilineField(text: "")
+        field.frame = NSRect(x: 0, y: 0, width: 300, height: 80)
+        let window = NSWindow(contentRect: field.frame, styleMask: [.titled], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView?.addSubview(field)
+        field.focus()
+        let editor = try #require(window.firstResponder as? NSTextView)
+        await using(Self.pinyin) {
+            editor.setMarkedText("ni hao", selectedRange: NSRange(location: 6, length: 0), replacementRange: Self.none)
+            editor.unmarkText()
+        }
+        #expect(field.text == "nihao")
+        window.close()
+    }
+
+    /// Both of the Edit menu's pastes tell the field what's coming. Neither is run here: they'd read your clipboard.
+    @Test func bothPastesAreTheFieldEditorsOwn() {
+        for paste in [#selector(NSText.paste(_:)), #selector(NSTextView.pasteAsPlainText(_:))] {
+            #expect(IMEFieldEditor.instanceMethod(for: paste) != NSTextView.instanceMethod(for: paste), "\(paste)")
+        }
     }
 
     /// A Zigzag field keeps ⌘Z for typing, as the window's own field editor does.

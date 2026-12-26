@@ -27,7 +27,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Zigzag backups opened from Finder before launch finished.
     private var pendingBackups: [URL] = []
     private var pendingExtensionFiles: [URL] = []
-    private var launched = false
+    /// Set at the end of launch: what's opened from then on goes to its window at once. Tests set their own.
+    var launched = false
     private var blockerToken: SignalToken?
     private var extensionsToken: SignalToken?
     private var developerToken: SignalToken?
@@ -49,10 +50,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         PageTextChecking.shared.start()
         // A second copy (one opened from the disk image while the installed one runs) would load the same data
         // and save over it: it hands over to the one already running and goes, before reading anything.
-        // With --headless it asks the running copy instead; otherwise it says you opened it.
+        // With --headless it asks the running copy instead; otherwise it gives it what you opened, or says you did.
         if !Self.isHostingTests, !SingleCopy.claim() {
-            if Headless.isAsked(by: CommandLine.arguments) { Headless.askRunningCopy() } else { Headless.tellRunningCopyYouOpened(); SingleCopy.showRunningCopy() }
-            exit(0)
+            if Headless.isAsked(by: CommandLine.arguments) {
+                Headless.askRunningCopy()
+                exit(0)
+            }
+            SingleCopy.handOver()
+            return
         }
         // With --headless: runs for AI apps alone, with no Dock icon or window. Set before anything shows.
         if !Self.isHostingTests { Headless.willLaunch() }
@@ -126,6 +131,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Tutorial.migrate()
         // Captures dragged out a day ago or more, and any a private window left.
         DispatchQueue.global(qos: .utility).async { CaptureDragFiles.cleanUpAtLaunch() }
+        // Copies of web documents left if Zigzag stopped while showing them.
+        DispatchQueue.global(qos: .utility).async { DocumentCopies.shared.cleanUpAtLaunch() }
         // The sidebar at the screen's edge (#363), if it's on.
         EdgeSidebar.shared.startIfOn()
         // A permission changed while a page is open reaches that page at once (#545).
@@ -143,22 +150,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         BookmarksPage.watch()
         // Sync with iCloud, when it's on.
         ICloudSync.shared.startIfOn()
-        // Deletes empty-page backgrounds no space uses; kept until now for ⌘Z.
-        let backgrounds = Set(Library.shared.spaces.compactMap(\.backgroundImage))
-        DispatchQueue.global(qos: .utility).async { SpaceBackground.prune(keeping: backgrounds) }
+        // Deletes empty-page backgrounds no space uses; kept until now for ⌘Z. Not when the library couldn't be read:
+        // the one set aside may be put back.
+        if Library.shared.wasRead {
+            let backgrounds = Set(Library.shared.spaces.compactMap(\.backgroundImage))
+            DispatchQueue.global(qos: .utility).async { SpaceBackground.prune(keeping: backgrounds) }
+        }
         // Deletes image icons nothing uses any more (#303); kept until now for ⌘Z.
         let started = Date()
-        // Site icons (#310) live in settings, not files.
-        let siteIcons = Data(SiteIcons.all.values.joined(separator: "\n").utf8)
+        // Site icons (#310) live in settings, and icons of pins that wait for their folder in sync's state, not in these files.
+        let otherIcons = Data((SiteIcons.all.values + ICloudSync.shared.waitingPictures).joined(separator: "\n").utf8)
         DispatchQueue.global(qos: .utility).async {
             let saved = ((try? FileManager.default.contentsOfDirectory(at: Paths.support, includingPropertiesForKeys: nil)) ?? [])
-                .filter { $0.pathExtension == "json" }.compactMap { try? Data(contentsOf: $0) } + [siteIcons]
+                .filter { $0.pathExtension == "json" }.compactMap { try? Data(contentsOf: $0) } + [otherIcons]
             PageImageIcon.prune(keepingNamesIn: saved, before: started)
         }
         // Icons clearing history set aside, if Zigzag didn't get to remove them when it quit.
         try? FileManager.default.removeItem(at: Paths.setAsideIcons)
         // Copies an import read through, if Zigzag stopped before removing them: they can hold passwords.
-        DispatchQueue.global(qos: .utility).async { ImportScratch.removeLeftovers() }
+        DispatchQueue.global(qos: .utility).async {
+            ImportScratch.removeLeftovers()
+            HandoffCookies.removeLeftovers()
+        }
         // Loads the Public Suffix List off the main thread before the first address shows. The HSTS list is searched in
         // place.
         DispatchQueue.global(qos: .userInitiated).async { _ = PublicSuffix.isLoaded }
@@ -177,9 +190,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !Self.isHostingTests { LiveFolders.shared.start() }
         // The app you were in, for Zigzag Mini to go back to.
         AppSwitching.start()
-        // New lists or settings reach open pages on their next load.
+        // New lists or settings reach open pages on their next load, Zigzag Mini's and installed apps' too.
         blockerToken = ContentBlocker.changed.observe {
-            for tab in WindowManager.shared.everyOpenTab {
+            for tab in WindowManager.shared.everyOpenTab + MiniWindowController.all.map(\.tab) + WebAppWindowController.all.map(\.tab) {
                 if let webView = tab.webView, !Tab.isExtensionPage(tab.url) { ContentBlocker.apply(to: webView, for: tab.url) }
             }
         }
@@ -187,6 +200,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         developerToken = DeveloperTools.changed.observe {
             // Before the tabs, so a listed page waits for its no-images rule.
             PageImages.sitesChanged()
+            // Before the tabs too: one that reloads for this loads with its flags as they are now.
+            FeatureFlags.developerModeChanged()
             for tab in WindowManager.shared.everyOpenTab { tab.refreshDevelopment(settingsChanged: true) }
             // Its menu items come and go with it, and whatever lists the menu bar's shortcuts hears of it.
             // The listed sizes in View › Developer › Page Size follow the list.
@@ -215,17 +230,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Opened by a site installed as an app: only its window comes up, as Chrome's apps do; the browser windows
         // wait until you ask for them.
         let webAppOnly = pendingURLs.isEmpty && !pendingWebApps.isEmpty && !WindowManager.needsOnboarding
-        // With --headless alone it runs for AI apps; a link or an installed site makes it the regular app.
-        if Headless.isBackgroundOnly, !pendingURLs.isEmpty || !pendingWebApps.isEmpty { Headless.becomeRegular() }
+        // With --headless alone it runs for AI apps; a link, a file or an installed site makes it the regular app.
+        if !pendingURLs.isEmpty || !pendingWebApps.isEmpty || !pendingBackups.isEmpty || !pendingExtensionFiles.isEmpty {
+            Headless.becomeRegular()
+        }
         let backgroundOnly = Headless.isBackgroundOnly
-        // Restarted for an update: exactly what was open comes back, Zigzag Mini windows too.
+        // Zigzag restarted itself: exactly what was open comes back, Zigzag Mini windows and installed apps too.
         let relaunch = backgroundOnly ? nil : UpdateRelaunch.take()
         let plan = UpdateRelaunch.plan(relaunch: relaunch, now: Date(), needsOnboarding: WindowManager.needsOnboarding,
                                        miniOnly: miniOnly, webAppOnly: webAppOnly, backgroundOnly: backgroundOnly)
         WindowManager.shared.sessionWaiting = plan.sessionWaiting
         // Settings › General › On launch: a fresh start keeps the saved session for History › Reopen Last Session
-        // instead of bringing it back, and doesn't write over it until the new window is used (#433). An update's
-        // relaunch puts exactly what was open back, unless it interrupted a fresh start still unused.
+        // instead of bringing it back, and doesn't write over it until the new window is used (#433). Zigzag's own
+        // restart puts exactly what was open back, unless it interrupted a fresh start still unused.
         let resumes = UpdateRelaunch.resumes(plan: plan, relaunch: relaunch, choice: LaunchChoice.choice)
         WindowManager.shared.startingFresh = UpdateRelaunch.startsFresh(plan: plan, relaunch: relaunch, choice: LaunchChoice.choice)
         if WindowManager.shared.startingFresh { WindowManager.shared.keepSessionForReopening() }
@@ -237,6 +254,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         KeptCookies.finishLeftClearing { Profiles.shared.listed($0)?.store }
         // So does the sessionStorage tabs kept, onto the tabs it was read from, whenever those are made.
         SavedSessionStorage.start(resumes: keepsSignIns)
+        // Installed apps first, so the browser windows come up over them.
+        if plan.restoresWebApps { relaunch?.webApps?.forEach { WebAppWindowController.reopen($0) } }
         let restored = resumes ? WindowManager.shared.restoreSession() : false
         if plan.sessionWaiting, keepsSignIns { SavedSessionStorage.waitForSession() } else { SavedSessionStorage.started() }
         if plan.restoresMinis { relaunch?.minis.forEach { MiniWindowController.reopen($0) } }
@@ -246,7 +265,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !pendingURLs.isEmpty {
             // A link for Zigzag Mini opens just that, as it would with Zigzag already running.
             if !restored, !goesToMini(pendingURLs[0]) {
-                WindowManager.shared.newWindow(url: pendingURLs.removeFirst(), showCommandBar: false)
+                WindowManager.shared.newWindow(forLink: pendingURLs.removeFirst())
             }
             pendingURLs.forEach { handoffs.contains($0) ? WindowManager.shared.openHandedOff($0) : WindowManager.shared.openExternal($0) }
             pendingURLs = []
@@ -388,7 +407,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard pressed.flags == flags else { return false }
         // A layout without Latin letters (Russian, Greek, Hebrew) types its own character there, and the menu still
         // takes the key: so does this.
-        return [pressed.key, Shortcuts.latinKey(of: event)].contains(combo.key.lowercased())
+        let key = combo.key.lowercased()
+        return Shortcuts.latinKey(of: event) == key || Shortcuts.spellings(of: event).contains { $0.key == key }
     }
 
     /// Letters and digits by where they sit on a US keyboard (the kVK_ANSI_ codes).
@@ -584,10 +604,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         BookmarkStore.shared.finishWriting()
         DownloadManager.shared.finishWriting()
         ICloudSync.shared.saveNow()
+        ExportWriter.finishWriting()
         // Undo ends with Zigzag, and the icons clearing history set aside for it go now (or at the next start).
         try? FileManager.default.removeItem(at: Paths.setAsideIcons)
+        // Tabs stay open as Zigzag quits, so the web documents they show still have their copies.
+        DocumentCopies.shared.removeAll()
         // Clears a copied password from the clipboard on quit.
         Clipboard.clearIfStillOurs()
+        MCPService.removeSocket()
         // Password managers' helpers end with Zigzag, so none are left running.
         if #available(macOS 15.4, *) { NativeMessagingHost.terminateAll() }
         // Quit properly: the next launch knows this wasn't a crash.
@@ -644,7 +668,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// backup goes to the Import window, which asks before restoring it.
     func application(_ application: NSApplication, open urls: [URL]) {
         for url in urls {
-            switch Self.documentRoute(url) {
+            let route = Self.documentRoute(url)
+            // A file opened while it ran for AI apps alone: you're here.
+            if launched, route != .ignore { Headless.becomeRegular() }
+            switch route {
             case .restore:
                 if launched { ImportWindowController.restore(url) } else { pendingBackups.append(url) }
             case .installExtension:
@@ -707,15 +734,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Right-click the Dock icon: a new window, or a private one, as every browser offers.
     func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
         let menu = NSMenu()
-        menu.addItem(withTitle: String(localized: "New Window", comment: "Item in the Dock icon's menu."), action: #selector(newWindow(_:)),
+        menu.addItem(withTitle: String(localized: "New Window", comment: "Item in the Dock icon's menu."), action: #selector(newWindowFromDock(_:)),
                      keyEquivalent: "").target = self
-        menu.addItem(withTitle: String(localized: "New Private Window", comment: "Item in the Dock icon's menu."), action: #selector(newPrivateWindow(_:)),
+        menu.addItem(withTitle: String(localized: "New Private Window", comment: "Item in the Dock icon's menu."), action: #selector(newPrivateWindowFromDock(_:)),
                      keyEquivalent: "").target = self
         // Here too, for when the menu bar doesn't answer (#993).
         menu.addItem(.separator())
         menu.addItem(withTitle: String(localized: "Show Problem Report in Finder", comment: "Item in the Dock icon's menu: writes the problem report and shows it in Finder."),
                      action: #selector(showProblemReportInFinder(_:)), keyEquivalent: "").target = self
         return menu
+    }
+
+    @objc private func newWindowFromDock(_ sender: Any?) {
+        newWindow(sender)
+        comeForwardFromDock()
+    }
+    @objc private func newPrivateWindowFromDock(_ sender: Any?) {
+        newPrivateWindow(sender)
+        comeForwardFromDock()
+    }
+
+    /// macOS doesn't bring an app forward for a choice in its Dock menu: the new window would stay behind the app
+    /// you're in.
+    private func comeForwardFromDock() {
+        ComingForward.asks("the Dock's menu")
+        if !NSApp.isActive { MiniLinkWake.activatingForOneWindow() }
+        if NSApp.isHidden { NSApp.unhide(nil) }
+        NSApp.activate()
     }
 
     func application(_ application: NSApplication, willContinueUserActivityWithType userActivityType: String) -> Bool {
@@ -733,6 +778,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             pendingHandoffs.insert(url)
             return true
         }
+        // Handed off while it ran for AI apps alone: you're here.
+        Headless.becomeRegular()
         WindowManager.shared.openHandedOff(url)
         NSApp.activate()
         return true
@@ -874,7 +921,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // With Passwords or Import in front, or no window open, these reach here rather than a browser window: that
     // window comes forward (or the closed one comes back) and does it, instead of the menu item being greyed out.
     @objc func newTab(_ sender: Any?) { frontBrowserWindow()?.commandBar.show(mode: .newTab) }
-    @objc func openLocation(_ sender: Any?) { frontBrowserWindow()?.commandBar.show(mode: .editCurrent) }
+    @objc func openLocation(_ sender: Any?) {
+        // Its own ⌘L puts away an address already being edited; from another window you come back to it.
+        guard let controller = frontBrowserWindow(), !(controller.commandBar.isVisible && controller.commandBar.mode == .editCurrent) else { return }
+        controller.openLocation(sender)
+    }
     @objc func openDocument(_ sender: Any?) { frontBrowserWindow()?.openDocument(sender) }
     @objc func reopenClosedWindow(_ sender: Any?) { WindowManager.shared.reopenClosedWindow() }
     /// History › Reopen Last Session: the session a fresh start passed over (#433).
@@ -967,7 +1018,8 @@ extension AppDelegate: NSMenuItemValidation {
         // There when a fresh start is the setting, and dimmed once its session is back.
         if menuItem.action == #selector(reopenLastSession(_:)) {
             menuItem.isHidden = LaunchChoice.choice != .fresh
-            return WindowManager.shared.canReopenLastSession
+            // The kept session is read only where its item shows.
+            return !menuItem.isHidden && WindowManager.shared.canReopenLastSession
         }
         // Only while AI apps work in the background.
         if menuItem.action == #selector(showHeadlessWindow(_:)) {
@@ -1008,11 +1060,85 @@ enum SingleCopy {
         return flock(lock, LOCK_EX | LOCK_NB) == 0
     }
 
-    /// Brings the copy already running to the front.
-    static func showRunningCopy() {
-        guard !ZigzagApplication.staysBehind else { return }
+    private static var runningCopy: NSRunningApplication? {
         let me = ProcessInfo.processInfo.processIdentifier
         let others = NSRunningApplication.runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "")
-        others.first { $0.processIdentifier != me }?.activate()
+        return others.first { $0.processIdentifier != me }
+    }
+
+    /// Brings the copy already running to the front.
+    private static func showRunningCopy() {
+        guard !ZigzagApplication.staysBehind else { return }
+        runningCopy?.activate()
+    }
+
+    private static var handoff: CopyHandoff?
+
+    /// Gives the links and files this copy was opened with to the one already running, then quits.
+    static func handOver() {
+        let handoff = CopyHandoff(open: openInRunningCopy) { handedOver in
+            // A link or a file brings the running copy forward on its own, as any link does.
+            if !handedOver {
+                Headless.tellRunningCopyYouOpened()
+                showRunningCopy()
+            }
+            exit(0)
+        }
+        self.handoff = handoff
+        handoff.start()
+    }
+
+    private static func openInRunningCopy(_ urls: [URL]) async -> Bool {
+        guard let copy = runningCopy, let app = copy.bundleURL else { return false }
+        let configuration = NSWorkspace.OpenConfiguration()
+        configuration.activates = !ZigzagApplication.staysBehind
+        let opened = try? await NSWorkspace.shared.open(urls, withApplicationAt: app, configuration: configuration)
+        // The same app opened twice: macOS may give them back to this one.
+        return opened?.processIdentifier == copy.processIdentifier
+    }
+}
+
+/// Takes the app delegate's place in a second copy: macOS says what an app was opened with only as it finishes
+/// launching. Nothing of yours is read or saved here.
+final class CopyHandoff: NSObject, NSApplicationDelegate {
+    private var urls: [URL] = []
+    private let wait: TimeInterval
+    private let open: @MainActor ([URL]) async -> Bool
+    private var done: (@MainActor (_ handedOver: Bool) -> Void)?
+
+    /// `wait`: how long the running copy has to take them. `done` runs once.
+    init(wait: TimeInterval = 5, open: @escaping @MainActor ([URL]) async -> Bool,
+         done: @escaping @MainActor (_ handedOver: Bool) -> Void) {
+        self.wait = wait
+        self.open = open
+        self.done = done
+    }
+
+    func start() {
+        NSAppleEventManager.shared().setEventHandler(self, andSelector: #selector(handleGetURL(_:withReply:)),
+                                                     forEventClass: AEEventClass(kInternetEventClass), andEventID: AEEventID(kAEGetURL))
+        NSApp.delegate = self
+    }
+
+    @objc func handleGetURL(_ event: NSAppleEventDescriptor, withReply reply: NSAppleEventDescriptor) {
+        guard let url = event.paramDescriptor(forKeyword: keyDirectObject)?.stringValue.flatMap(URL.init(string:)) else { return }
+        urls.append(url)
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) { self.urls += urls }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        guard !urls.isEmpty else { finish(false); return }
+        Task { finish(await open(urls)) }
+        Task {
+            try? await Task.sleep(for: .seconds(wait))
+            finish(false)
+        }
+    }
+
+    private func finish(_ handedOver: Bool) {
+        let done = done
+        self.done = nil
+        done?(handedOver)
     }
 }

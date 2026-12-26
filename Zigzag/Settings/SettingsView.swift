@@ -28,7 +28,7 @@ final class FormGroup: NSView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
 
     func add(_ row: NSView) {
         if !rows.isEmpty {
@@ -214,7 +214,7 @@ enum RowDelete {
 /// face of its own: an extension, a site.
 final class FormRow: NSView, SettingsSearchable {
     /// Off for now: hidden, and kept hidden by "Find a setting".
-    var isAvailable = true { didSet { isHidden = !isAvailable } }
+    var isAvailable = true { didSet { if oldValue != isAvailable { isHidden = !isAvailable } } }
     /// What an empty list says, not a setting.
     var isEmptyState = false
     /// Its delete button, if it has one, shown by `RowDelete`'s rule.
@@ -283,7 +283,7 @@ final class FormRow: NSView, SettingsSearchable {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
 
     /// The row's trash, in its control: shown on hover, with keyboard focus anywhere in the row, and to VoiceOver.
     /// The stack it's in keeps its room while it's hidden.
@@ -675,14 +675,23 @@ final class FoldBox: NSView, SettingsSizedRow, SettingsFilteredRow, SettingsSear
             if isOpen { build() }
             // Folding, its rows stay until the box has closed over them (`settle`).
             if !isOpen { holdsRows = true }
-            header.isOpen = isOpen
+            header.isOpen = showsOpen
             needsLayout = true
         }
     }
     /// Opened or folded by a click or a key: the list remembers it and lays the page out again.
     var onToggle: ((FoldBox, Bool) -> Void)?
     /// While a search shows it: the rows that match, the box open to them.
-    private var found: Set<ObjectIdentifier>?
+    private var found: Set<ObjectIdentifier>? {
+        didSet {
+            guard oldValue != found else { return }
+            foldedInSearch = false
+            header.isOpen = showsOpen
+            needsLayout = true
+        }
+    }
+    /// Folded by a click over the rows a search found, until it finds others.
+    private var foldedInSearch = false
     private var holdsRows = false
 
     /// The header row and the rows inside, each indented so its text lines up with the name.
@@ -718,7 +727,7 @@ final class FoldBox: NSView, SettingsSizedRow, SettingsFilteredRow, SettingsSear
 
     required init?(coder: NSCoder) { fatalError() }
 
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
     override var wantsUpdateLayer: Bool { true }
     /// No card: the box's rows sit on the page like a group's, under a header that folds them (a long list under its
     /// own heading, as Zigzag's site searches).
@@ -750,16 +759,28 @@ final class FoldBox: NSView, SettingsSizedRow, SettingsFilteredRow, SettingsSear
     }
 
     var allRows: [FormRow] { [headerRow] + rows }
+    /// Whether a search opened it to rows it found.
+    var isFound: Bool { found != nil }
     /// Open now: as chosen, or by a search that found rows in it.
-    var showsOpen: Bool { found != nil || isOpen }
+    var showsOpen: Bool { isFound ? !foldedInSearch : isOpen }
     var searchText: String { headerRow.searchText }
 
     /// The rows shown inside: every one open, those a search found, or none folded.
     var shownContent: [FoldRow] {
-        if let found { return made.filter { found.contains(ObjectIdentifier($0)) } }
-        return isOpen || holdsRows ? made : []
+        guard showsOpen || holdsRows else { return [] }
+        guard let found else { return made }
+        return made.filter { found.contains(ObjectIdentifier($0)) }
     }
     var shownRows: [FormRow] { shownContent.compactMap { $0 as? FormRow } }
+
+    /// Opened or folded by a click: over the rows a search found, for that search alone.
+    func setOpen(_ open: Bool) {
+        guard isFound else { isOpen = open; return }
+        if !open { holdsRows = true }
+        foldedInSearch = !open
+        header.isOpen = showsOpen
+        needsLayout = true
+    }
 
     /// The box has closed over its rows: they go, so neither Tab nor VoiceOver lands on what's folded.
     func settle() {
@@ -790,8 +811,6 @@ final class FoldBox: NSView, SettingsSizedRow, SettingsFilteredRow, SettingsSear
     /// was, folded or open as chosen. Rows not made yet are made only when their words could match.
     func find(_ words: [String]) -> Bool {
         func has(_ text: String) -> Bool { words.allSatisfy { text.range(of: $0, options: [.caseInsensitive, .diacriticInsensitive]) != nil } }
-        let before = found
-        defer { if found != before { needsLayout = true } }
         guard !words.isEmpty, !has(searchText) else { found = nil; return true }
         if !isBuilt, let contents, !has(contents) { found = nil; return false }
         let matching = content.filter { has($0.searchText) }
@@ -856,7 +875,7 @@ final class HeadingTools: NSView {
     /// The search's width, narrower on a narrow page.
     var searchWidth: CGFloat = 180 { didSet { needsLayout = true } }
 
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
 
     private var shown: [NSView] { views.filter { !$0.isHidden } }
 
@@ -889,15 +908,14 @@ enum SettingsVersionRow {
     static func make() -> FormRow {
         let update = PillButton(title: checkTitle)
         update.onClick = { _ in
-            let updater = Updater.shared
-            if updater.readiness.staged == nil, updater.offer.available != nil { updater.getUpdate() } else { updater.checkForUpdates() }
+            if offered != nil { Updater.shared.getUpdate() } else { Updater.shared.checkForUpdates() }
         }
         let row = FormRow(title: "Lacet", detail: "", control: update)
         row.keywords = String(localized: "check for updates", comment: "Words that find the version row with Find a setting in Settings. Not shown.")
         let refresh = { [weak row, weak update] in
             guard let row, let update else { return }
             let ready = Updater.shared.readiness.staged?.version
-            let available = ready == nil ? Updater.shared.offer.available?.version : nil
+            let available = offered?.version
             row.detailText = detail(ready: ready, coming: Updater.shared.activity, available: available)
             update.title = ready != nil ? String(localized: "Restart", comment: "Button that restarts Zigzag into an update that's ready: on the sidebar's update card, in a toast and in Settings › General.")
                 : available != nil ? String(localized: "Update", comment: "Button on the sidebar's update card and in Settings › General for an update that waits for your click: downloads it, then restarts Zigzag into it.")
@@ -907,6 +925,12 @@ enum SettingsVersionRow {
         // Lives as long as the row.
         objc_setAssociatedObject(row, &watchKey, Updater.changed.observe { refresh() }, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
         return row
+    }
+
+    /// The update that waits for your click. Once it's on its way, the button brings up its progress instead.
+    static var offered: UpdateReadiness.Staged? {
+        let updater = Updater.shared
+        return updater.readiness.staged == nil && updater.activity == nil ? updater.offer.available : nil
     }
 
     /// The version, plus the ready, downloading or available one, as the update card says.
@@ -934,8 +958,8 @@ enum SettingsVersionRow {
     private static var watchKey = 0
 
     /// Betas first, for those who want to try new versions on their own tabs and data.
-    static func betas() -> FormRow {
-        let toggle = Toggle(isOn: Updater.getsBetas)
+    static func betas(_ toggle: Toggle) -> FormRow {
+        toggle.isOn = Updater.getsBetas
         toggle.onChange = { on in Updater.getsBetas = on }
         let row = FormRow(title: String(localized: "Beta updates", comment: "A setting in Settings › General."),
                           detail: String(localized: "Get new features first and help catch bugs before everyone else. A beta can break.", comment: "Under “Beta updates” in Settings › General: why someone would turn beta updates on, then an honest note that a beta can be rough."),
@@ -945,8 +969,8 @@ enum SettingsVersionRow {
     }
 
     /// On by default. Off, updates are only offered on the update card (#492).
-    static func automatic() -> FormRow {
-        let toggle = Toggle(isOn: Updater.installsAutomatically)
+    static func automatic(_ toggle: Toggle) -> FormRow {
+        toggle.isOn = Updater.installsAutomatically
         toggle.onChange = { on in Updater.installsAutomatically = on }
         let row = FormRow(title: String(localized: "Install updates automatically", comment: "A setting in Settings › General."),
                           detail: String(localized: "When off, Zigzag still checks and asks before downloading an update.",
@@ -965,7 +989,7 @@ enum SettingsVersionRow {
         let saved = formatter.string(from: date)
         var detail = String(localized: "Saved \(saved)", comment: "Under “Restore from before the last update” in Settings › General: when the backup was made.")
         if let name = UpdateBackup.latest?.lastPathComponent, let space = name.firstIndex(of: " ") {
-            let version = String(name[name.index(after: space)...])
+            let version = VersionName.display(String(name[name.index(after: space)...]))
             detail = String(localized: "Saved \(saved), before updating from \(version)",
                             comment: "Under “Restore from before the last update” in Settings › General: when the backup was made, and the version updated from.")
         }
@@ -974,7 +998,7 @@ enum SettingsVersionRow {
             guard let host = button?.window?.contentView else { return }
             if let offer = PreviousApp.offer() { goBack(offer, in: host); return }
             ConfirmSheet.show(in: host, title: String(localized: "Restore from before the last update?", comment: "Title of the sheet that restores the backup."),
-                              message: String(localized: "Your spaces, tabs, favorites and history go back to how they were before the last update, and Zigzag restarts. Logins and passwords aren’t affected.",
+                              message: String(localized: "Your spaces, tabs, favorites and history go back to how they were before the last update, and Zigzag restarts. Bookmarks missing since then are added back. Logins and passwords aren’t affected.",
                                               comment: "Message of the sheet that restores the backup."),
                               confirmTitle: String(localized: "Restore and Restart", comment: "Button of the sheet that restores the backup.")) { confirmed in
                 if confirmed, !UpdateBackup.restoreLatestAndRelaunch() { restoreFailed(in: host) }
@@ -996,7 +1020,7 @@ enum SettingsVersionRow {
     private static func goBack(_ offer: PreviousApp.Offer, in host: NSView) {
         let old = VersionName.display(offer.app.version)
         ConfirmSheet.choose(in: host, title: String(localized: "Go back to \(old)?", comment: "Title of the sheet that restores the backup from before the last update, when the version from before it is kept too. The placeholder is that version."),
-                            message: String(localized: "Zigzag restarts in \(old) with your spaces, tabs and history from before the update. What you have now is saved in a backup.",
+                            message: String(localized: "Zigzag restarts in \(old) with your spaces, tabs and history from before the update. What you have now is saved in a backup. Restore Data Only also adds back bookmarks missing since then.",
                                             comment: "Message of the sheet that goes back to the version from before the last update. The placeholder is that version."),
                             confirmTitle: String(localized: "Go Back and Restart", comment: "Button of the sheet that goes back to the version from before the last update, with its data."),
                             alternateTitle: String(localized: "Restore Data Only", comment: "Button of the sheet that goes back to the version from before the last update: puts back only the data, staying on this version.")) { choice in
@@ -1183,6 +1207,7 @@ enum ExtensionSiteAccessRows {
     static func addSite(id: String, name: String, installs: ExtensionInstalls, in host: NSView, added: @escaping (String) -> Void,
                         list: List) -> FormSheet {
         let field = FilledField(placeholder: "github.com")
+        field.field.setAccessibilityLabel(String(localized: "Address", comment: "VoiceOver name of the field in a sheet from Settings that asks for a site's address."))
         let title = list == .excluded
             ? String(localized: "Turn Off \(name) on a Site", comment: "Title of the sheet that adds a site to an extension's Excluded sites, from Settings › Extensions. The placeholder is the extension's name.")
             : String(localized: "Add a Site for \(name)", comment: "Title of the sheet that adds a site an extension may use, from Settings › Extensions. The placeholder is the extension's name.")
@@ -1192,8 +1217,8 @@ enum ExtensionSiteAccessRows {
                                   : String(localized: "It can read and change pages on this site and its subdomains.", comment: "Under the title of the sheet that adds a site an extension may use, from Settings › Extensions."),
                               rows: [FormSheet.Row(label: nil, view: field)],
                               confirmTitle: String(localized: "Add", comment: "Button that adds the site, in the sheet that adds a site an extension may use."),
-                              canConfirm: { [weak field] in SiteRoutes.entry(from: field?.stringValue ?? "") != nil }) { confirmed in
-            guard confirmed, let site = SiteRoutes.entry(from: field.stringValue) else { return }
+                              canConfirm: { [weak field] in SiteRoutes.site(typed: field?.stringValue ?? "") != nil }) { confirmed in
+            guard confirmed, let site = SiteRoutes.site(typed: field.stringValue) else { return }
             if list == .excluded { installs.addExcludedSite(id, site) } else { installs.addAccessSite(id, site) }
             added(site)
         }
@@ -1258,7 +1283,7 @@ class SettingsItemRow: InteractiveView, FoldRow {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
 
     /// Where the row's text starts, past the tile: the hairline over the next row starts there too.
     var textInset: CGFloat { pad + Self.tileSide + Tokens.Space.x3 }
@@ -1361,8 +1386,17 @@ final class SpaceSettingsRow: CarriedSettingsRow {
             (row as? SpaceSettingsRow)?.openEditor()
         }
         delete.isEnabled = Library.shared.yourSpaces.count > 1
+        onDoubleClick = { [weak self] in
+            // The first click may have opened it: asked for again, it would close.
+            guard let self, SpaceEditorPanel.current?.spaceID != self.spaceID else { return }
+            self.openEditor()
+        }
         // The row opens the same editor the sidebar uses.
-        onRightClick = { [weak self] _ in self?.actionsMenu() }
+        onRightClick = { [weak self] _ in
+            // A finger held on it: a right-click has closed the editor by now.
+            if let self, let editor = SpaceEditorPanel.current, editor.window === self.window { editor.close() }
+            return self?.actionsMenu()
+        }
         delete.onClick = { [weak self] _ in
             guard let self, let host = self.host else { return }
             SpaceSettingsRow.confirmDelete(self.spaceID, in: host)
@@ -1419,10 +1453,17 @@ final class SpaceSettingsRow: CarriedSettingsRow {
         }
     }
 
+    /// What's in it now: tabs open and close in any window.
+    func refreshSummary() {
+        if let space = Library.shared.space(spaceID) { detail.stringValue = Self.summary(of: space) }
+    }
+
     /// What's in it, said plainly.
     private static func summary(of space: SpaceInfo) -> String {
         let pinned = space.bookmarks.count
-        let open = BrowserWindowController.undoTarget?.tabManager.tabs(in: space.id).count ?? 0
+        // In every window but a private one; tabs that windows share count once.
+        let windows = WindowManager.shared.controllers.map(\.tabManager).filter { !$0.isPrivate }
+        let open = Set(windows.flatMap { $0.tabs(in: space.id).map(\.id) }).count
         let pinnedTabs = String(localized: "\(pinned) pinned tabs", comment: "Under a space's name in Settings › Spaces.")
         let openTabs = String(localized: "\(open) open tabs", comment: "Under a space's name in Settings › Spaces.")
         let holds: String
@@ -1872,6 +1913,8 @@ final class SettingsView: NSView, NSTextFieldDelegate {
     private lazy var extensionsTools = HeadingTools()
     /// How many sites have boxes, shown or not, and how many extensions are installed.
     private var sitesListed = 0
+    /// The list has every site, not only the first 30.
+    private var sitesListedAll = false
     private var extensionCount = 0
     /// Permissions changed here while Settings is open ("origin|permission"): set back to Ask, a row stays, so the
     /// choice you just made doesn't vanish under the pointer.
@@ -1922,6 +1965,10 @@ final class SettingsView: NSView, NSTextFieldDelegate {
         field.heightAnchor.constraint(equalToConstant: Tokens.Page.controlHeight).isActive = true
         return field
     }()
+    /// The address kept as the field last showed it.
+    private var customSearchShown = ""
+    /// The address last refused: its toast isn't shown again as the field is left.
+    private var customSearchRefused: String?
     private lazy var customSearchRow = FormRow(title: String(localized: "Search address", comment: "A setting in Settings › Search, shown when the search engine is Custom."),
                                                detail: String(localized: "Put %s where the words you search for go.",
                                                               comment: "Explanation under “Search address” in Settings › Search. Keep %s as it is: it's what the address uses."),
@@ -1969,6 +2016,8 @@ final class SettingsView: NSView, NSTextFieldDelegate {
     private lazy var energyToggle = Toggle()
     private let languagePicker = DropdownButton()
     private let launchChoice = DropdownButton()
+    private lazy var automaticUpdatesToggle = Toggle()
+    private lazy var betaUpdatesToggle = Toggle()
     private let defaultButton = PillButton(title: String(localized: "Set as Default", comment: "Button in Settings › General that makes Zigzag the default browser."))
     private let defaultStatus = StatusLabel(String(localized: "Zigzag is your default browser", comment: "In Settings › General, in place of Set as Default once it's done."))
     private lazy var blockingToggle = Toggle()
@@ -2131,6 +2180,12 @@ final class SettingsView: NSView, NSTextFieldDelegate {
     private var profileRows: [ProfileSettingsRow] = []
     /// Download rule boxes in order with their rule ids, for drag reordering.
     private var downloadRuleRows: [(id: UUID, row: FoldBox)] = []
+    /// The rules as last listed, file types too, and each one's switch.
+    private var listedDownloadRules: [DownloadRule] = []
+    private var downloadRuleToggles: [UUID: Toggle] = [:]
+    /// The profiles whose answers about the rules, and whose trusted certificates, are listed.
+    private var downloadRulesProfile: UUID?
+    private var certificatesProfile: UUID?
     private var token: SignalToken?
     private var extensionsToken: SignalToken?
     private var engineToken: SignalToken?
@@ -2186,7 +2241,7 @@ final class SettingsView: NSView, NSTextFieldDelegate {
         miniPlayerPlaceToken.map(NotificationCenter.default.removeObserver)
     }
 
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
     /// Covering the page, it takes the keyboard from the web view underneath, so typing goes nowhere unexpected.
     override var acceptsFirstResponder: Bool { true }
     override var wantsUpdateLayer: Bool { true }
@@ -2202,6 +2257,24 @@ final class SettingsView: NSView, NSTextFieldDelegate {
     }
 
     private var themeToken: SignalToken?
+    /// The hue the controls here are painted in.
+    private var paintedHue: Double?
+
+    /// The space's color changed, perhaps: what keeps its paint takes the new accent.
+    private func followTheme() {
+        needsDisplay = true
+        let theme = Brand.Theme.for(self)
+        guard window != nil, theme.hue != paintedHue else { return }
+        paintedHue = theme.hue
+        sectionSelection.tint = theme.accent
+        settingSearch.tint = theme.accent
+        func repaint(_ view: NSView) {
+            (view as? InteractiveView)?.stateDidChange(animated: false)
+            (view as? StatusLabel)?.refreshColors()
+            view.subviews.forEach(repaint)
+        }
+        repaint(self)
+    }
 
     // MARK: Building
 
@@ -2221,7 +2294,7 @@ final class SettingsView: NSView, NSTextFieldDelegate {
         columnScroll.documentView = column
         addSubview(columnScroll)
         addSubview(columnEdge)
-        themeToken = Brand.themeChanged.observe { [weak self] in self?.needsDisplay = true }
+        themeToken = Brand.themeChanged.observe { [weak self] in self?.followTheme() }
 
         downloadPlaceToken = DownloadPlace.changed.observe { [weak self] in
             self?.refreshDownloadPlaceRules()
@@ -2294,14 +2367,16 @@ final class SettingsView: NSView, NSTextFieldDelegate {
 
     private func isBuilt(_ pane: SettingsPane) -> Bool { builtPanes.contains(Self.readKey(pane)) }
 
+    private static var launchChoiceIndex: Int { LaunchChoice.allCases.firstIndex(of: LaunchChoice.choice) ?? 0 }
+
     /// General: the browser, its updates and the sites installed as apps.
     private func buildGeneral() {
         defaultButton.onClick = { [weak self] _ in self?.makeDefault() }
         let defaultControl = NSStackView(views: [defaultStatus, defaultButton])
         defaultControl.spacing = Tokens.Space.x2
         versionGroup.add(SettingsVersionRow.make())
-        versionGroup.add(SettingsVersionRow.automatic())
-        versionGroup.add(SettingsVersionRow.betas())
+        versionGroup.add(SettingsVersionRow.automatic(automaticUpdatesToggle))
+        versionGroup.add(SettingsVersionRow.betas(betaUpdatesToggle))
         if let restore = SettingsVersionRow.restore() { versionGroup.add(restore) }
         let defaultRow = FormRow(title: String(localized: "Default browser", comment: "A setting in Settings › General."),
                                  control: defaultControl)
@@ -2313,7 +2388,7 @@ final class SettingsView: NSView, NSTextFieldDelegate {
             case .fresh: DropdownButton.Option(title: String(localized: "Open a New Window", comment: "A choice for “On launch” in Settings › General: one new window, the last session left for History › Reopen Last Session."))
             }
         }
-        launchChoice.selectedIndex = LaunchChoice.allCases.firstIndex(of: LaunchChoice.choice) ?? 0
+        launchChoice.selectedIndex = Self.launchChoiceIndex
         launchChoice.onSelect = { index in LaunchChoice.choice = LaunchChoice.allCases[index] }
         let launchRow = FormRow(title: String(localized: "On launch", comment: "A setting in Settings › General: what a launch does with the last session."),
                                 detail: String(localized: "Continue Where You Left Off brings back the windows and tabs you had. Open a New Window starts with one window and keeps the last session in History › Reopen Last Session.", comment: "Explanation under “On launch” in Settings › General."),
@@ -2382,11 +2457,7 @@ final class SettingsView: NSView, NSTextFieldDelegate {
             guard let self else { return }
             DownloadRuleSheet.show(in: self, kind: .saveToFolder)
         }
-        downloadRulesToken = DownloadRulesStore.shared.changed.observe { [weak self] in
-            guard let self else { return }
-            self.reloadDownloadRules()
-            if self.pane == .downloads || self.isSearching { self.layoutDocument() }
-        }
+        downloadRulesToken = DownloadRulesStore.shared.changed.observe { [weak self] in self?.downloadRulesChanged() }
         refreshDownloadPlaceRules()
         downloadRuleTest.field.delegate = self
         let testRow = FormRow(title: String(localized: "Test an address", comment: "A setting in Settings › Downloads: a field to type an address and see which rule takes it."),
@@ -2713,14 +2784,7 @@ final class SettingsView: NSView, NSTextFieldDelegate {
         newTabRow.keywords = String(localized: "new tab homepage home page start page position order same site domain group organize", comment: "Words that find the New tabs open setting with Find a setting in Settings. Zigzag has no homepage, so words about one find this row. Not shown.")
         tabsGroup.add(newTabRow)
         refreshNewTabPlace()
-        controlTabOrder.options = TabSwitcher.Order.allCases.map { order in
-            let title = switch order {
-            case .recent: String(localized: "Recent Tabs", comment: "A choice for “⌃Tab switches to” in Settings › Tabs: Control-Tab shows the tabs you used last, most recent first.")
-            case .recentInSpace: String(localized: "Recent Tabs in This Space", comment: "A choice for “⌃Tab switches to” in Settings › Tabs: Control-Tab shows the tabs you used last in the space in front, most recent first.")
-            case .sidebar: String(localized: "Next Tab in the Sidebar", comment: "A choice for “⌃Tab switches to” in Settings › Tabs: Control-Tab goes to the tab below in the sidebar, as in Chrome.")
-            }
-            return DropdownButton.Option(title: title)
-        }
+        controlTabOrder.options = TabSwitcher.Order.allCases.map { DropdownButton.Option(title: $0.title) }
         controlTabOrder.onSelect = { index in TabSwitcher.order = TabSwitcher.Order.allCases[index] }
         let controlTabRow = FormRow(title: String(localized: "⌃Tab switches to", comment: "A setting in Settings › Tabs: what Control-Tab does. ⌃ is the Control key. Followed by Recent Tabs or Next Tab in the Sidebar."),
                                     detail: Self.controlTabDetail, control: controlTabOrder)
@@ -2873,9 +2937,10 @@ final class SettingsView: NSView, NSTextFieldDelegate {
                 DispatchQueue.main.async { [weak self] in self?.window?.makeFirstResponder(self?.customSearch.field) }
             }
         }
-        customSearch.stringValue = SearchEngine.customTemplate
+        showCustomSearch()
         customSearch.field.target = self
         customSearch.field.action = #selector(customSearchChanged)
+        NotificationCenter.default.addObserver(self, selector: #selector(customSearchLeft), name: NSControl.textDidEndEditingNotification, object: customSearch.field)
         searchGroup.add(FormRow(title: String(localized: "Search engine", comment: "A setting in Settings › Search."),
                                 control: engine))
         searchGroup.add(customSearchRow)
@@ -3123,16 +3188,25 @@ final class SettingsView: NSView, NSTextFieldDelegate {
             PageTranslator.chosenLanguage = index == 0 ? nil : self.languages[index - 1].id
         }
         reloadTranslation()
-        Task { @MainActor in
-            languages = await PageTranslator.targetLanguages()
-            reloadTranslation()
-        }
+        Task { @MainActor in showLanguages(await PageTranslator.targetLanguages()) }
         // Always or Never chosen from a page's translate menu, here or in another window: the lists follow.
         translationToken = PageTranslator.choicesChanged.observe { [weak self] in
             guard let self else { return }
             self.reloadTranslation()
             if self.pane == .translation || self.isSearching { self.layoutDocument() }
         }
+    }
+
+    /// The language chosen, as its menu lists it: System first.
+    private var translateIntoIndex: Int {
+        PageTranslator.chosenLanguage.flatMap { chosen in languages.firstIndex { $0.id == chosen }.map { $0 + 1 } } ?? 0
+    }
+
+    /// The languages this Mac translates into, once it has said which.
+    private func showLanguages(_ found: [(id: String, name: String)]) {
+        languages = found
+        reloadTranslation()
+        if pane == .translation || isSearching { layoutDocument() }
     }
 
     /// Extensions: the buttons over the list, which is read later.
@@ -3227,7 +3301,7 @@ final class SettingsView: NSView, NSTextFieldDelegate {
         developerToolsGroup.add(developerRow)
         developerBarToggle.onChange = { on in DeveloperTools.showsInBar = on }
         let developerBarRow = FormRow(title: String(localized: "Tools above the page", comment: "A setting in Settings › Developer: on a site in Developer Mode, the developer tools are in the bar above the page, with its full address."),
-                                      detail: String(localized: "In the bar above a page in Developer Mode: its full address, the console, inspecting an element, the page’s look and size, and more. Off, they’re in the site’s controls.",
+                                      detail: String(localized: "In the bar above a page in Developer Mode: its full address, the console, inspecting an element, the page’s look and size, and more. When off, they’re in Site Controls.",
                                                      comment: "Explanation under “Tools above the page” in Settings › Developer."),
                                       control: developerBarToggle)
         developerBarRow.keywords = String(localized: "toolbar top bar tools buttons copy link console inspect dark light page size reload developer bar", comment: "Words that find the Tools above the page setting with Find a setting in Settings. Not shown.")
@@ -3451,6 +3525,7 @@ final class SettingsView: NSView, NSTextFieldDelegate {
     func show(_ pane: SettingsPane) {
         let pane = pane.shown(manyProfiles: Library.shared.hasManyProfiles)
         self.pane = pane
+        extensionToShow = nil
         settingSearch.stringValue = ""
         buildIfNeeded([pane])
         items.forEach { $0.isSelected = $0.pane == pane }
@@ -3481,6 +3556,7 @@ final class SettingsView: NSView, NSTextFieldDelegate {
         if let keyToken { NotificationCenter.default.removeObserver(keyToken) }
         keyToken = nil
         guard let window else { return }
+        paintedHue = Brand.Theme.for(self).hue
         keyToken = NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: window, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.refresh() }
         }
@@ -3494,6 +3570,8 @@ final class SettingsView: NSView, NSTextFieldDelegate {
             reloadBlocking()
             reloadPasswords()
             reloadTranslation()
+            // An answer about handing off may have been given in another tab.
+            if isBuilt(.downloads) { reloadDownloadRules() }
             if showsWebsiteData { reloadPrivacy(); reloadListedSiteData() }
             layoutDocument()
         }
@@ -3562,10 +3640,19 @@ final class SettingsView: NSView, NSTextFieldDelegate {
         folds[key] = true
         show(.extensions)
         reloadExtensions()
-        DispatchQueue.main.async { [weak self] in
-            guard let box = self?.extensionsGroup.rows.lazy.compactMap({ $0 as? FoldBox }).first(where: { $0.key == key }) else { return }
-            box.scrollToVisible(box.bounds)
-        }
+        extensionToShow = key
+        DispatchQueue.main.async { [weak self] in self?.scrollToAskedExtension() }
+    }
+
+    /// The extension asked for, until its box has been scrolled to: the list may still have to be read.
+    private var extensionToShow: String?
+
+    private func scrollToAskedExtension() {
+        guard let key = extensionToShow, isRead(.extensions) else { return }
+        extensionToShow = nil
+        guard let box = extensionsGroup.rows.lazy.compactMap({ $0 as? FoldBox }).first(where: { $0.key == key }) else { return }
+        documentView.layoutSubtreeIfNeeded()
+        box.scrollToVisible(box.bounds)
     }
 
     /// Another profile is the one shown: everything that's about one profile is read again.
@@ -3574,10 +3661,9 @@ final class SettingsView: NSView, NSTextFieldDelegate {
             refreshProfilePicker()
             reloadExtensions()
             reloadBlocking()
-            if isBuilt(.network) { proxyRows.show(profile: profile.id) }
             if showsWebsiteData { reloadPrivacy(); reloadListedSiteData() }
             reloadPasswords()
-            reloadTrustedCertificates()
+            followShownProfile()
             layoutDocument()
         }
     }
@@ -3640,10 +3726,20 @@ final class SettingsView: NSView, NSTextFieldDelegate {
             needsLayout = true
         }
         refreshProfilePicker()
+        followShownProfile()
     }
 
-    /// Whether the section shown has what websites keep, which is read when it's looked at.
-    private var showsWebsiteData: Bool { pane == .privacy || pane == .websiteData }
+    /// The proxy, the download rules' answers and the trusted certificates, read again only for another profile: the
+    /// library changes often, and what's being typed or dragged there stays.
+    private func followShownProfile() {
+        let id = profile.id
+        if isBuilt(.network), proxyRows.profile != id { proxyRows.show(profile: id) }
+        if isBuilt(.downloads), downloadRulesProfile != id { reloadDownloadRules() }
+        if isBuilt(.developer), certificatesProfile != id { reloadTrustedCertificates() }
+    }
+
+    /// Whether what websites keep shows, which is read when it's looked at: in its section, or found by Find a setting.
+    private var showsWebsiteData: Bool { pane == .privacy || pane == .websiteData || isSearching }
 
     /// The browser window it's in, for what it opens there (History, the Chrome Web Store).
     private var browser: BrowserWindowController? {
@@ -3691,6 +3787,7 @@ final class SettingsView: NSView, NSTextFieldDelegate {
             }
             layoutDocument()
         }
+        scrollToAskedExtension()
     }
 
     private func counted(_ read: String) {
@@ -3726,7 +3823,6 @@ final class SettingsView: NSView, NSTextFieldDelegate {
         }
         extensionCount = installed.count
         for (id, ext) in installed { extensionsGroup.add(extensionFold(id: id, ext: ext, in: installed.count)) }
-        extensionsGroup.boxFilter = FoldStyle.words(extensionsSearch.stringValue)
         // What your other profiles have that this one doesn't, to add without another trip to the store. Read from
         // each package, not from the other profile's running extensions: looking here starts none of them.
         let here = profile, has = Set(here.installs.installedIDs)
@@ -4149,7 +4245,7 @@ final class SettingsView: NSView, NSTextFieldDelegate {
                                 toolTip: String(localized: "Delete", comment: "Tooltip of the trash button in Settings › Profiles, on data left by a profile that's no longer listed."))
         delete.onClick = { [weak self] _ in
             self?.confirm(title: String(localized: "Delete this profile’s data?", comment: "Title of the sheet that asks before deleting data left by a profile that's no longer listed."),
-                          message: String(localized: "Its extensions and everything they hold, including any wallets, are deleted, along with its sign-ins and history. Make sure you have your recovery phrases. This can’t be undone.", comment: "Message of the sheet that asks before deleting data left by a profile that's no longer listed."),
+                          message: String(localized: "Its extensions and everything they hold, including any wallets, are deleted, along with its sign-ins, history and bookmarks. Make sure you have your recovery phrases. This can’t be undone.", comment: "Message of the sheet that asks before deleting data left by a profile that's no longer listed."),
                           action: String(localized: "Delete", comment: "Button of the sheet that deletes data left by a profile that's no longer listed.")) {
                 Task { @MainActor in
                     await Profiles.shared.eraseOrphan(id)
@@ -4239,7 +4335,7 @@ final class SettingsView: NSView, NSTextFieldDelegate {
         let more = PillButton(title: String(localized: "What This Allows…",
                                             comment: "Button on the apps-on-this-Mac setting in Settings › Privacy: reopens the briefing."))
         more.onClick = { [weak self] _ in if let self { self.explainLocalReceivers(reason: nil) } }
-        toggle.onChange = { [weak self] on in
+        toggle.onChange = { [weak self, weak toggle] on in
             guard let self else { return }
             guard on else {
                 LocalReceivers.isEnabled = false
@@ -4248,10 +4344,10 @@ final class SettingsView: NSView, NSTextFieldDelegate {
                 return
             }
             // The knob has already moved; the setting follows only the acknowledgement.
-            toggle.isOn = LocalReceivers.isEnabled
-            self.explainLocalReceivers(reason: { [weak self] in
+            toggle?.isOn = LocalReceivers.isEnabled
+            self.explainLocalReceivers(reason: { [weak self, weak toggle] in
                 LocalReceivers.isEnabled = true
-                toggle.isOn = true
+                toggle?.isOn = true
                 self?.reloadExtensions()
             })
         }
@@ -4270,7 +4366,7 @@ final class SettingsView: NSView, NSTextFieldDelegate {
     /// The briefing the master switch needs before it goes on. `reason` runs only after "I understand"; without one
     /// this is the row's link, read-only.
     private func explainLocalReceivers(reason: (() -> Void)?) {
-        let message = String(localized: "Websites you switch on in Site Controls can use fetch, XMLHttpRequest and WebSocket to reach programs listening on this Mac, over loopback only.\n\nThe local network, other machines, images, scripts and stylesheets are not included, and a page cannot switch itself on.\n\nA local program may not have been written to be reachable by a web page, and a site you grant could use it in ways you did not intend. Only grant sites you trust.\n\nTurn this setting on, then turn on each site in its Site Controls. Turning this setting off stops every site.",
+        let message = String(localized: "Sites you turn this on for in Site Controls can use fetch, XMLHttpRequest and WebSocket to talk to apps running on this Mac.\n\nThey can’t reach other devices on your network, or load images, scripts or stylesheets from this Mac, and a page can’t turn this on by itself.\n\nSome apps don’t expect a website to talk to them, so a site you allow could use them in ways you didn’t want. Only allow sites you trust.\n\nTurn this setting on, then turn on each site in its Site Controls. Turning this setting off stops every site.",
                           comment: "The briefing shown before websites may reach apps on this Mac. fetch, XMLHttpRequest and WebSocket are API names: keep them as they are.")
         guard let reason else {
             ConfirmSheet.notice(in: self, title: String(localized: "Apps on This Mac", comment: "Title of the briefing about the apps-on-this-Mac setting."),
@@ -4311,7 +4407,7 @@ final class SettingsView: NSView, NSTextFieldDelegate {
         if WebRTCProtection.isAvailable {
             webRTCToggle.isOn = WebRTCProtection.isOn
             let webRTCRow = FormRow(title: String(localized: "Protect IP address from WebRTC", comment: "A setting in Settings › Privacy: turns WebRTC off, except on sites you allow. WebRTC is a name: keep it as it is."),
-                                    detail: String(localized: "WebRTC, which sites use for calls, can show them your real IP address even while you use a proxy or VPN. When on, it’s off except on sites you allow in Site Controls.",
+                                    detail: String(localized: "WebRTC, which sites use for calls, can show them your real IP address even while you use a proxy or VPN. When this setting is on, only sites you allow in Site Controls can use WebRTC.",
                                                    comment: "Explanation under “Protect IP address from WebRTC” in Settings › Privacy. WebRTC is a name: keep it as it is. Site Controls is the panel from the address."),
                                     control: webRTCToggle)
             webRTCRow.keywords = String(localized: "webrtc ip address leak proxy vpn calls privacy", comment: "Words that find the Protect IP address from WebRTC setting with Find a setting in Settings. Not shown.")
@@ -4531,13 +4627,13 @@ final class SettingsView: NSView, NSTextFieldDelegate {
         translateInto.options = [DropdownButton.Option(title: String(localized: "System (\(systemName))",
                                                                      comment: "The first choice of Translate pages into, in Settings › Translation: the Mac's language, by name."), image: nil)]
             + languages.map { DropdownButton.Option(title: $0.name, image: nil) }
-        translateInto.selectedIndex = PageTranslator.chosenLanguage.flatMap { chosen in languages.firstIndex { $0.id == chosen }.map { $0 + 1 } } ?? 0
+        translateInto.selectedIndex = translateIntoIndex
         translateOffer.isOn = PageTranslator.offers
         translationGroup.add(FormRow(title: String(localized: "Translate pages into", comment: "A setting in Settings › Translation."),
                                      detail: String(localized: "The language you read.", comment: "Explanation under “Translate pages into” in Settings › Translation."),
                                      control: translateInto))
         translationGroup.add(FormRow(title: String(localized: "Offer to translate", comment: "A setting in Settings › Translation."),
-                                     detail: String(localized: "When a page is in another language, Zigzag asks once per site.", comment: "Explanation under “Offer to translate” in Settings › Translation."),
+                                     detail: String(localized: "Zigzag asks on each page in another language.", comment: "Explanation under “Offer to translate” in Settings › Translation."),
                                      control: translateOffer))
         neverGroup.removeAllRows()
         let choices = PageTranslator.Choices()
@@ -4685,9 +4781,11 @@ final class SettingsView: NSView, NSTextFieldDelegate {
                 entries.map { entry -> FoldRow in
                     let editor = ShortcutRow.Editor(isCustom: {
                         ExtensionShortcuts.isCustom(commandID: entry.id, of: extensionID)
-                    }, set: { combo in
+                    }, set: { press in
+                        let combo = press.flatMap(ExtensionShortcuts.combo(from:)) ?? Shortcuts.Combo.none
+                        let others = press.map { Shortcuts.itemKeys(for: Shortcuts.spellings(of: $0)) } ?? []
                         do {
-                            try ExtensionShortcuts.set(combo, for: entry.id, of: extensionID, in: ExtensionShortcuts.contexts(in: ExtensionCenter.loadedHosts))
+                            try ExtensionShortcuts.set(combo, alsoWritten: others, for: entry.id, of: extensionID, in: ExtensionShortcuts.contexts(in: ExtensionCenter.loadedHosts))
                             return .done(takenFrom: nil)
                         } catch {
                             return .refused((error as? ExtensionShortcuts.Refusal).map(ExtensionShortcuts.message(for:)) ?? error.localizedDescription)
@@ -4711,22 +4809,22 @@ final class SettingsView: NSView, NSTextFieldDelegate {
         if (obj.object as? NSTextField) === settingSearch.field { searchChanged() }
         if (obj.object as? NSTextField) === flagSearch.field { layoutDocument() }
         if (obj.object as? NSTextField) === sitesSearch.field { sitesSearchChanged() }
-        if (obj.object as? NSTextField) === extensionsSearch.field { extensionsSearchChanged() }
+        if (obj.object as? NSTextField) === extensionsSearch.field { layoutDocument() }
         if (obj.object as? NSTextField) === siteDataToolbar.search.field { siteDataList.model?.query = siteDataToolbar.search.stringValue }
         if (obj.object as? NSTextField) === downloadRuleTest.field { updateDownloadRuleTest() }
     }
 
     /// Site Permissions' own search: its boxes narrow to the sites that match, past the first 30.
     private func sitesSearchChanged() {
-        // The sites past the first 30 are listed only while it's searched.
-        if !sitesShowAll, sitesListed > 30 { reloadPrivacy() }
-        sitesGroup.boxFilter = FoldStyle.words(sitesSearch.stringValue)
+        relistSites()
         layoutDocument()
     }
 
-    private func extensionsSearchChanged() {
-        extensionsGroup.boxFilter = FoldStyle.words(extensionsSearch.stringValue)
-        layoutDocument()
+    /// The sites past the first 30 are listed once asked for, and while a search looks through them.
+    private var listsEverySite: Bool { sitesShowAll || isSearching || !FoldStyle.words(sitesSearch.stringValue).isEmpty }
+
+    private func relistSites() {
+        if sitesListed > 30, listsEverySite != sitesListedAll { reloadPrivacy() }
     }
 
     // MARK: Finding a setting
@@ -4738,13 +4836,16 @@ final class SettingsView: NSView, NSTextFieldDelegate {
         items.forEach { $0.isSelected = !isSearching && $0.pane == pane }
         moveSectionSelection(animated: false)
         refreshTitle()
-        // Every pane is searched, so each is made now if it wasn't; boxes inside stay folded and unmade.
-        if isSearching { buildIfNeeded(SettingsPane.allCases) }
-        readShortcuts()
-        if isSearching { readSoon(SettingsPane.allCases) }
-        // "Find a setting" finds sites by name too: the list is read if no pane with it has been shown yet.
-        if isSearching, siteDataList.model == nil || siteDataList.model?.state == .idle { reloadSiteData() }
-        layoutDocument()
+        layingOutOnce {
+            // Every pane is searched, so each is made now if it wasn't; boxes inside stay folded and unmade.
+            if isSearching { buildIfNeeded(SettingsPane.allCases) }
+            readShortcuts()
+            if isSearching { readSoon(SettingsPane.allCases) }
+            relistSites()
+            // "Find a setting" finds sites by name too: the list is read if no pane with it has been shown yet.
+            if isSearching, siteDataList.model == nil || siteDataList.model?.state == .idle { reloadSiteData() }
+            layoutDocument()
+        }
         documentView.scroll(.zero)
     }
 
@@ -4762,7 +4863,7 @@ final class SettingsView: NSView, NSTextFieldDelegate {
         }
         if control === extensionsSearch.field, selector == #selector(cancelOperation(_:)), !extensionsSearch.stringValue.isEmpty {
             extensionsSearch.stringValue = ""
-            extensionsSearchChanged()
+            layoutDocument()
             return true
         }
         if control === siteDataToolbar.search.field, selector == #selector(cancelOperation(_:)), !siteDataToolbar.search.stringValue.isEmpty {
@@ -4798,6 +4899,8 @@ final class SettingsView: NSView, NSTextFieldDelegate {
     /// Shortcuts' boxes, one per menu, and Downloads' rule boxes.
     var debugShortcutBoxes: [FoldBox] { shortcutsGroup.rows.compactMap { $0 as? FoldBox } }
     var debugRuleBoxes: [FoldBox] { downloadRuleRows.map(\.row) }
+    /// A download rule's switch, or a file type's.
+    func debugRuleToggle(_ id: UUID) -> Toggle? { downloadRuleToggles[id] }
     var debugDeveloperSitesBox: FoldBox? { developmentSitesGroup.rows.first as? FoldBox }
     /// Search Includes' source rows and toggles.
     var debugSearchIncludeRows: [FormRow] { searchIncludesGroup.rows.compactMap { $0 as? FormRow } }
@@ -4863,7 +4966,7 @@ final class SettingsView: NSView, NSTextFieldDelegate {
     }
     func debugSearchExtensions(_ text: String) {
         extensionsSearch.stringValue = text
-        extensionsSearchChanged()
+        layoutDocument()
     }
     /// open <name>: the box headed by that name opened, as a click does. top <heading>: the page scrolled to it.
     func debugFold(_ arg: String) {
@@ -5001,8 +5104,12 @@ final class SettingsView: NSView, NSTextFieldDelegate {
     /// Settings › Profiles listing this data from profiles in no list, as if just read from disk.
     func debugShowUnlisted(_ ids: [UUID]) { showUnlisted(ids) }
     var debugUnlistedRows: [NSView] { unlistedGroup.rows }
+    /// Settings › Translation as the Mac's languages arrive.
+    func debugShowLanguages(_ found: [(id: String, name: String)]) { showLanguages(found) }
     /// Settings › Profiles' rows, the first profile's first.
     var debugProfileRows: [ProfileSettingsRow] { profileRows }
+    var debugSpaceRows: [SpaceSettingsRow] { spaceRows }
+    var debugRouteRows: [SiteRouteRow] { routeRows.map(\.row) }
 
     /// flags find <text> | all | top: Settings › Developer › Feature Flags searched, Show All opened, or scrolled to.
     func debugFlags(_ arg: String) {
@@ -5272,6 +5379,12 @@ final class SettingsView: NSView, NSTextFieldDelegate {
 
         // A search: what matches, from every section, under the section's name.
         let words = searchWords
+        // A list's own search counts only while its field shows.
+        func ownSearch(_ field: FilledField, of count: Int) -> [String] {
+            !isSearching && count >= FoldStyle.searchFrom ? FoldStyle.words(field.stringValue) : []
+        }
+        extensionsGroup.boxFilter = ownSearch(extensionsSearch, of: extensionCount)
+        sitesGroup.boxFilter = ownSearch(sitesSearch, of: sitesListed)
         for pane in SettingsPane.allCases {
             for (title, group) in groups(of: pane) { group.filter(words, names: [pane.title, pane.keywords, title ?? ""]) }
         }
@@ -5497,14 +5610,45 @@ final class SettingsView: NSView, NSTextFieldDelegate {
         String(localized: "Rules run from the top. Drag one to change its order.", comment: "Under the download rules in Settings › Downloads, when there are two or more: the first match wins, and dragging a rule changes the order.")
     }
 
-    /// Rule boxes in order; each toggles, drags, edits or deletes its rule, its saved answers inside (#536).
+    /// A rule turned on or off flips its switch in place, so the keyboard stays on it; anything else lists them again.
+    private func downloadRulesChanged() {
+        let rules = DownloadRulesStore.shared.rules
+        func switchedOn(_ rules: [DownloadRule]) -> [DownloadRule] {
+            rules.map { rule in
+                var rule = rule
+                rule.isEnabled = true
+                return rule
+            }
+        }
+        guard switchedOn(rules) == switchedOn(listedDownloadRules) else { return reloadDownloadRules() }
+        listedDownloadRules = rules
+        for rule in rules { downloadRuleToggles[rule.id]?.isOn = rule.isEnabled }
+        updateDownloadRuleTest()
+    }
+
+    /// A listed rule as it is now: its switch may have been flipped since.
+    private static func current(_ rule: DownloadRule) -> DownloadRule {
+        DownloadRulesStore.shared.rules.first { $0.id == rule.id } ?? rule
+    }
+
+    /// The rules, the file types and the test address, laid out once their rows are all there.
     private func reloadDownloadRules() {
+        layingOutOnce {
+            listedDownloadRules = DownloadRulesStore.shared.rules
+            downloadRuleToggles = [:]
+            listDownloadRules()
+            reloadDownloadTypes()
+            updateDownloadRuleTest()
+        }
+    }
+
+    /// Rule boxes in order; each toggles, drags, edits or deletes its rule, its saved answers inside (#536).
+    private func listDownloadRules() {
         downloadRulesGroup.removeAllRows()
         // A rule's saved site answers are each profile's (#802): the boxes show and forget the profile Settings is on.
         let profile = self.profile
+        downloadRulesProfile = profile.id
         downloadRuleRows = []
-        updateDownloadRuleTest()
-        reloadDownloadTypes()
         // File types have their own list below; only handoff rules here.
         let rules = DownloadRulesStore.shared.rules.filter { !$0.action.kind.isDestination }
         guard !rules.isEmpty else {
@@ -5519,13 +5663,14 @@ final class SettingsView: NSView, NSTextFieldDelegate {
         for rule in rules {
             let toggle = Toggle(isOn: rule.isEnabled)
             toggle.onChange = { isOn in DownloadRulesStore.shared.setEnabled(isOn, for: rule.id) }
+            downloadRuleToggles[rule.id] = toggle
             toggle.setAccessibilityLabel(String(localized: "Turn \(rule.name) on or off", comment: "A download rule's switch for VoiceOver. The placeholder is the rule's name."))
 
             let edit = IconButton(symbol: "slider.horizontal.3", size: .compact,
                                   toolTip: String(localized: "Change Rule", comment: "Tooltip of the button that changes a download rule."))
             edit.onClick = { [weak self] _ in
                 guard let self else { return }
-                DownloadRuleSheet.show(in: self, kind: rule.action.kind, rule: rule)
+                DownloadRuleSheet.show(in: self, kind: rule.action.kind, rule: Self.current(rule))
             }
             let remove = IconButton(symbol: "trash", size: .compact,
                                     toolTip: String(localized: "Delete Rule", comment: "Tooltip of the button that deletes a download rule."))
@@ -5566,7 +5711,7 @@ final class SettingsView: NSView, NSTextFieldDelegate {
                     let forget = IconButton(symbol: "xmark", size: .compact,
                                             toolTip: String(localized: "Forget the Answer for Every Site", comment: "Tooltip of the button that forgets a download rule's standing answer about handing off, which it was given for every site."))
                     forget.onClick = { _ in
-                        var remembered = rule
+                        var remembered = Self.current(rule)
                         remembered.handoffAnswer = nil
                         DownloadRulesStore.shared.update(remembered)
                         reload()
@@ -5648,6 +5793,7 @@ final class SettingsView: NSView, NSTextFieldDelegate {
             let types = DownloadRule.Match.extensions(in: rule.pattern).joined(separator: ", ")
             let toggle = Toggle(isOn: rule.isEnabled)
             toggle.onChange = { isOn in DownloadRulesStore.shared.setEnabled(isOn, for: rule.id) }
+            downloadRuleToggles[rule.id] = toggle
             toggle.setAccessibilityLabel(String(localized: "Turn \(types) on or off", comment: "A per-extension destination's switch for VoiceOver. The placeholder is the file extensions it names, like pdf, epub."))
 
             let previous = index > 0 ? rules[index - 1].id : nil
@@ -5665,7 +5811,7 @@ final class SettingsView: NSView, NSTextFieldDelegate {
                                   toolTip: String(localized: "Change File Type", comment: "Tooltip of the button that changes a per-extension destination."))
             edit.onClick = { [weak self] _ in
                 guard let self else { return }
-                DownloadRuleSheet.show(in: self, kind: rule.action.kind, rule: rule)
+                DownloadRuleSheet.show(in: self, kind: rule.action.kind, rule: Self.current(rule))
             }
             let remove = IconButton(symbol: "trash", size: .compact,
                                     toolTip: String(localized: "Delete File Type", comment: "Tooltip of the button that deletes a per-extension destination."))
@@ -5696,7 +5842,7 @@ final class SettingsView: NSView, NSTextFieldDelegate {
     /// Tests the address as a link and as a download: the first matching rule and its expanded first field.
     private func updateDownloadRuleTest() {
         // A wrapping result adds a line, so relayout.
-        defer { if pane == .downloads, paneWidth > 0 { layoutDocument() } }
+        defer { if pane == .downloads || isSearching, paneWidth > 0 { layoutDocument() } }
         guard let row = downloadRuleTestRow else { return }
         let typed = downloadRuleTest.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !typed.isEmpty else {
@@ -5844,9 +5990,9 @@ final class SettingsView: NSView, NSTextFieldDelegate {
         }
         let detail = MCPService.problem == nil ? MCPService.address
             : MCPService.replacedKeyForBusyPort
-            ? String(localized: "Couldn’t start. Port \(Int(MCPService.port)) is in use by another app, so Zigzag made a new key. Give your AI apps the new key.",
+            ? String(localized: "Couldn’t start. Port \(String(MCPService.port)) is in use by another app, so Zigzag made a new key. Give your AI apps the new key.",
                      comment: "Under “Server address” in Settings › Automation when another app holds the MCP server's port: Zigzag replaced the key, since an AI app connecting there may have sent the old one to that app. The placeholder is a port number.")
-            : String(localized: "Couldn’t start. Port \(Int(MCPService.port)) may be in use by another app.",
+            : String(localized: "Couldn’t start. Port \(String(MCPService.port)) may be in use by another app.",
                      comment: "Under “Server address” in Settings › Automation when Zigzag's MCP server couldn't start. The placeholder is a port number.")
         let rows = [aiAddressRow, aiKeyRow, aiSetupRow, aiPromptRow]
         guard rows.contains(where: { $0.isAvailable != shown }) || aiAddressRow.detailText != detail else { return }
@@ -5953,18 +6099,42 @@ final class SettingsView: NSView, NSTextFieldDelegate {
         needsLayout = true
     }
 
+    /// The address kept, in its field.
+    private func showCustomSearch() {
+        customSearchShown = SearchEngine.customTemplate
+        customSearch.stringValue = customSearchShown
+        customSearch.isInvalid = false
+        customSearchRefused = nil
+    }
+
+    /// The field left without Return: its address is kept too, but an emptied field shows the one kept again.
+    @objc private func customSearchLeft(_ notification: Notification) {
+        guard notification.userInfo?[NSText.movementUserInfoKey] as? Int != NSTextMovement.return.rawValue else { return }
+        let text = customSearch.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.isEmpty { showCustomSearch() } else if text != customSearchRefused { customSearchChanged() }
+    }
+
+    /// Return: an address Zigzag can't use is marked and not kept, as the proxy's are.
     @objc private func customSearchChanged() {
         let text = customSearch.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard text.isEmpty || SearchEngine.isValidTemplate(text) else {
+        // As it was: what another window's Settings kept meanwhile stands.
+        guard text != customSearchShown else { return showCustomSearch() }
+        customSearch.isInvalid = !text.isEmpty && !SearchEngine.isValidTemplate(text)
+        guard !customSearch.isInvalid else {
+            // Not once another engine is chosen or Settings is closed.
+            guard window != nil, Library.shared.searchEngine == .custom else { return }
+            customSearchRefused = text
             Toast.show(String(localized: "Use a web address with %s where the words go.",
                               comment: "Toast when the custom search address in Settings › Search isn't valid. Keep %s as it is."),
                        symbol: "exclamationmark.triangle", duration: 3, over: self, area: bounds)
             return
         }
         SearchEngine.customTemplate = text
+        customSearchShown = text
+        customSearchRefused = nil
         // Its name and icon come from the address.
         FaviconStore.shared.prefetch(for: SearchEngine.custom.homeURL)
-        refresh()
+        refreshEngines()
     }
 
     /// Every switch and menu of the panes made so far, as things are now. A pane made later is refreshed then
@@ -5979,12 +6149,19 @@ final class SettingsView: NSView, NSTextFieldDelegate {
         defaultStatus.isHidden = !isDefault
         defaultButton.isHidden = isDefault
         quitToggle.isOn = AppDelegate.asksBeforeQuitting
+        if isBuilt(.general) {
+            launchChoice.selectedIndex = Self.launchChoiceIndex
+            automaticUpdatesToggle.isOn = Updater.installsAutomatically
+            betaUpdatesToggle.isOn = Updater.getsBetas
+        }
         if isBuilt(.downloads) { refreshDownloadPlaceRules() }
         if isBuilt(.privacy) {
             blockingToggle.isOn = ContentBlocker.isEnabled
             webRTCToggle.isOn = WebRTCProtection.isOn
             javaScript.selectedIndex = SiteJavaScript.isAllowed ? 0 : 1
             cookieBanners.selectedIndex = CookieBanners.Mode.allCases.firstIndex(of: CookieBanners.mode) ?? 0
+            privatePinsToggle.isOn = SidebarView.pinsInPrivateWindows
+            downloadsAskToggle.isOn = SitePermissions.asksBeforeDownloads
         }
         if isBuilt(.tabs) {
             controlTabRow?.detailText = Self.controlTabDetail
@@ -6009,6 +6186,8 @@ final class SettingsView: NSView, NSTextFieldDelegate {
         refreshNewTabPlace()
         if isBuilt(.search) {
             suggestionsToggle.isOn = SuggestionFetcher.isOn
+            refreshCustomSearch()
+            if customSearchShown != SearchEngine.customTemplate, customSearch.field.currentEditor() == nil { showCustomSearch() }
             let sources = CommandBarSources.current
             for (source, toggle) in sourceToggles { toggle.isOn = sources[source] }
         }
@@ -6058,7 +6237,10 @@ final class SettingsView: NSView, NSTextFieldDelegate {
             developerBarToggle.isOn = DeveloperTools.showsInBar
             developerTrustToggle.isOn = DeveloperTools.trustsLocalServers
         }
-        if isBuilt(.spaces) { ownProfileToggle.isOn = Library.newSpacesGetOwnProfile }
+        if isBuilt(.spaces) {
+            ownProfileToggle.isOn = Library.newSpacesGetOwnProfile
+            spaceRows.forEach { $0.refreshSummary() }
+        }
         if isBuilt(.mini) {
             miniToggle.isOn = MiniWindowController.opensExternalLinks
             autohideMiniChromeToggle.isOn = MiniChromeAutohide.isOn
@@ -6070,8 +6252,12 @@ final class SettingsView: NSView, NSTextFieldDelegate {
         if isBuilt(.passwords) {
             saveToggle.isOn = PasswordCapture.offersToSave(in: profile)
             fillToggle.isOn = Autofill.isOn(in: profile)
+            cardToggle.isOn = ContactCard.isOn
         }
-        if isBuilt(.translation) { translateOffer.isOn = PageTranslator.offers }
+        if isBuilt(.translation) {
+            translateOffer.isOn = PageTranslator.offers
+            translateInto.selectedIndex = translateIntoIndex
+        }
         (generalGroup.rows + yourDataGroup.rows).forEach { $0.needsLayout = true }
     }
 
@@ -6092,9 +6278,9 @@ final class SettingsView: NSView, NSTextFieldDelegate {
     private func beginDrag(_ row: SpaceSettingsRow, event: NSEvent) -> Bool {
         SpaceEditorPanel.current?.close()
         let spaceID = row.spaceID
-        return carry(row, among: spaceRows, in: spacesGroup, event: event, drop: { target in
+        return carry(row, among: spaceRows.map { ($0.spaceID, $0) }, of: { Library.shared.spaces.map(\.id) }, in: spacesGroup, event: event, drop: { next in
             BrowserWindowController.changeLibrary(String(localized: "Move Space", comment: "What Edit › Undo undoes after a space is dragged to a new place.")) {
-                Library.shared.moveSpace(spaceID, to: target)
+                Library.shared.moveSpace(spaceID, before: next)
             }
         }, reload: { [weak self] in
             self?.reloadSpaces()
@@ -6105,8 +6291,9 @@ final class SettingsView: NSView, NSTextFieldDelegate {
     /// A profile drags as a space does, among the profiles after the first, which stays first.
     private func beginProfileDrag(_ row: ProfileSettingsRow, event: NSEvent) -> Bool {
         let profileID = row.profileID
-        return carry(row, among: Array(profileRows.dropFirst()), in: profilesGroup, event: event, drop: { target in
-            Library.shared.moveProfile(profileID, to: target)
+        return carry(row, among: profileRows.dropFirst().map { ($0.profileID, $0) }, of: { Library.shared.profiles.map(\.id) }, in: profilesGroup, event: event, drop: { next in
+            let others = Library.shared.profiles.dropFirst().map(\.id).filter { $0 != profileID }
+            Library.shared.moveProfile(profileID, to: next.flatMap(others.firstIndex(of:)) ?? others.count)
         }, reload: { [weak self] in
             self?.reloadProfiles()
             return self?.profileRows.first { $0.profileID == profileID }
@@ -6114,13 +6301,16 @@ final class SettingsView: NSView, NSTextFieldDelegate {
     }
 
     /// Carries `row` among `rows` in `group`: it stays faint in place, a see-through copy follows the pointer, and a
-    /// line marks where it lands. `drop` hears its new index among `rows`; `reload` rebuilds the list and gives the
-    /// row the copy lands on.
-    private func carry(_ row: CarriedSettingsRow, among rows: [CarriedSettingsRow], in group: NSView, event: NSEvent,
-                       drop: (Int) -> Void, reload: () -> CarriedSettingsRow?) -> Bool {
-        guard let window, let startIndex = rows.firstIndex(where: { $0 === row }) else { return false }
+    /// line marks where it lands. `order` is the whole list, with what has no row (AI Apps' space); `drop` hears which of
+    /// it the row now goes before, nil at the end; `reload` rebuilds the list and gives the row the copy lands on.
+    private func carry(_ row: CarriedSettingsRow, among rows: [(id: UUID, row: CarriedSettingsRow)], of order: @escaping () -> [UUID],
+                       in group: NSView, event: NSEvent, drop: @escaping (UUID?) -> Void, reload: @escaping () -> CarriedSettingsRow?) -> Bool {
+        // A row a search hides keeps an old frame: only those shown are places to land.
+        let shown = rows.filter { !$0.row.isHidden }
+        guard let window, shown.count > 1, let startIndex = shown.firstIndex(where: { $0.row === row }) else { return false }
+        let id = shown[startIndex].id
         CarriedSettingsRow.isReordering = true
-        rows.forEach { $0.isHovered = false }
+        rows.forEach { $0.row.isHovered = false }
         // Lifted for its picture: its own solid card, so the copy reads off the list.
         row.isLifted = true
         let copy = CarriedCopy(of: row, picture: CarriedCopy.picture(of: row), grabbedAt: window.convertPoint(toScreen: event.locationInWindow),
@@ -6131,25 +6321,41 @@ final class SettingsView: NSView, NSTextFieldDelegate {
         let line = InsertionLineView()
         line.isHidden = true
         group.addSubview(line)
-        let others = rows.filter { $0 !== row }
+        let others = shown.filter { $0.row !== row }
         var target = startIndex
-        let released = CarriedCopy.track(in: window) { event in
-            copy.follow(window.convertPoint(toScreen: event.locationInWindow))
-            self.documentView.autoscroll(with: event)
+        follow(copy, in: window, moved: { point in
             // Its new place: after every other row whose middle is above the pointer.
-            let y = group.convert(event.locationInWindow, from: nil).y
-            target = Self.carriedTarget(at: y, middles: others.map(\.frame.midY))
+            target = Self.carriedTarget(at: group.convert(point, from: nil).y, middles: others.map(\.row.frame.midY))
             line.isHidden = target == startIndex
-            Tokens.Motion.withoutAnimation { line.frame = Self.carriedLine(target: target, others: others.map(\.frame), width: group.bounds.width) }
-        }
-        line.removeFromSuperview()
-        CarriedSettingsRow.isReordering = false
-        if released != nil, target != startIndex { drop(target) }
-        let landing = reload()
-        layoutSubtreeIfNeeded()
-        row.alphaValue = 1
-        copy.land(on: landing) { [weak self] in self?.syncRowHover() }
+            Tokens.Motion.withoutAnimation { line.frame = Self.carriedLine(target: target, others: others.map(\.row.frame), width: group.bounds.width) }
+        }, ended: { [self] released in
+            line.removeFromSuperview()
+            CarriedSettingsRow.isReordering = false
+            if released, target != startIndex { drop(SpaceReorder.next(id, at: target, among: others.map(\.id), in: order())) }
+            let landing = reload()
+            layoutSubtreeIfNeeded()
+            row.alphaValue = 1
+            copy.land(on: landing) { [weak self] in self?.syncRowHover() }
+        })
         return true
+    }
+
+    /// Follows the pointer with `copy` until it's let go: `moved` hears where it is in the window at each move, and again
+    /// at each step the page scrolls under it; `ended` hears whether it was let go, not called off.
+    private func follow(_ copy: CarriedCopy, in window: NSWindow, moved: @escaping (NSPoint) -> Void, ended: @escaping (Bool) -> Void) {
+        var pointer = NSPoint.zero
+        let scroller = TouchAutoscroll(scroll: scroll) { _ in moved(pointer) }
+        CarriedCopy.carry(in: window, moved: { [scroll] event in
+            pointer = event.locationInWindow
+            copy.follow(window.convertPoint(toScreen: pointer))
+            // Past the page's edge it scrolls as at the edge.
+            let page = scroll.convert(scroll.bounds, to: nil)
+            scroller.follow(NSPoint(x: min(max(pointer.x, page.minX), page.maxX), y: min(max(pointer.y, page.minY), page.maxY)))
+            moved(pointer)
+        }, ended: { released in
+            scroller.stop()
+            ended(released != nil)
+        })
     }
 
     /// Where a carried row lands: after every other row whose middle is above `y`.
@@ -6175,7 +6381,10 @@ final class SettingsView: NSView, NSTextFieldDelegate {
     /// Drags like a space: the rule stays faint in place, a translucent copy follows the pointer, and a line marks the
     /// drop. Nothing moves until drop.
     private func beginDownloadRuleDrag(_ row: FoldBox, event: NSEvent) -> Bool {
-        guard let window, let startIndex = downloadRuleRows.firstIndex(where: { $0.row === row }) else { return false }
+        let order = downloadRuleRows
+        let visible = order.filter { !$0.row.isHidden }
+        guard let window, visible.count > 1, let startIndex = visible.firstIndex(where: { $0.row === row }) else { return false }
+        let id = visible[startIndex].id
         // The box is its own card for the drag image.
         let copy = CarriedCopy(of: row, picture: CarriedCopy.picture(of: row), grabbedAt: window.convertPoint(toScreen: event.locationInWindow),
                                ground: nil, radius: FoldStyle.radius)
@@ -6184,29 +6393,26 @@ final class SettingsView: NSView, NSTextFieldDelegate {
         let line = InsertionLineView()
         line.isHidden = true
         downloadRulesGroup.addSubview(line)
-        let others = downloadRuleRows.filter { $0.row !== row }
+        let others = visible.filter { $0.row !== row }
         var target = startIndex
-        let released = CarriedCopy.track(in: window) { event in
-            copy.follow(window.convertPoint(toScreen: event.locationInWindow))
-            self.documentView.autoscroll(with: event)
+        follow(copy, in: window, moved: { [downloadRulesGroup] point in
             // New index: after every other rule whose middle is above the pointer.
-            let y = self.downloadRulesGroup.convert(event.locationInWindow, from: nil).y
-            target = others.filter { $0.row.frame.midY < y }.count
+            target = Self.carriedTarget(at: downloadRulesGroup.convert(point, from: nil).y, middles: others.map(\.row.frame.midY))
             line.isHidden = target == startIndex
             // The line sits in the gap between two boxes.
             let edge = target < others.count ? others[target].row.frame.minY - FoldStyle.gap / 2 : (others.last?.row.frame.maxY ?? 0) + FoldStyle.gap / 2
-            Tokens.Motion.withoutAnimation { line.frame = NSRect(x: 0, y: round(edge) - 3, width: self.downloadRulesGroup.bounds.width, height: 6) }
-        }
-        line.removeFromSuperview()
-        let ruleID = downloadRuleRows[startIndex].id
-        if released != nil, target != startIndex {
-            // The store's change signal rebuilds the list. The list shows only handoff rules, so move before the target
-            // rule's id, not an index.
-            DownloadRulesStore.shared.move(ruleID, before: target < others.count ? others[target].id : nil)
-        }
-        layoutSubtreeIfNeeded()
-        row.alphaValue = 1
-        copy.land(on: downloadRuleRows.first { $0.id == ruleID }?.row)
+            Tokens.Motion.withoutAnimation { line.frame = NSRect(x: 0, y: round(edge) - 3, width: downloadRulesGroup.bounds.width, height: 6) }
+        }, ended: { [self] released in
+            line.removeFromSuperview()
+            if released, target != startIndex {
+                // The store's change signal rebuilds the list. The list shows only handoff rules, so move before the target
+                // rule's id, not an index.
+                DownloadRulesStore.shared.move(id, before: SpaceReorder.next(id, at: target, among: others.map(\.id), in: order.map(\.id)))
+            }
+            layoutSubtreeIfNeeded()
+            row.alphaValue = 1
+            copy.land(on: downloadRuleRows.first { $0.id == id }?.row)
+        })
         return true
     }
 
@@ -6230,32 +6436,20 @@ final class SettingsView: NSView, NSTextFieldDelegate {
         routesGroup.addSubview(line)
         let others = visible.filter { $0.row !== row }
         var target = startIndex
-        let released = CarriedCopy.track(in: window) { event in
-            copy.follow(window.convertPoint(toScreen: event.locationInWindow))
-            self.documentView.autoscroll(with: event)
+        follow(copy, in: window, moved: { [routesGroup] point in
             // Its new place: after every other visible row whose middle is above the pointer.
-            let y = self.routesGroup.convert(event.locationInWindow, from: nil).y
-            target = others.filter { $0.row.frame.midY < y }.count
+            target = Self.carriedTarget(at: routesGroup.convert(point, from: nil).y, middles: others.map(\.row.frame.midY))
             line.isHidden = target == startIndex
-            let edge = target < others.count ? others[target].row.frame.minY : others.last?.row.frame.maxY ?? 0
-            Tokens.Motion.withoutAnimation { line.frame = NSRect(x: 0, y: round(edge) - 3, width: self.routesGroup.bounds.width, height: 6) }
-        }
-        line.removeFromSuperview()
-        row.alphaValue = originalOpacity
-        if released != nil, target != startIndex {
-            // In search results the last visible row can have hidden rows below it. Drop just after that row.
-            let before: UUID?
-            if target < others.count {
-                before = others[target].id
-            } else if let last = others.last, let index = order.firstIndex(where: { $0.id == last.id }) {
-                before = order.dropFirst(index + 1).first(where: { $0.id != id })?.id
-            } else {
-                before = nil
+            Tokens.Motion.withoutAnimation { line.frame = Self.carriedLine(target: target, others: others.map(\.row.frame), width: routesGroup.bounds.width) }
+        }, ended: { [self] released in
+            line.removeFromSuperview()
+            row.alphaValue = originalOpacity
+            if released, target != startIndex {
+                Library.shared.moveRoute(id, before: SpaceReorder.next(id, at: target, among: others.map(\.id), in: order.map(\.id)))
             }
-            Library.shared.moveRoute(id, before: before)
-        }
-        layoutSubtreeIfNeeded()
-        copy.land(on: routeRows.first { $0.id == id }?.row)
+            layoutSubtreeIfNeeded()
+            copy.land(on: routeRows.first { $0.id == id }?.row)
+        })
         return true
     }
 
@@ -6381,7 +6575,7 @@ final class SettingsView: NSView, NSTextFieldDelegate {
                 Task { @MainActor in
                     await WebsiteData.clear(.cache, in: store)
                     cache?.flash(Self.cleared)
-                    self?.reloadSiteData()
+                    self?.reloadSiteData(afterClearing: true)
                 }
             }
         }
@@ -6396,7 +6590,7 @@ final class SettingsView: NSView, NSTextFieldDelegate {
                 Task { @MainActor in
                     await WebsiteData.clear(.cookies, keeping: kept, in: store)
                     cookies?.flash(Self.cleared)
-                    self?.reloadSiteData()
+                    self?.reloadSiteData(afterClearing: true)
                 }
             }
         }
@@ -6471,7 +6665,9 @@ final class SettingsView: NSView, NSTextFieldDelegate {
                 SiteJavaScript.forgetAll()
                 ClientCertificates.forgetAll(profile: profile.id)
                 ClientCertificates.forgetAllSessions(in: profile.storeIfMade)
+                let boosted = SiteBoosts.sites
                 SiteBoosts.forgetAll()
+                boosted.forEach { PageBoosts.refreshOpenTabs(site: $0) }
                 SiteIcons.forgetAll()
                 SiteUserAgents.forgetAll()
                 KeptCookies.setSites([], in: profile.id)
@@ -6501,8 +6697,7 @@ final class SettingsView: NSView, NSTextFieldDelegate {
             self?.reloadPrivacy()
             self?.layoutDocument()
         }
-        // Searching its own list, every match shows, past the first 30.
-        let showsAll = sitesShowAll || !FoldStyle.words(sitesSearch.stringValue).isEmpty
+        let showsAll = listsEverySite
         for site in sites.sorted() {
             let origin = origins[site]
             let url = URL(string: origin ?? "https://\(site)")
@@ -6568,6 +6763,23 @@ final class SettingsView: NSView, NSTextFieldDelegate {
                             self?.permissionsChangedHere.remove("\(origin)|\(permission.rawValue)")
                         }]
                     }
+                }
+            }
+
+            // The same switch as Site Controls. Off keeps nothing, so its row stays until Settings closes, as one set to Ask.
+            let localApps = "\(origin ?? "")|\(PermissionSubject.localReceivers)"
+            if let origin, SitePermissions.localReceivers(origin: origin, profile: profile.id) || permissionsChangedHere.contains(localApps) {
+                add(SitePanel.localAppsTitle) { [weak self] in
+                    let toggle = Toggle(isOn: SitePermissions.localReceivers(origin: origin, profile: profile.id))
+                    toggle.onChange = { [weak self] on in
+                        self?.permissionsChangedHere.insert(localApps)
+                        SitePermissions.setLocalReceivers(on, origin: origin, profile: profile.id)
+                        reload()
+                    }
+                    return [makeRow(SitePanel.localAppsTitle, control: toggle) { [weak self] in
+                        self?.permissionsChangedHere.remove(localApps)
+                        SitePermissions.setLocalReceivers(false, origin: origin, profile: profile.id)
+                    }]
                 }
             }
 
@@ -6741,6 +6953,7 @@ final class SettingsView: NSView, NSTextFieldDelegate {
                         guard var boost = SiteBoosts.all[site] else { return }
                         boost.style = ""
                         SiteBoosts.set(boost, forSite: site)
+                        PageBoosts.refreshOpenTabs(site: site)
                     }]
                 }
             }
@@ -6803,6 +7016,7 @@ final class SettingsView: NSView, NSTextFieldDelegate {
                 ClientCertificates.forget(site: site, profile: profile.id)
                 ClientCertificates.forgetSessions(site: site, in: profile.storeIfMade)
                 SiteBoosts.forget(site: site)
+                PageBoosts.refreshOpenTabs(site: site)
                 SiteIcons.forget(site: site)
                 KeptCookies.remove(site, in: profile.id)
                 self?.reloadPrivacy()
@@ -6817,8 +7031,8 @@ final class SettingsView: NSView, NSTextFieldDelegate {
             items.append((site, header, rows.map(\.words).joined(separator: " "), { makers.flatMap { $0() } }))
         }
         sitesListed = listed + more
+        sitesListedAll = showsAll
         for item in items { sitesGroup.add(fold("site \(item.site)", header: item.header, contents: item.contents, in: sitesListed, build: item.build)) }
-        sitesGroup.boxFilter = FoldStyle.words(sitesSearch.stringValue)
         if more > 0 {
             let all = PillButton(title: String(localized: "Show All", comment: "Button under the first 30 sites in Settings › Privacy."))
             all.onClick = { [weak self] _ in
@@ -6883,11 +7097,11 @@ final class SettingsView: NSView, NSTextFieldDelegate {
         return box
     }
 
-    /// A box opened or folded: remembered, and the page makes room for it.
+    /// A box opened or folded: remembered unless a search opened it, and the page makes room for it.
     private func setFold(_ box: FoldBox, _ open: Bool) {
-        folds[box.key] = open
+        if !box.isFound { folds[box.key] = open }
         FoldStyle.animate(in: documentView, { [weak self] in
-            box.isOpen = open
+            box.setOpen(open)
             self?.layoutDocument()
         }, completion: { box.settle() })
     }
@@ -7010,6 +7224,7 @@ final class SettingsView: NSView, NSTextFieldDelegate {
     private func reloadTrustedCertificates() {
         trustedCertificatesGroup.removeAllRows()
         let profileID = profile.id
+        certificatesProfile = profileID
         let sites = CertificateExceptions.rememberedSites(in: profileID)
         // Empty, it says so as the lists beside it do, rather than leaving a gap under its heading.
         if sites.isEmpty {
@@ -7045,7 +7260,7 @@ final class SettingsView: NSView, NSTextFieldDelegate {
 
     /// The profile's list: kept from the last time it was shown, and read again in the background, so it shows
     /// at once and never empties while it's looked at. Only read where it's listed.
-    private func reloadSiteData() {
+    private func reloadSiteData(afterClearing: Bool = false) {
         let timing = SettingsTiming.begin("reloadSiteData"); defer { timing.end() }
         counted("siteData")
         let profile = profile
@@ -7060,7 +7275,7 @@ final class SettingsView: NSView, NSTextFieldDelegate {
             siteDataList.showsAll = false
             siteDataList.model = model
         }
-        model.refresh()
+        model.refresh(afterClearing: afterClearing)
     }
 
     /// The list changed what it shows: the toolbar follows, and the page lays out again if the list's height or
@@ -7272,7 +7487,7 @@ final class KeyCaps: NSView {
     }
     private var caps: [KeyCap] = []
 
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
     override var intrinsicContentSize: NSSize {
         NSSize(width: caps.reduce(0) { $0 + $1.width } + Tokens.Space.x1 * CGFloat(max(0, caps.count - 1)), height: Tokens.Metric.keyCapHeight)
     }
@@ -7313,8 +7528,8 @@ final class ShortcutRow: InteractiveView, FoldRow {
     private let editor: Editor?
     struct Editor {
         let isCustom: () -> Bool
-        /// Gives the keys; the name of the command they were taken from, or why they can't be had.
-        let set: (Shortcuts.Combo) -> Outcome
+        /// Gives the keys pressed, or none; the name of the command they were taken from, or why they can't be had.
+        let set: (NSEvent?) -> Outcome
         let reset: () -> Void
     }
     enum Outcome { case done(takenFrom: String?), refused(String) }
@@ -7336,14 +7551,15 @@ final class ShortcutRow: InteractiveView, FoldRow {
 
     /// A row for a menu item, which you can change.
     convenience init(title text: String, item: NSMenuItem) {
-        let editor = Editor(isCustom: { Shortcuts.isCustom(item) }, set: { combo in
-            if let fixed = Shortcuts.reserved(combo) {
+        let editor = Editor(isCustom: { Shortcuts.isCustom(item) }, set: { press in
+            let keys = press.map(Shortcuts.spellings(of:)) ?? [.none]
+            if let fixed = keys.lazy.compactMap({ Shortcuts.reserved($0) }).first {
                 return .refused(String(localized: "Used for “\(fixed)”", comment: "In Settings › Shortcuts while recording, when the keys belong to a fixed command; its name."))
             }
-            if #available(macOS 15.4, *), let other = ExtensionShortcuts.extensionUsing(combo) {
+            if #available(macOS 15.4, *), let other = press.flatMap(ExtensionShortcuts.combo(from:)).flatMap({ ExtensionShortcuts.extensionUsing($0) }) {
                 return .refused(ExtensionShortcuts.message(for: .otherExtension(other)))
             }
-            let taken = Shortcuts.set(combo, for: item)
+            let taken = Shortcuts.set(keys, for: item)
             return .done(takenFrom: taken.map { $0.title.hasSuffix("…") ? String($0.title.dropLast()) : $0.title })
         }, reset: { Shortcuts.reset(item) })
         self.init(title: text, keys: Shortcuts.caps(item), item: item, editor: editor)
@@ -7361,13 +7577,12 @@ final class ShortcutRow: InteractiveView, FoldRow {
         resetButton.onClick = { [weak self] _ in
             guard let self, let editor = self.editor else { return }
             editor.reset()
-            self.onChange?()
+            self.finish(taken: nil)
         }
         removeButton.onClick = { [weak self] _ in
             guard let self, let editor = self.editor else { return }
-            self.stopRecording()
-            _ = editor.set(Shortcuts.Combo.none)
-            self.onChange?()
+            _ = editor.set(nil)
+            self.finish(taken: nil)
         }
     }
 
@@ -7381,7 +7596,7 @@ final class ShortcutRow: InteractiveView, FoldRow {
     }
 
     required init?(coder: NSCoder) { fatalError() }
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
 
     private func setup(keys: [String]) {
         self.keys = keys
@@ -7538,37 +7753,54 @@ final class ShortcutRow: InteractiveView, FoldRow {
         window?.makeFirstResponder(nil)
         monitor = TouchPress.addMonitor(matching: [.keyDown, .flagsChanged, .leftMouseDown]) { [weak self] event in
             guard let self else { return event }
-            switch event.type {
-            case .leftMouseDown:
-                // A click anywhere else ends it, unchanged.
-                if event.window !== self.window || !self.bounds.contains(self.convert(event.locationInWindow, from: nil)) { self.stopRecording() }
-                return event
-            case .flagsChanged:
-                self.showHeld(event.modifierFlags)
-                return nil
-            default:
-                let plain = event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty
-                if plain && event.keyCode == 53 { self.stopRecording(); return nil }
-                if plain && (event.keyCode == 51 || event.keyCode == 117) {
-                    _ = editor.set(Shortcuts.Combo.none)
-                    self.finish(taken: nil)
-                    return nil
-                }
-                guard let combo = Shortcuts.combo(from: event) else {
-                    self.fieldLabel.stringValue = String(localized: "Add ⌘, ⌥ or ⌃", comment: "In Settings › Shortcuts while recording, when the keys need a modifier.")
-                    self.fieldLabel.textColor = Tokens.Color.caution
-                    return nil
-                }
-                switch editor.set(combo) {
-                case .refused(let why):
-                    self.fieldLabel.stringValue = why
-                    self.fieldLabel.textColor = Tokens.Color.caution
-                case .done(let taken):
-                    self.finish(taken: taken)
-                }
+            return self.record(event, for: editor)
+        }
+    }
+
+    /// A key or a click while recording; nil when the row takes it.
+    private func record(_ event: NSEvent, for editor: Editor) -> NSEvent? {
+        let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        switch event.type {
+        case .leftMouseDown:
+            // A click anywhere else ends it, unchanged.
+            if event.window !== window || !bounds.contains(convert(event.locationInWindow, from: nil)) { stopRecording() }
+            return event
+        case .flagsChanged:
+            // Letting go of the keys leaves the reason up.
+            if let held = refusedHolding, modifiers.isSubset(of: held) { refusedHolding = modifiers; return nil }
+            refusedHolding = nil
+            showHeld(modifiers)
+            return nil
+        default:
+            let plain = modifiers.isEmpty
+            if plain && event.keyCode == 53 { stopRecording(); return nil }
+            if plain && (event.keyCode == 51 || event.keyCode == 117) {
+                _ = editor.set(nil)
+                finish(taken: nil)
                 return nil
             }
+            guard Shortcuts.combo(from: event) != nil else {
+                refuse(String(localized: "Add ⌘, ⌥ or ⌃", comment: "In Settings › Shortcuts while recording, when the keys need a modifier."), holding: modifiers)
+                return nil
+            }
+            switch editor.set(event) {
+            case .refused(let why):
+                refuse(why, holding: modifiers)
+            case .done(let taken):
+                finish(taken: taken)
+            }
+            return nil
         }
+    }
+
+    /// The modifiers still held since the field said why keys weren't taken; nil while it doesn't.
+    private var refusedHolding: NSEvent.ModifierFlags?
+
+    /// Says why the keys weren't taken, until another modifier goes down or recording ends.
+    private func refuse(_ why: String, holding modifiers: NSEvent.ModifierFlags) {
+        fieldLabel.stringValue = why
+        fieldLabel.textColor = Tokens.Color.caution
+        refusedHolding = modifiers
     }
 
     /// While recording: the modifiers you're holding, so you can see the shortcut forming.
@@ -7588,7 +7820,7 @@ final class ShortcutRow: InteractiveView, FoldRow {
 
     private func finish(taken name: String?) {
         stopRecording()
-        if let name { ShortcutRow.lastTaken = (item, name) }
+        ShortcutRow.lastTaken = name.map { (item: item, from: $0) }
         onChange?()
     }
 
@@ -7604,12 +7836,19 @@ final class ShortcutRow: InteractiveView, FoldRow {
     private func stopRecording() {
         if let monitor { TouchPress.removeMonitor(monitor) }
         monitor = nil
+        refusedHolding = nil
         if ShortcutRow.recording === self { ShortcutRow.recording = nil }
         isRecording = false
     }
 
     #if DEBUG
     func debugRecord() { startRecording() }
+    /// A key as the row gets it while recording.
+    func debugPress(_ event: NSEvent) { _ = editor.map { record(event, for: $0) } }
+    var debugField: String { fieldLabel.stringValue }
+    var debugNote: String? { note.isHidden ? nil : note.stringValue }
+    var debugReset: IconButton { resetButton }
+    var debugRemove: IconButton { removeButton }
     var debugTitle: String { title.stringValue }
     #endif
 
@@ -7620,7 +7859,7 @@ final class ShortcutRow: InteractiveView, FoldRow {
 }
 
 final class FlippedView: NSView {
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
 }
 
 enum DefaultBrowser {
@@ -7758,7 +7997,7 @@ final class SettingsEmptyBlock: NSView, SettingsSizedRow, SettingsSearchable {
     }
 
     required init?(coder: NSCoder) { fatalError() }
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
 
     private static let pad = Tokens.Space.x10
     private static let iconSide = Tokens.Space.x8

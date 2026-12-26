@@ -125,6 +125,28 @@ import WebKit
         }
     }
 
+    /// "AC/DC" is one search where the words are a step of the address, and an address of yours that takes a path keeps
+    /// it as typed (#1057).
+    @Test func aSlashInTheWordsIsPartOfTheSearch() async throws {
+        try await withStore {
+            @MainActor func address(_ keyword: String, _ words: String) -> String? { SiteSearch.exact(keyword)?.url(for: words)?.absoluteString }
+            #expect(address("spotify", "AC/DC") == "https://open.spotify.com/search/AC%2FDC")
+            #expect(address("maps", "24/7 pharmacy") == "https://www.google.com/maps/search/24%2F7%20pharmacy")
+            #expect(address("gmail", "invoice 2024/11") == "https://mail.google.com/mail/u/0/#search/invoice%202024%2F11")
+            #expect(address("yt", "AC/DC") == "https://www.youtube.com/results?search_query=AC/DC")
+            for (keyword, template) in [("work", "https://mail.google.com/mail/u/1/#search/%s"), ("repo", "https://127.0.0.1:9/%s"),
+                                        ("path", "https://127.0.0.1:9/search/%s")] {
+                #expect(SiteSearches.save(CustomSiteSearch(name: keyword, keyword: keyword, template: template)) != nil)
+            }
+            #expect(address("work", "2024/11") == "https://mail.google.com/mail/u/1/#search/2024%2F11")
+            #expect(address("repo", "apple/swift") == "https://127.0.0.1:9/apple/swift")
+            #expect(address("path", "apple/swift") == "https://127.0.0.1:9/search/apple/swift")
+            // Zigzag's own, its address changed to open a repository.
+            #expect(SiteSearches.editBuiltIn("github", name: "GitHub", keyword: "gh", template: "https://github.com/%s"))
+            #expect(address("gh", "apple/swift") == "https://github.com/apple/swift")
+        }
+    }
+
     @Test func tabSearchesASiteYouAddedAndBackspaceLeavesIt() async throws {
         try await withStore {
             #expect(SiteSearches.save(CustomSiteSearch(name: "Taobao", keyword: "tb", template: Self.taobao)) != nil)
@@ -201,6 +223,192 @@ import WebKit
             bar.debugTabKey()
             #expect(bar.debugState["chip"] as? String == "")
             #expect(bar.debugState["typed"] as? String == "xjother.test")
+        }
+    }
+
+    /// ⌘T's bar in a window, searching a site you added: "zqt", Tab, then "lofi". Suggestions are the text and " songs".
+    private func searchingASite(_ body: (BrowserWindowController, CommandBarController) throws -> Void) async throws {
+        try await withStore {
+            #expect(SiteSearches.save(CustomSiteSearch(name: "Taobao", keyword: "zqt", template: Self.taobao)) != nil)
+            let space = Library.shared.spaces[0].id
+            let manager = TabManager(spaceID: space)
+            defer { manager.invalidate() }
+            let tab = Tab(url: nil, title: "A", spaceID: space)
+            manager.adopt([tab], in: space)
+            manager.select(tab)
+            let controller = BrowserWindowController(tabManager: manager, frame: NSRect(x: 100, y: 100, width: 900, height: 600))
+            defer { controller.window?.close() }
+            let bar = controller.commandBar
+            bar.debugFetcher.debugAnswer = { $0.isEmpty ? [] : [$0 + " songs"] }
+            controller.newTab(nil)
+            bar.debugType("zqt")
+            bar.debugTab()
+            bar.debugType("lofi")
+            try #require(bar.debugState["chip"] as? String == "Taobao")
+            try body(controller, bar)
+        }
+    }
+
+    /// Out of a site by Esc or Backspace: the list is for the text given back, its suggestions asked for again. The next
+    /// ⌘T asks for nothing (#1057).
+    @Test func leavingASiteBringsBackSuggestionsForWhatWasTyped() async throws {
+        try await searchingASite { controller, bar in
+            let fetcher = bar.debugFetcher
+            @MainActor func titles() -> [String] { bar.debugResults.map(\.title) }
+            #expect(titles() == ["lofi", "lofi songs"])
+            bar.debugEscape()
+            #expect(bar.debugState["typed"] as? String == "zqt" && fetcher.debugAsked.last == "zqt")
+            #expect(titles().contains("zqt songs") && !titles().contains("lofi songs"))
+            bar.debugTab()
+            bar.debugBackspace()
+            #expect(bar.debugState["typed"] as? String == "zqt" && titles().contains("zqt songs"))
+            // Closed while still in the site.
+            bar.debugTab()
+            bar.dismiss(restoringFocus: false)
+            let asked = fetcher.debugAsked
+            controller.newTab(nil)
+            #expect(fetcher.debugAsked == asked && !titles().contains("zqt songs"))
+        }
+    }
+
+    /// New Tab in the sidebar with the bar open: the site and what's typed stay, and the field has the keyboard (#1057).
+    @Test func newTabInTheSidebarKeepsWhatIsInTheBar() async throws {
+        try await searchingASite { controller, bar in
+            controller.window?.makeFirstResponder(nil)
+            controller.listNewTab()
+            #expect(bar.debugState["chip"] as? String == "Taobao" && bar.debugState["field"] as? String == "lofi")
+            #expect(bar.debugResults.map(\.title) == ["lofi", "lofi songs"] && bar.debugFieldHasKeys)
+            bar.debugEscape()
+            controller.listNewTab()
+            #expect(bar.debugState["chip"] as? String == "" && bar.debugState["field"] as? String == "zqt")
+            #expect(bar.debugFieldHasKeys)
+        }
+    }
+
+    /// ⌘T after a site search: the bar is simply there, with none of the motion Esc has leaving one (#1057).
+    @Test func theNextBarOpensWithoutTheLastSiteLeavingIt() async throws {
+        Tokens.Motion.debugAnimationsOn = true
+        defer { Tokens.Motion.debugAnimationsOn = false }
+        try await searchingASite { controller, bar in
+            // Its views have their layers once the window has drawn.
+            controller.window?.displayIfNeeded()
+            @MainActor func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
+            let all = views(bar.panelView)
+            // Held open: in a window that isn't on screen, motion is over as soon as it's committed.
+            CATransaction.begin()
+            defer { CATransaction.commit() }
+            let field = try #require(all.first { $0 is PlainTextField })
+            let name = try #require(all.first { ($0 as? Label)?.stringValue == "Taobao" }?.superview)
+            @MainActor func motion() -> Set<String> {
+                let layers = [field, name].compactMap(\.layer)
+                let keys = Set(layers.flatMap { $0.animationKeys() ?? [] })
+                layers.forEach { $0.removeAllAnimations() }
+                return keys.intersection(["glide", "hide", kCATransition])
+            }
+            _ = motion()
+            bar.debugEscape()
+            #expect(motion() == ["glide", "hide", kCATransition])
+            bar.debugTab()
+            _ = motion()
+            bar.dismiss(restoringFocus: false)
+            controller.newTab(nil)
+            #expect(bar.debugState["chip"] as? String == "" && !bar.isSearchingSite)
+            #expect(motion().isEmpty)
+        }
+    }
+
+    /// Esc out of a site and Tab straight back in: its name is there, though it was still fading out (#1057).
+    @Test func aSiteEnteredAgainAtOnceShowsItsName() async throws {
+        Tokens.Motion.debugAnimationsOn = true
+        defer { Tokens.Motion.debugAnimationsOn = false }
+        try await searchingASite { controller, bar in
+            controller.window?.displayIfNeeded()
+            @MainActor func views(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(views) }
+            let name = try #require(views(bar.panelView).first { ($0 as? Label)?.stringValue == "Taobao" }?.superview)
+            bar.debugEscape()
+            #expect(name.layer?.opacity == 0)
+            bar.debugTab()
+            #expect(name.layer?.opacity == 1 && !name.isHidden)
+        }
+    }
+
+    private final class Host: CommandBarHost {
+        let window: NSWindow? = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 600), styleMask: [.titled], backing: .buffered, defer: true)
+        let overlay = NSView(frame: NSRect(x: 0, y: 0, width: 900, height: 600))
+        let commandBarProfile: Profile
+        var opened: [CommandResult.Kind] = []
+        init(profile: Profile = Profiles.shared.default) {
+            commandBarProfile = profile
+            window?.isReleasedWhenClosed = false
+            window?.contentView = overlay
+        }
+        var commandBarOverlay: NSView { overlay }
+        var commandBarPageFrame: NSRect { overlay.bounds }
+        func commandBarAnchor(asked: NSView?) -> NSView? { asked }
+        var commandBarTabs: TabManager? { nil }
+        var commandBarTab: Tab? { nil }
+        var commandBarSpace: SpaceInfo? { nil }
+        var commandBarIsPrivate: Bool { false }
+        func commandBarWillShow() {}
+        func commandBarRestoreFocus() {}
+        func commandBarOpen(_ kind: CommandResult.Kind, modifiers: NSEvent.ModifierFlags, editing: Bool) -> Bool {
+            opened.append(kind)
+            return true
+        }
+        func commandBarDidHide() {}
+    }
+
+    /// A bar over `host` with nothing suggested, searching the site whose keyword is `keyword`.
+    private func openBar(over host: Host, searching keyword: String) throws -> CommandBarController {
+        // An icon it has isn't fetched.
+        FaviconStore.shared.remember(NSImage(size: NSSize(width: 16, height: 16)), for: try #require(SiteSearch.exact(keyword)).home)
+        let bar = CommandBarController(host: host)
+        bar.debugFetcher.debugAnswer = { _ in [] }
+        bar.show(mode: .newTab)
+        bar.debugType(keyword)
+        bar.debugTab()
+        #expect(bar.isSearchingSite)
+        return bar
+    }
+
+    /// Before anything is typed in a site's search, the pages under it are that site's: not another's whose name ends
+    /// the same, nor every site under ".co.uk" (#1057).
+    @Test func aSitesSearchListsOnlyItsOwnPages() async throws {
+        try await withStore {
+            let sites = [(home: "https://ex.test", own: "https://help.ex.test/cats", other: "https://netflex.test"),
+                         (home: "https://www.zqargos.co.uk", own: "https://zqargos.co.uk/cats", other: "https://www.zqnews.co.uk")]
+            for (index, site) in sites.enumerated() {
+                let profile = Profile(id: UUID())
+                defer { try? FileManager.default.removeItem(at: profile.folder) }
+                // The other site has more pages, visited more.
+                let others = (0..<60).map { (URL(string: "\(site.other)/watch/\($0)?from=\(site.home)")!, "Other", 50, Date()) }
+                #expect(profile.history.importVisits(others + [(URL(string: site.own)!, "Cats", 1, Date())]).imported == 61)
+                #expect(SiteSearches.save(CustomSiteSearch(name: "Zq \(index)", keyword: "zq\(index)", template: site.home + "/search?q=%s")) != nil)
+                let host = Host(profile: profile)
+                let bar = try openBar(over: host, searching: "zq\(index)")
+                defer { bar.dismiss(restoringFocus: false) }
+                for _ in 0..<200 where bar.debugResults.count < 2 { try await Task.sleep(for: .milliseconds(50)) }
+                #expect(bar.debugResults.map(\.kind) == [.open(URL(string: site.home)!), .history(URL(string: site.own)!)])
+            }
+        }
+    }
+
+    /// Paste and Search in a site's search searches that site, as Return does; an address still opens (#1057).
+    @Test func pasteAndSearchSearchesTheSiteInFront() async throws {
+        try await withStore {
+            #expect(SiteSearches.save(CustomSiteSearch(name: "Zq Search", keyword: "zqs", template: "https://zq-search.test/find?q=%s")) != nil)
+            @MainActor func paste(_ text: String, into bar: CommandBarController) throws {
+                let item = try #require(bar.pasteItems(for: text).first)
+                _ = item.target?.perform(try #require(item.action), with: item)
+            }
+            let host = Host()
+            try paste("red shoes", into: try openBar(over: host, searching: "zqs"))
+            try paste("https://example.com/a", into: try openBar(over: host, searching: "zqs"))
+            // No site in front: the search engine, as before.
+            let bar = CommandBarController(host: host)
+            bar.show(mode: .newTab)
+            try paste("red shoes", into: bar)
+            #expect(host.opened == [.searchOn(URL(string: "https://zq-search.test/find?q=red%20shoes")!), .open(URL(string: "https://example.com/a")!), .search("red shoes")])
         }
     }
 
@@ -329,6 +537,12 @@ import WebKit
                 Data(description.replacingOccurrences(of: "https://shop.example.co.uk/find", with: "https://evil.test/find").utf8)
             })
             #expect(SiteSearches.learned.first?.template == "https://shop.example.co.uk/search?query=%s")
+            // So does an old one that still says http (#1057).
+            SiteSearches.removeLearned("example.co.uk")
+            #expect(await SiteSearchLearning.shared.learn(submission, onHost: "shop.example.co.uk") { _ in
+                Data(description.replacingOccurrences(of: "https://", with: "http://").utf8)
+            })
+            #expect(SiteSearches.learned.first?.template == "https://shop.example.co.uk/search?query=%s")
             #expect(SiteSearchLearning.openSearch(Data(description.replacingOccurrences(of: "{inputEncoding}", with: "{sessionKey}").utf8)) == nil)
             #expect(SiteSearchLearning.openSearch(Data("<html>not a description</html>".utf8)) == nil)
             // POST only: none.
@@ -360,6 +574,20 @@ import WebKit
              "https://shop.test/?lang=en&q=%s"),
             ("https://shop.test/", "https://shop.test/find?term2=cats&x=1", "cats", .text,
              "https://shop.test/find?term2=%s&x=1"),
+            // One that looks like a key or token is left out (#1057), unless it's the search itself.
+            ("https://forum.test/", "https://forum.test/search.php?keywords=cats&sid=3f9a7c", "cats", .text,
+             "https://forum.test/search.php?keywords=%s"),
+            ("https://forum.test/", "https://forum.test/search.php?PHPSESSID=3f9a7c&keywords=cats", "cats", .text,
+             "https://forum.test/search.php?keywords=%s"),
+            ("https://shop.test/?lang=en", "https://shop.test/search?csrf_token=ab12&lang=en&q=cats&t=\(String(repeating: "a", count: 65))#results", "cats", .text,
+             "https://shop.test/search?lang=en&q=%s#results"),
+            ("https://shop.test/", "https://shop.test/search?key=cats&sort=new", "cats", .text,
+             "https://shop.test/search?key=%s&sort=new"),
+            // So is a session ID in the path, and nothing else there.
+            ("https://www.shop.test/", "https://www.shop.test/search.do;jsessionid=ABC123?q=cats", "cats", .text,
+             "https://www.shop.test/search.do?q=%s"),
+            ("https://shop.test/", "https://shop.test/en;v=1;JSESSIONID=9F!-12.node1/find;page=1?q=cats&sort=new#results", "cats", .text,
+             "https://shop.test/en;v=1/find;page=1?q=%s&sort=new#results"),
         ]
         for item in cases {
             let from = try #require(URL(string: item.from))
@@ -551,6 +779,46 @@ import WebKit
         }
     }
 
+    /// Enter in a form sends two notes, and the results can arrive before the site's description: both wait for it, and
+    /// it's fetched once (#1057).
+    @Test func enterLandingBeforeTheDescriptionWaitsForIt() async throws {
+        try await withStore {
+            let description = """
+            <?xml version="1.0"?>
+            <OpenSearchDescription xmlns="http://a9.com/-/spec/opensearch/1.1/">
+              <ShortName>Slow Shop</ShortName>
+              <Url type="text/html" method="get" template="https://www.slow-shop.test/find?q={searchTerms}"/>
+            </OpenSearchDescription>
+            """
+            let from = try #require(URL(string: "https://www.slow-shop.test/"))
+            let to = try #require(URL(string: "https://www.slow-shop.test/search?q=cats&visit=1"))
+            let tab = Tab(url: from, title: "Shop", spaceID: Library.shared.spaces[0].id)
+            defer { tab.close() }
+            let (arrived, arrive) = AsyncStream.makeStream(of: Void.self)
+            var fetched: [URL] = []
+            let fetch: (URL) async -> Data? = { url in
+                fetched.append(url)
+                for await _ in arrived {}
+                return Data(description.utf8)
+            }
+            let page: [String: Any] = ["openSearch": "https://www.slow-shop.test/opensearch.xml", "siteName": "Page Name"]
+            let enter = page.merging(["enter": ["previous": from.absoluteString, "typed": "cats", "field": "search"]]) { $1 }
+            let form = page.merging(["form": ["action": "https://www.slow-shop.test/search", "pairs": [["q", NSNull()], ["visit", "1"]]]]) { $1 }
+            let notes = try [enter, form].map {
+                try #require(SiteSearchLearning.shared.receive($0, from: tab, scheme: "https", host: "www.slow-shop.test", fetch: fetch))
+            }
+            for _ in 0..<200 where fetched.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+            tab.load(to)
+            try await Task.sleep(for: .milliseconds(50))
+            #expect(fetched.count == 1 && SiteSearches.learned.isEmpty)
+            arrive.finish()
+            for note in notes { #expect(await note.value) }
+            #expect(fetched.count == 1)
+            #expect(SiteSearches.learned.map(\.name) == ["Slow Shop"])
+            #expect(SiteSearches.learned.first?.template == "https://www.slow-shop.test/find?q=%s")
+        }
+    }
+
     @Test func formsThatAreNotASearchAreNotLearned() async throws {
         // The page's side: what the script reads from each form.
         let html = """
@@ -587,12 +855,15 @@ import WebKit
         #expect(try await read("search", prepare: "document.querySelector('#search select').value = 'b'") == nil)
 
         // Zigzag's side: hidden fields that carry a key, or that are long, keep a form out.
-        for (name, value) in [("csrf_token", "abc"), ("sessionid", "1"), ("key", "x"), ("ref", String(repeating: "a", count: 65))] {
+        for (name, value) in [("csrf_token", "abc"), ("sessionid", "1"), ("PHPSESSID", "1"), ("key", "x"), ("ref", String(repeating: "a", count: 65))] {
             #expect(SiteSearchLearning.formTemplate(Submission(action: URL(string: "https://www.taobao.com/s"), pairs: [("q", nil), (name, value)]), domain: "taobao.com") == nil)
         }
         #expect(SiteSearchLearning.formTemplate(Submission(action: URL(string: "https://www.taobao.com/s"), pairs: [("q", nil), ("q2", nil)]), domain: "taobao.com") == nil)
         #expect(SiteSearchLearning.formTemplate(Submission(action: URL(string: "https://www.taobao.com/s"), pairs: [("q", nil), ("cat", "a b&c")]), domain: "taobao.com")
                 == "https://www.taobao.com/s?q=%s&cat=a+b%26c")
+        // A session ID in the form's own address is left out (#1057).
+        #expect(SiteSearchLearning.formTemplate(Submission(action: URL(string: "https://www.taobao.com/s;jsessionid=ABC123?old=1"), pairs: [("q", nil), ("cat", "1")]), domain: "taobao.com")
+                == "https://www.taobao.com/s?q=%s&cat=1")
     }
 
     @Test func onlySameSiteHttpsAddressesAreKept() async throws {
@@ -811,6 +1082,22 @@ import WebKit
         }
     }
 
+    /// Two sites with one shortcut, as a restored built-in and yours: yours still switches off (#1057).
+    @Test func theSheetSwitchWorksWhileTwoSitesShareAShortcut() async throws {
+        try await withStore {
+            SiteSearches.delete(builtIn: "youtube")
+            let mine = try #require(SiteSearches.save(CustomSiteSearch(name: "Mine", keyword: "yt", template: "https://127.0.0.1:9/?q=%s")))
+            SiteSearches.restoreBuiltIns()
+            #expect(SiteSearch.match("yt")?.name == "Mine")
+            let sheet = SiteSearchSheet.show(.custom(mine), in: NSView(frame: NSRect(x: 0, y: 0, width: 800, height: 600)))
+            try #require(sheet.selfAndDescendants(of: Toggle.self).first).isOn = false
+            sheet.revalidate()
+            sheet.debugAnswer(true)
+            #expect(SiteSearches.custom.map(\.isEnabled) == [false] && SiteSearches.custom.first?.keyword == "yt")
+            #expect(SiteSearch.match("yt")?.name == "YouTube")
+        }
+    }
+
     @Test func aPastedResultsAddressBecomesTheSearchAddress() {
         #expect(SiteSearches.template(pasted: "https://www.youtube.com/results?search_query=zigzag") == "https://www.youtube.com/results?search_query=%s")
         #expect(SiteSearches.template(pasted: "https://mail.google.com/mail/u/0/#search/ZigZag") == "https://mail.google.com/mail/u/0/#search/%s")
@@ -896,6 +1183,10 @@ import WebKit
             // Searching there again keeps your changes.
             #expect(SiteSearches.learn(domain: "taobao.com", name: "Taobao", template: "https://s.taobao.com/search?q=%s", at: Date().addingTimeInterval(3 * 24 * 60 * 60)))
             #expect(SiteSearches.learned.first?.name == "淘宝" && SiteSearches.learned.first?.keyword == "tb")
+            // Capitals in a shortcut are shown as typed and match any case.
+            #expect(SiteSearches.editLearned("taobao.com", name: "淘宝", keyword: "TB", template: "https://s.taobao.com/search?q=%s", isEnabled: true))
+            #expect(SiteSearches.learned.first?.keyword == "TB")
+            #expect(SiteSearch.exact("tb")?.isLearned == true && SiteSearch.match("TB")?.isLearned == true)
             // A shortcut another site has is refused.
             #expect(!SiteSearches.editLearned("taobao.com", name: "淘宝", keyword: "yt", template: "https://s.taobao.com/search?q=%s", isEnabled: true))
         }
@@ -954,6 +1245,22 @@ import WebKit
             sheet.revalidate()
             sheet.debugAnswer(true)
             #expect(SiteSearches.learned.first?.name == "Q")
+        }
+    }
+
+    /// Apple Developer is known by its two-word name: it can be edited without giving it a shortcut (#1057).
+    @Test func aBuiltInWithATwoWordNameCanBeEdited() async throws {
+        try await withStore {
+            let apple = try #require(SiteSearches.builtIns.first { $0.id == "apple developer" })
+            let sheet = SiteSearchSheet.show(.builtIn(apple), in: NSView(frame: NSRect(x: 0, y: 0, width: 800, height: 600)))
+            let name = try #require(sheet.selfAndDescendants(of: FilledField.self).first { $0.stringValue == "Apple Developer" })
+            name.stringValue = "Apple Docs"
+            sheet.revalidate()
+            sheet.debugAnswer(true)
+            #expect(SiteSearch.match("apple developer")?.name == "Apple Docs" && SiteSearch.match("developer.apple.com")?.name == "Apple Docs")
+            // Any other shortcut with a space is still refused, for it and for a new site.
+            #expect(SiteSearches.problem(name: "Apple", keyword: "apple docs", template: apple.template, replacing: .builtIn(apple.id)) == .spaceInKeyword)
+            #expect(SiteSearches.problem(name: "Mine", keyword: "apple developer", template: "https://127.0.0.1:9/?q=%s") == .spaceInKeyword)
         }
     }
 

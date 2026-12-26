@@ -130,6 +130,7 @@ actor PasswordStore {
     /// writes the keychain, and it's gone when the app quits.
     private static let memoryLabel = "Zigzag Test memory"
     private var memory: [UUID: (credential: Credential, password: SecretString)]?
+    private var memoryNever: Set<Origin> = []
 
     /// The memory vault turns down what the keychain would: a second login under one site, username and path.
     private func checkMemoryKey(of credential: Credential) throws {
@@ -218,15 +219,20 @@ actor PasswordStore {
         let credential = Credential(id: UUID(), origin: origin, username: username, title: title ?? origin.displayName,
                                     notes: notes, otpAuth: otpAuth, created: created, modified: Date(), lastUsed: nil,
                                     isPendingGenerated: generatedFor != nil, generatedFor: generatedFor ?? "")
+        try add(credential, password: password)
+        return credential
+    }
+
+    /// Adds a login just as it is, dates and all, never over another one: a new one, or a deleted one put back.
+    func add(_ credential: Credential, password: SecretString) throws {
         #if DEBUG
-        if memory != nil { try checkMemoryKey(of: credential); memory?[credential.id] = (credential, password); notify(); return credential }
+        if memory != nil { try checkMemoryKey(of: credential); memory?[credential.id] = (credential, password); notify(); return }
         #endif
         var item = attributes(for: credential)
         item[kSecValueData] = password.data
         let status = SecItemAdd(item as CFDictionary, nil)
         guard status == errSecSuccess else { throw Failure.keychain(status) }
         notify()
-        return credential
     }
 
     /// Changes a login's details, and its password when one is given.
@@ -299,7 +305,7 @@ actor PasswordStore {
 
     func neverSaves(on origin: Origin) -> Bool {
         #if DEBUG
-        if memory != nil { return false }
+        if memory != nil { return memoryNever.contains(origin) }
         #endif
         var query = neverQuery(origin)
         query[kSecMatchLimit] = kSecMatchLimitOne
@@ -307,8 +313,12 @@ actor PasswordStore {
     }
 
     func setNeverSave(_ never: Bool, on origin: Origin) {
+        defer { notify() }
         #if DEBUG
-        if memory != nil { return }
+        if memory != nil {
+            if never { memoryNever.insert(origin) } else { memoryNever.remove(origin) }
+            return
+        }
         #endif
         let query = neverQuery(origin)
         SecItemDelete(query as CFDictionary)
@@ -322,7 +332,7 @@ actor PasswordStore {
 
     func neverSaveSites() -> [Origin] {
         #if DEBUG
-        if memory != nil { return [] }
+        if memory != nil { return Array(memoryNever) }
         #endif
         var query: [CFString: Any] = [kSecClass: kSecClassGenericPassword, kSecAttrService: Self.neverService + "." + label,
                                       kSecUseDataProtectionKeychain: true, kSecAttrAccessGroup: Self.accessGroup,
@@ -337,7 +347,7 @@ actor PasswordStore {
     /// Removes everything this store's label owns. Tests use it to clean up after themselves.
     func deleteAll() {
         #if DEBUG
-        if memory != nil { memory = [:]; return }
+        if memory != nil { memory = [:]; memoryNever = []; return }
         #endif
         var query = baseQuery()
         query[kSecMatchLimit] = nil

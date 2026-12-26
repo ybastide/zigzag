@@ -36,6 +36,83 @@ struct MoveToApplicationsTests {
         try Data("#!/bin/sh\n".utf8).write(to: macOS.appendingPathComponent("Fake"))
         #expect(!MoveToApplications.isSigned(like: app, fake))
     }
+
+    /// Stand-ins for Applications with an older Zigzag in it, a disk image with a newer one, and the Trash.
+    private struct Places {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("Move-\(UUID().uuidString)", isDirectory: true)
+        var installed: URL { root.appendingPathComponent("Applications/Lacet.app", isDirectory: true) }
+        var new: URL { root.appendingPathComponent("Disk/Lacet.app", isDirectory: true) }
+        var trashed: URL { root.appendingPathComponent("Trash/Lacet.app", isDirectory: true) }
+
+        init() throws {
+            for (app, version) in [(installed, "old"), (new, "new")] {
+                try FileManager.default.createDirectory(at: app, withIntermediateDirectories: true)
+                try Data(version.utf8).write(to: app.appendingPathComponent("version"))
+            }
+            try FileManager.default.createDirectory(at: trashed.deletingLastPathComponent(), withIntermediateDirectories: true)
+        }
+
+        func version(_ app: URL) -> String? { try? String(contentsOf: app.appendingPathComponent("version"), encoding: .utf8) }
+        func inApplications() throws -> [String] {
+            try FileManager.default.contentsOfDirectory(atPath: installed.deletingLastPathComponent().path)
+        }
+        func trash(_ app: URL) throws { try FileManager.default.moveItem(at: app, to: trashed) }
+        func remove() { try? FileManager.default.removeItem(at: root) }
+    }
+
+    @Test func aMoveReplacesTheZigzagInApplicationsOnceItsCopyIsVerified() throws {
+        let places = try Places()
+        defer { places.remove() }
+        try MoveToApplications.place(places.new, at: places.installed, verify: { copy in
+            places.version(copy) == "new" && places.version(places.installed) == "old"
+        }, trash: { old in
+            #expect(places.version(places.installed) == "new")
+            try places.trash(old)
+        })
+        #expect(places.version(places.installed) == "new")
+        #expect(places.version(places.trashed) == "old")
+        #expect(try places.inApplications() == ["Lacet.app"])
+        // With none there yet, nothing goes to the Trash.
+        try FileManager.default.removeItem(at: places.installed)
+        try MoveToApplications.place(places.new, at: places.installed, verify: { _ in true }, trash: { _ in throw CocoaError(.fileNoSuchFile) })
+        #expect(places.version(places.installed) == "new")
+    }
+
+    @Test func aMoveWhoseCopyOrCheckFailsLeavesTheInstalledZigzag() throws {
+        let places = try Places()
+        defer { places.remove() }
+        let missing = places.root.appendingPathComponent("Disk/Gone.app", isDirectory: true)
+        #expect(throws: (any Error).self) {
+            try MoveToApplications.place(missing, at: places.installed, verify: { _ in true }, trash: places.trash)
+        }
+        #expect(throws: PreviousApp.Failure.notSigned) {
+            try MoveToApplications.place(places.new, at: places.installed, verify: { _ in false }, trash: places.trash)
+        }
+        #expect(places.version(places.installed) == "old")
+        #expect(try places.inApplications() == ["Lacet.app"])
+        #expect(places.version(places.trashed) == nil)
+    }
+
+    @Test func aMoveThatCantFinishPutsTheInstalledZigzagBack() throws {
+        let places = try Places()
+        defer { places.remove() }
+        // The copy is gone by the time it should take its place: the old one never gets to the Trash.
+        var trashes = 0
+        #expect(throws: (any Error).self) {
+            try MoveToApplications.place(places.new, at: places.installed, verify: { copy in
+                try? FileManager.default.removeItem(at: copy)
+                return true
+            }, trash: { _ in trashes += 1 })
+        }
+        #expect(trashes == 0)
+        #expect(places.version(places.installed) == "old")
+        // The Trash can't take the old one.
+        #expect(throws: (any Error).self) {
+            try MoveToApplications.place(places.new, at: places.installed, verify: { _ in true }, trash: { _ in throw CocoaError(.fileWriteNoPermission) })
+        }
+        #expect(places.version(places.installed) == "old")
+        #expect(try places.inApplications() == ["Lacet.app"])
+    }
 }
 
 /// Rules that keep pages and extensions inside their lines: which native helpers an extension may start, which
@@ -222,12 +299,18 @@ struct SecurityFixesTests {
         #expect((reply["echo"] as? [String: Any])?["command"] as? String == "probe")
     }
 
-    @Test func optionalNativeMessagingIsAskedForOnlyAfterAUse() {
-        // Held already: yes without asking. Asked for with no recent use, or never listed as optional: no.
-        #expect(ExtensionHost.nativeHostsAnswer(optional: true, allowed: true, recentGesture: false) == true)
-        #expect(ExtensionHost.nativeHostsAnswer(optional: true, allowed: false, recentGesture: true) == nil)
-        #expect(ExtensionHost.nativeHostsAnswer(optional: true, allowed: false, recentGesture: false) == false)
-        #expect(ExtensionHost.nativeHostsAnswer(optional: false, allowed: true, recentGesture: true) == false)
+    @Test func optionalPermissionsAreAskedForOnlyAfterAUse() {
+        let declared: Set<String> = ["storage", "downloads", "idle"]
+        func answer(_ names: Set<String>, missing: Set<String>, asked: Set<String>, used: Bool) -> Bool? {
+            ExtensionHost.requestAnswer(names, declared: declared, missing: missing, asked: asked, recentGesture: used)
+        }
+        // Held already, or one Chrome grants quietly: yes without asking.
+        #expect(answer(["downloads"], missing: [], asked: [], used: false) == true)
+        #expect(answer(["idle"], missing: ["idle"], asked: [], used: false) == true)
+        // Asked for with no recent use, or never listed in the manifest: no.
+        #expect(answer(["downloads"], missing: ["downloads"], asked: ["downloads"], used: true) == nil)
+        #expect(answer(["downloads"], missing: ["downloads"], asked: ["downloads"], used: false) == false)
+        #expect(answer(["downloads", "history"], missing: ["history"], asked: ["history"], used: true) == false)
     }
 
     @Test func extensionSiteRequestsStayWithinAccess() throws {
@@ -801,6 +884,45 @@ struct PasswordSafetyTests {
         #expect(await value("billing", in: webView) == "")
     }
 
+    /// The name you go by on a site is yours to type; an email field marked username still gets your email.
+    @Test func myCardLeavesUsernamesToYou() async throws {
+        let (webView, _, _) = await page("""
+        <form><input id="full" placeholder="Full name"><input id="user" name="username"><input id="marked" name="handle_name" autocomplete="username">
+        <input id="nick" aria-label="Nickname"><input id="middle" name="middle_name"><input id="mail" name="email" autocomplete="username">
+        <input id="user_name" name="user[name]"></form>
+        """)
+        _ = try await webView.evaluateJavaScript("document.getElementById('full').focus()")
+        _ = try await webView.callAsyncJavaScript(Autofill.formFiller, arguments: ["values": ["name": "Ada Lovelace", "email": "ada@example.com"], "expectedOrigin": "https://example.com"],
+                                                  in: nil, contentWorld: .defaultClient)
+        #expect(await value("full", in: webView) == "Ada Lovelace")
+        #expect(await value("mail", in: webView) == "ada@example.com")
+        #expect(await value("user_name", in: webView) == "Ada Lovelace")
+        for id in ["user", "marked", "nick", "middle"] { #expect(await value(id, in: webView) == "", "\(id)") }
+    }
+
+    /// On a sign-up form your own name isn't a field you sign in with, so it offers My Card and gets no key icon.
+    @Test func yourNameOnASignUpFormIsntASignInField() async throws {
+        let (webView, _, _) = await page("""
+        <form><input id="given" autocomplete="given-name"><input id="last" name="user_last_name"><input id="whole" placeholder="Full name">
+        <input id="user" name="username"><input id="mail" name="email"><input id="plain" name="name"><input id="both" placeholder="Username or full name">
+        <input id="tel" type="tel" name="account_phone"><input id="pass" type="password"></form>
+        """)
+        let found = try await webView.callAsyncJavaScript("\(Autofill.signInCheck); return [...document.querySelectorAll('input')].filter(signIn).map((e) => e.id);",
+                                                          arguments: [:], in: nil, contentWorld: .defaultClient) as? [String]
+        #expect(found == ["user", "mail", "plain", "both", "tel", "pass"])
+    }
+
+    @Test func yourNameIsInItsLanguagesOrder() {
+        #expect(ContactCard.fullName(given: "小明", family: "王") == "王小明")
+        #expect(ContactCard.fullName(given: "太郎", family: "山田") == "山田太郎")
+        #expect(ContactCard.fullName(given: "さくら", family: "山田") == "山田さくら")
+        #expect(ContactCard.fullName(given: "철수", family: "김") == "김철수")
+        #expect(ContactCard.fullName(given: "John", family: "Smith") == "John Smith")
+        #expect(ContactCard.fullName(given: "Xiaoming", family: "王") == "Xiaoming 王")
+        #expect(ContactCard.fullName(given: "Анна", family: "Иванова") == "Анна Иванова")
+        #expect(ContactCard.fullName(given: "", family: "王") == "王")
+    }
+
     /// Cards fill only visible fields (no slivers, no faded fields) in the focused form.
     @Test func myCardSkipsFieldsYouWouldntSee() async throws {
         let (webView, _, _) = await page("""
@@ -1138,7 +1260,7 @@ struct FirstLoadSignInTests {
 }
 
 /// Answers /private with 401 Basic until it's sent a name and password, then a page titled "signed in".
-nonisolated private final class SignInServer: @unchecked Sendable {
+nonisolated final class SignInServer: @unchecked Sendable {
     let listener: NWListener
     private let queue = DispatchQueue(label: "zigzag.tests.sign-in")
 

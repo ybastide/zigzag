@@ -37,6 +37,15 @@ struct SiteRoutesTests {
         #expect(!SiteRoutes.covers("m.youtube.com", "youtube.com"))
     }
 
+    @Test func aPagesAddressIsItsSiteWhereASiteIsAskedFor() {
+        #expect(SiteRoutes.site(typed: "https://mail.google.com/mail/u/0/#inbox") == "mail.google.com")
+        #expect(SiteRoutes.site(typed: " *.github.com ") == "github.com")
+        #expect(SiteRoutes.site(typed: ".example.com") == "example.com")
+        #expect(SiteRoutes.site(typed: "www.example.com/a?b=c") == "example.com")
+        #expect(SiteRoutes.site(typed: "http://localhost:3000/") == "localhost")
+        for text in ["", "two words", "*foo.com", "ftp://example.com", "https://me@example.com"] { #expect(SiteRoutes.site(typed: text) == nil) }
+    }
+
     @Test func orderedDomainRules() {
         #expect(SiteRoutes.route(for: url("https://www.youtube.com/"), in: routes)?.spaceID == media)
         #expect(SiteRoutes.route(for: url("https://m.youtube.com/"), in: routes)?.spaceID == media)
@@ -400,6 +409,72 @@ struct SiteRoutesTests {
         // Without your click, nothing counts.
         #expect(!clickedLink(userInitiated: false))
         #expect(!clickedLink(linkActivated: true, userInitiated: false))
+    }
+
+    // MARK: Opening there
+
+    /// A window in your first space, and another space a rule sends 127.0.0.1 to. Port 9 refuses at once, so nothing is
+    /// fetched.
+    private func inWindow(_ body: (BrowserWindowController, TabManager, UUID) throws -> Void) rethrows {
+        let before = Library.shared.snapshot
+        defer { Library.shared.restore(before) }
+        let ruled = Library.shared.addSpace().id
+        Library.shared.saveRoute(SiteRoutes.Route(match: .host, site: "127.0.0.1", spaceID: ruled))
+        let manager = TabManager(spaceID: Library.shared.spaces[0].id)
+        defer { manager.invalidate() }
+        let controller = BrowserWindowController(tabManager: manager, frame: NSRect(x: -6000, y: 200, width: 900, height: 600))
+        defer { controller.window?.close() }
+        try body(controller, manager, ruled)
+    }
+
+    /// The page open in the rule's space comes forward; a link to another part of it opens there.
+    @Test func aRoutedLinkGoesToThePartOfThePageItNames() throws {
+        try inWindow { controller, manager, ruled in
+            let home = manager.currentSpaceID
+            let inbox = url("http://127.0.0.1:9/mail#inbox"), message = url("http://127.0.0.1:9/mail#inbox/7")
+            let tab = manager.newTab(url: inbox, spaceID: ruled, select: false)
+            #expect(controller.openRouted(inbox, arrival: .otherApp, by: .zigzag))
+            #expect(manager.currentSpaceID == ruled && manager.selectedTab === tab)
+            manager.switchToSpace(home)
+            #expect(controller.openRouted(message, arrival: .otherApp, by: .zigzag))
+            #expect(manager.currentSpaceID == ruled && manager.selectedTab !== tab && manager.selectedTab?.url == message)
+            #expect(tab.url == inbox && manager.tabs(in: ruled).count == 2)
+        }
+    }
+
+    /// The link that starts Zigzag with no session to bring back gets a window in its rule's space; one with no
+    /// rule, in the usual space.
+    @Test func aLinkThatOpensAWindowOpensInItsSpace() throws {
+        let windows = WindowManager.shared
+        defer { windows.forgetClosedForTesting() }
+        try inWindow { _, _, ruled in
+            let usual = windows.newWindow(forLink: url("http://localhost:9/a"))
+            defer { usual.window?.close() }
+            let home = usual.tabManager.currentSpaceID
+            #expect(home != ruled)
+            let routed = windows.newWindow(forLink: url("http://127.0.0.1:9/a"))
+            defer { routed.window?.close() }
+            #expect(routed.tabManager.currentSpaceID == ruled)
+            #expect(routed.tabManager.selectedTab?.spaceID == ruled && routed.tabManager.selectedTab?.url == url("http://127.0.0.1:9/a"))
+        }
+    }
+
+    /// Pinned and open in the rule's space, the page comes forward instead of a second one beside it.
+    @Test func aRoutedLinkGoesToTheOpenPinnedPage() throws {
+        try inWindow { controller, manager, ruled in
+            let home = manager.currentSpaceID
+            let page = url("http://127.0.0.1:9/pinned")
+            let pin = try #require(Library.shared.addBookmark(url: page, title: "Pinned", to: ruled))
+            manager.openBookmark(pin)
+            let pinned = try #require(manager.bookmarkTab(for: pin.id))
+            manager.switchToSpace(home)
+            #expect(controller.openRouted(page, arrival: .otherApp, by: .zigzag))
+            #expect(manager.currentSpaceID == ruled && manager.selectedTab === pinned && manager.tabs(in: ruled).isEmpty)
+            // A page that isn't open there opens in a tab.
+            manager.switchToSpace(home)
+            #expect(controller.openRouted(url("http://127.0.0.1:9/other"), arrival: .otherApp, by: .zigzag))
+            #expect(manager.tabs(in: ruled).count == 1 && manager.selectedTab === manager.tabs(in: ruled).first)
+        }
     }
 
     // MARK: Keeping them

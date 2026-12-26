@@ -20,10 +20,10 @@ enum DataExport {
     static func show(in controller: BrowserWindowController) {
         let host = controller.root.overlay
         let bookmarks = ExportChoice(title: String(localized: "Bookmarks file (HTML)", comment: "Choice in the Export Your Data sheet."),
-                                     detail: String(localized: "Your spaces as folders of pinned tabs, with your favorites. Any browser can import it.",
+                                     detail: String(localized: "Your spaces as folders of pinned tabs, with your favorites. Any browser can import it. Bookmarks export from the Bookmarks menu.",
                                                     comment: "Under the Bookmarks file choice in the Export Your Data sheet."), isOn: true)
         let backup = ExportChoice(title: String(localized: "Zigzag backup", comment: "Choice in the Export Your Data sheet."),
-                                  detail: String(localized: "Spaces, pinned tabs, favorites and settings. Restore it from the Import window.",
+                                  detail: String(localized: "Spaces, pinned tabs, favorites, bookmarks and settings. Restore it from the Import window.",
                                                  comment: "Under the Zigzag backup choice in the Export Your Data sheet. Choose File… is the Import window's button."), isOn: true)
         let openTabs = ExportChoice(title: String(localized: "Open tabs", comment: "Choice in the Export Your Data sheet."),
                                     detail: String(localized: "The tabs open in each space, besides the pinned ones.", comment: "Under the Open tabs choice in the Export Your Data sheet."), isOn: false)
@@ -98,6 +98,8 @@ enum DataExport {
             made.bookmarks = Data(BookmarksExport.html(BookmarksExport.outline(pages)).utf8)
         }
         guard choice.backup else { return made }
+        // Bookmarks are read off the main thread as Zigzag opens: a backup made right then waits for them.
+        await withCheckedContinuation { done in BookmarkStore.shared.whenLoaded { done.resume() } }
         let draft = ZigzagBackup.draft(managers: managers, openTabs: choice.openTabs, history: choice.history)
         let histories = draft.profiles.map { Profiles.shared.profile($0).history }
         // Cancel reaches the work too: the detached task is cancelled with the export, so History stops between pages
@@ -157,7 +159,7 @@ enum DataExport {
             panel.beginSheetModal(for: window) { [weak controller] response in
                 guard response == .OK, let folder = panel.url, let controller else { return }
                 let urls = [(bookmarksName(), bookmarks), (backupName(), backup)].map { (unusedFile(named: $0.0, in: folder), $0.1) }
-                write(urls, in: controller)
+                Task { await write(urls, in: controller) }
             }
         } else if let one = made.bookmarks.map({ (bookmarksName(), $0, UTType.html) }) ?? made.backup.map({ (backupName(), $0, ZigzagBackup.contentType) }) {
             let (name, data, type) = one
@@ -167,7 +169,7 @@ enum DataExport {
             panel.canCreateDirectories = true
             panel.beginSheetModal(for: window) { [weak controller] response in
                 guard response == .OK, let url = panel.url, let controller else { return }
-                write([(url, data)], in: controller)
+                Task { await write([(url, data)], in: controller) }
             }
         }
     }
@@ -182,8 +184,21 @@ enum DataExport {
         return folder.appendingPathComponent("\(base) \(n).\(ext)")
     }
 
-    private static func write(_ files: [(URL, Data)], in controller: BrowserWindowController) {
-        if let failure = ExportWriter.write(files.map { (url: $0.0, data: $0.1) }) {
+    /// A USB stick or a server can take a while: the files are written off the main thread, with a notice once it does.
+    static func write(_ files: [(URL, Data)], in controller: BrowserWindowController) async {
+        let notice = DispatchWorkItem { [weak controller] in
+            MainActor.assumeIsolated {
+                guard let controller else { return }
+                Toast.working(String(localized: "Writing your backup…", comment: "Notice while Zigzag writes the backup file for Export Your Data."), in: controller)
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: notice)
+        let failure = await ExportWriter.writeInBackground(files.map { (url: $0.0, data: $0.1) })
+        notice.cancel()
+        // The window may have been closed meanwhile: the front one says how it went, so a failure isn't missed.
+        let windows = WindowManager.shared
+        let controller = windows.controllers.contains { $0 === controller } ? controller : windows.keyController ?? controller
+        if let failure {
             failed(failure, in: controller)
             return
         }
@@ -286,6 +301,16 @@ nonisolated enum ExportWriter {
         }
     }
 
+    private static let queue = DispatchQueue(label: "app.zigzag.export", qos: .userInitiated)
+
+    /// `write`, one export after another, without the caller's thread waiting.
+    static func writeInBackground(_ files: [(url: URL, data: Data)]) async -> Failure? {
+        await withCheckedContinuation { done in queue.async { done.resume(returning: write(files)) } }
+    }
+
+    /// Waits for an export still being written.
+    static func finishWriting() { queue.sync {} }
+
     /// Writes every file or none. `place`, `remove` and `exists` are the file system's, given for tests.
     static func write(_ files: [(url: URL, data: Data)],
                       place: (URL, URL) throws -> Void = ExportWriter.place,
@@ -352,7 +377,7 @@ final class ExportChoice: NSView, FormSheetSizing {
     }
 
     required init?(coder: NSCoder) { fatalError() }
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
 
     private static var textX: CGFloat { Checkbox.side + Checkbox.gap }
     private func detailWidth(_ width: CGFloat) -> CGFloat { width - Self.textX + Label.inset * 2 }
@@ -386,7 +411,7 @@ final class ExportPasswordsRow: NSView, FormSheetSizing {
     }
 
     required init?(coder: NSCoder) { fatalError() }
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
 
     private var textX: CGFloat { Checkbox.side + Checkbox.gap }
     private func textWidth(_ width: CGFloat) -> CGFloat { width - textX - Tokens.Space.x3 - button.fittingWidth + Label.inset * 2 }

@@ -489,8 +489,10 @@ enum PageBoosts {
       const unique = (selector, element) => {
         try { const found = document.querySelectorAll(selector); return found.length === 1 && found[0] === element; } catch (e) { return false; }
       };
-      const stableId = (element) => element.id && !generated(element.id) && !/^\d/.test(element.id) && unique('#' + CSS.escape(element.id), element);
-      const classes = (element) => Array.from(element.classList).filter((name) => !generated(name) && !passing(name)).slice(0, 2);
+      // `SiteBoosts.isPlainSelector` refuses these even escaped, like Tailwind's @container.
+      const refused = (name) => /[{};@<"']/.test(name);
+      const stableId = (element) => element.id && !refused(element.id) && !generated(element.id) && !/^\d/.test(element.id) && unique('#' + CSS.escape(element.id), element);
+      const classes = (element) => Array.from(element.classList).filter((name) => !refused(name) && !generated(name) && !passing(name)).slice(0, 2);
       const place = (element) => {
         let index = 1, others = false;
         for (let s = element.previousElementSibling; s; s = s.previousElementSibling) if (s.localName === element.localName) index++;
@@ -642,14 +644,61 @@ enum PageBoosts {
           const host = document.createElement('zigzag-zap');
           host.style.cssText = 'all: initial; position: fixed; inset: 0; pointer-events: none; z-index: 2147483647;';
           const root = host.attachShadow({ mode: 'closed' });
-          root.innerHTML = '<style>' +
+          root.innerHTML = '<div class="box"></div><div class="tag"></div>';
+          // A page's Content-Security-Policy can block a <style>, not this.
+          const sheet = new CSSStyleSheet();
+          sheet.replaceSync(
             '.box { position: fixed; box-sizing: border-box; border: 1px solid ' + accent + '; border-radius: 3px; pointer-events: none; display: none; }' +
             '.tag { position: fixed; font: 500 11px/16px -apple-system, system-ui, sans-serif; color: #fff; background: rgba(28, 28, 30, 0.88);' +
             ' padding: 1px 6px; border-radius: 4px; pointer-events: none; display: none; white-space: nowrap; font-variant-numeric: tabular-nums; }' +
-            '</style><div class="box"></div><div class="tag"></div>';
+            '.cover { position: fixed; pointer-events: auto; cursor: crosshair; display: none; }');
+          root.adoptedStyleSheets = [sheet];
           const box = root.querySelector('.box'), tag = root.querySelector('.tag');
           let target = null;
           let moved = false;
+          // A click over a frame goes to the frame, not the page: Zap Element covers the one outlined, or those in the
+          // outlined element's shadow root. Open Section's clicks never reach the page.
+          const frames = ['iframe', 'object', 'embed'];
+          const framesIn = (element) => frames.includes(element.localName) ? [element]
+            : element.shadowRoot ? element.shadowRoot.querySelectorAll(frames.join()) : [];
+          const lay = (node, over) => {
+            const r = over.getBoundingClientRect();
+            Object.assign(node.style, { display: 'block', left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px' });
+            return r;
+          };
+          const parentOf = (node) => node.assignedSlot || node.parentElement || node.getRootNode().host;
+          // A cover isn't in the list or pane its frame is in, so the wheel over it has to scroll that.
+          const wheel = (event) => {
+            // A scroll WebKit has begun goes on by itself.
+            if (!event.cancelable) return;
+            const along = (overflow, delta) => /auto|scroll/.test(overflow) ? delta : 0;
+            for (let node = parentOf(event.currentTarget.frame); node && node !== document.scrollingElement; node = parentOf(node)) {
+              const style = getComputedStyle(node), x = along(style.overflowX, event.deltaX), y = along(style.overflowY, event.deltaY);
+              if (!x && !y) continue;
+              const left = node.scrollLeft, top = node.scrollTop;
+              node.scrollBy({ left: x, top: y, behavior: 'instant' });
+              if (node.scrollLeft !== left || node.scrollTop !== top) { event.preventDefault(); return; }
+            }
+          };
+          const covers = [];
+          const cover = (found) => {
+            while (covers.length < found.length) {
+              const made = document.createElement('div');
+              made.className = 'cover';
+              made.title = '';
+              made.addEventListener('wheel', wheel, { passive: false });
+              covers.push(root.appendChild(made));
+            }
+            covers.forEach((made, i) => {
+              made.frame = found[i];
+              if (made.frame) lay(made, made.frame); else made.style.display = 'none';
+            });
+          };
+          // What the page has at a point, under a cover.
+          const at = (x, y) => {
+            const found = document.elementFromPoint(x, y);
+            return found !== host ? found : document.elementsFromPoint(x, y).find((element) => element !== host);
+          };
           const block = (element) => {
             if (!element) return null;
             if (section) {
@@ -679,9 +728,9 @@ enum PageBoosts {
           const show = (element) => {
             if (element && element.closest && element.closest('svg') && element.closest('svg') !== element) element = element.closest('svg');
             target = block(element);
+            cover(target && !section ? framesIn(target) : []);
             if (!target) { box.style.display = 'none'; tag.style.display = 'none'; return; }
-            const r = target.getBoundingClientRect();
-            Object.assign(box.style, { display: 'block', left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px' });
+            const r = lay(box, target);
             tag.textContent = target.localName + '  ' + Math.round(r.width) + ' × ' + Math.round(r.height);
             tag.style.display = 'block';
             const above = r.top - 20;
@@ -689,7 +738,9 @@ enum PageBoosts {
             tag.style.top = (above >= 4 ? above : Math.min(r.bottom + 4, innerHeight - 20)) + 'px';
           };
           const post = (body) => { try { webkit.messageHandlers[MESSAGE].postMessage(body); } catch (e) {} };
-          const move = (event) => { moved = true; show(document.elementFromPoint(event.clientX, event.clientY)); };
+          const move = (event) => { moved = true; show(at(event.clientX, event.clientY)); };
+          // Over a frame the page gets no mousemove, only this as the pointer enters it.
+          const enter = (event) => { if (frames.includes(event.composedPath()[0].localName)) move(event); };
           const swallow = (event) => { event.preventDefault(); event.stopImmediatePropagation(); };
           const choose = (picked) => {
             if (!picked) { post({ failed: true }); show(null); return; }
@@ -713,7 +764,7 @@ enum PageBoosts {
             swallow(event);
             // Only the user's own click picks; a page's synthetic one can't.
             if (event.button !== 0 || !event.isTrusted) return;
-            const under = block(document.elementFromPoint(event.clientX, event.clientY));
+            const under = block(at(event.clientX, event.clientY));
             // A section takes what's outlined, which may be the right-clicked block the pointer has since left.
             choose(section ? target || under : under || target);
           };
@@ -725,6 +776,7 @@ enum PageBoosts {
           const scrolled = () => show(target);
           const blocked = ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'auxclick', 'dblclick', 'touchstart', 'touchend'];
           addEventListener('mousemove', move, true);
+          addEventListener('mouseover', enter, true);
           addEventListener('click', click, true);
           addEventListener('keydown', key, true);
           addEventListener('scroll', scrolled, true);
@@ -735,6 +787,10 @@ enum PageBoosts {
           if (start) {
             const v = window.visualViewport;
             show(document.elementFromPoint(start[0] + (v ? v.offsetLeft : 0), start[1] + (v ? v.offsetTop : 0)));
+          } else {
+            // One the pointer is over already isn't entered again.
+            const entered = document.querySelector(frames.map((name) => name + ':hover').join());
+            if (entered) show(entered);
           }
           window.__zigzagZap = {
             show: (element) => show(element),
@@ -748,6 +804,7 @@ enum PageBoosts {
             },
             stop: () => {
               removeEventListener('mousemove', move, true);
+              removeEventListener('mouseover', enter, true);
               removeEventListener('click', click, true);
               removeEventListener('keydown', key, true);
               removeEventListener('scroll', scrolled, true);
@@ -780,6 +837,20 @@ final class ZapPicker: NSObject, WKScriptMessageHandler {
     private let site: String
     private var monitor: Any?
     private var tabToken: SignalToken?
+    /// The page's address as picking began.
+    private let pageAtStart: URL?
+
+    /// Whether a change in the tab ends picking on its page: another page, not one that rewrites its own address after
+    /// the # as it scrolls.
+    static func isAnotherPage(_ change: Tab.Change, in tab: Tab?, from start: URL?) -> Bool {
+        switch change {
+        case .document, .webView: return true
+        case .url:
+            guard let start, let now = tab?.url else { return true }
+            return !MiniWindowController.samePage(start, now)
+        default: return false
+        }
+    }
 
     static func canZap(_ tab: Tab) -> Bool {
         guard let webView = tab.webView, SiteBoosts.site(of: webView.url ?? tab.url) != nil else { return false }
@@ -791,6 +862,7 @@ final class ZapPicker: NSObject, WKScriptMessageHandler {
         self.webView = webView
         self.site = site
         self.controller = controller
+        pageAtStart = tab.url
     }
 
     static func start(in tab: Tab, controller: BrowserWindowController) {
@@ -811,9 +883,10 @@ final class ZapPicker: NSObject, WKScriptMessageHandler {
             return picker.handle(event)
         }
         picker.tabToken = tab.changed.observe { [weak picker] change in
-            if change == .url || change == .navigation || change == .webView { picker?.stop() }
+            guard let picker, isAnotherPage(change, in: picker.tab, from: picker.pageAtStart) else { return }
+            picker.stop()
         }
-        Toast.show(hint, symbol: "scope", duration: 4, in: controller)
+        Toast.show(hint, symbol: "scope", duration: 4, owner: picker, in: controller)
     }
 
     static let hint = String(localized: "Click what to zap. Press Esc when you’re done.", comment: "Toast while picking elements to hide on a page with Zap Element from Site Controls.")
@@ -839,6 +912,7 @@ final class ZapPicker: NSObject, WKScriptMessageHandler {
             webView.runOwnScript(PageBoosts.stopSource, world: PageBoosts.world)
             webView.configuration.userContentController.removeScriptMessageHandler(forName: Self.messageName, contentWorld: PageBoosts.world)
         }
+        if let controller { Toast.hide(for: self, in: controller) }
         if Self.current === self { Self.current = nil }
     }
 
@@ -847,18 +921,19 @@ final class ZapPicker: NSObject, WKScriptMessageHandler {
               let body = message.body as? [String: Any] else { return }
         if body["done"] != nil { stop(); return }
         guard let tab, SiteBoosts.site(of: message.webView?.url) == site else { return }
-        if let selector = body["zap"] as? String {
-            Self.zap(selector, name: body["name"] as? String, site: site, in: tab)
-        } else if body["failed"] != nil, let controller = self.controller {
+        if let selector = body["zap"] as? String, Self.zap(selector, name: body["name"] as? String, site: site, in: tab) { return }
+        if body["zap"] != nil || body["failed"] != nil, let controller = self.controller {
             Toast.show(String(localized: "That can’t be zapped. Try something around it.", comment: "Toast when the element clicked with Zap Element can't be named well enough to hide on later visits."),
                        symbol: "scope", in: controller)
         }
     }
 
-    /// Hides `selector` on the site now and on later visits (in a private window, only there).
-    static func zap(_ selector: String, name: String? = nil, site: String, in tab: Tab) {
-        guard SiteBoosts.zap(selector, name: name, forSite: site, privateStore: tab.privateStore) else { return }
+    /// Hides `selector` on the site now and on later visits (in a private window, only there). False if it can't be kept.
+    @discardableResult
+    static func zap(_ selector: String, name: String? = nil, site: String, in tab: Tab) -> Bool {
+        guard SiteBoosts.zap(selector, name: name, forSite: site, privateStore: tab.privateStore) else { return false }
         PageBoosts.refresh(tab)
+        return true
     }
 
     /// Shows `selector` again on the site now and on later visits (in a private window, only there).

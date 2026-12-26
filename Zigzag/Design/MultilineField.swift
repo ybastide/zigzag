@@ -14,6 +14,8 @@ final class MultilineField: NSView, NSTextViewDelegate {
 
     /// Called on every edit with the current text.
     var onChange: ((String) -> Void)?
+    /// Invalid content: the border turns the warning color, as on one-line fields.
+    var isInvalid = false { didSet { guard isInvalid != oldValue else { return }; updateColors() } }
     /// For one long line that wraps to show whole (a user agent): Return answers the sheet instead of adding a line.
     var returnSubmits = false
 
@@ -28,7 +30,7 @@ final class MultilineField: NSView, NSTextViewDelegate {
         let container = NSTextContainer(size: NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
         container.widthTracksTextView = true
         layout.addTextContainer(container)
-        textView = NSTextView(frame: .zero, textContainer: container)
+        textView = IMETextView(frame: .zero, textContainer: container)
         super.init(frame: .zero)
         textView.string = text
         textView.font = font
@@ -93,7 +95,7 @@ final class MultilineField: NSView, NSTextViewDelegate {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             layer?.backgroundColor = Tokens.Color.fieldFill.cgColor
             let ring = Brand.Theme.for(self).accent.withAlphaComponent(Tokens.Color.focusAlpha)
-            layer?.borderColor = (isEditing ? ring : .clear).cgColor
+            layer?.borderColor = (isInvalid ? Tokens.Color.destructive : isEditing ? ring : .clear).cgColor
         }
     }
 

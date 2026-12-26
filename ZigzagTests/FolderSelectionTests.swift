@@ -152,6 +152,19 @@ struct FolderSelectionTests {
         #expect(place == tree.place)
     }
 
+    /// A folder or a page dropped into a folder deleted meanwhile stays where it was.
+    @Test func aDropIntoADeletedFolderIsRefused() throws {
+        var tree = PinnedDropFixture()
+        let a = tree.page("A"), b = tree.page("B")
+        let folder = tree.folder("Folder", holding: [a])
+        let gone = UUID()
+        let drop = SidebarDrop(section: .bookmarks, index: 0, folder: gone, place: .onto(.folder(gone)))
+        for item in [SidebarItem.folder(folder), .bookmark(a), .bookmark(b)] {
+            #expect(tree.place.moved(item, to: drop) == nil)
+        }
+        #expect(tree.place.moved([.folder(folder), .bookmark(b)], around: .bookmark(b), to: drop) == nil)
+    }
+
     /// A picked folder whose destination is inside it is skipped, and the rest of the selection still moves.
     @Test func aFolderIntoItsSubfolderIsSkippedAndTheRestMoves() throws {
         var tree = PinnedDropFixture()
@@ -325,8 +338,8 @@ struct FolderRowClickTests {
         func listDropFinished() {}
         func listSetNestedTabsCollapsed(_ tab: Tab, _ collapsed: Bool) {}
         func listSwitchSpaceDuringDrag(_ spaceID: UUID) {}
-        func listDropOutside(_ page: TabManager.RowPage, tabs: [Tab], at screenPoint: NSPoint) -> Bool { false }
-        func listMoveToWindow(_ tabs: [Tab], controller: BrowserWindowController, index: Int) -> Bool { false }
+        func listDropOutside(_ page: TabManager.RowPage, tabs: [Tab], group: UUID?, at screenPoint: NSPoint) -> Bool { false }
+        func listMoveToWindow(_ tabs: [Tab], controller: BrowserWindowController, index: Int, joining group: UUID?) -> Bool { false }
         func listMovePinnedToWindow(_ bookmarkID: UUID, controller: BrowserWindowController, to drop: SidebarDrop?, at screenPoint: NSPoint) -> NSView? { nil }
         func listDragOverFavorites(at windowPoint: NSPoint?, carrying: TabManager.RowPage?) -> Bool { false }
         func listDropOnMiddle(_ page: TabManager.RowPage, onto target: TabManager.RowPage, onRight: Bool) {}
@@ -385,6 +398,75 @@ struct FolderRowClickTests {
         // The click picked the folders; it did not open or shut them.
         #expect(Library.shared.folder(one)?.isOpen == oneWasOpen)
         #expect(Library.shared.folder(two)?.isOpen == twoWasOpen)
+    }
+
+    /// ⌘A picks a folder without the pages in it: the folder carries them, as after a ⇧-click.
+    @Test func selectAllPicksAnOpenFolderWithoutItsPages() throws {
+        let before = Library.shared.snapshot
+        defer { Library.shared.restore(before) }
+        let space = Library.shared.addSpace(name: "Select All Folder").id
+        let pages = Library.shared.appendBookmarks(
+            [(URL(string: "http://127.0.0.1:9/in/one")!, "In one"),
+             (URL(string: "http://127.0.0.1:9/in/two")!, "In two"),
+             (URL(string: "http://127.0.0.1:9/loose")!, "Loose")],
+            to: space, folders: [["Work"], ["Work"], []])
+        let work = try #require(Library.shared.folders(in: space).first { $0.name == "Work" }?.id)
+        Library.shared.setFolderOpen(work, true)
+        let manager = TabManager(spaceID: space)
+        defer { manager.invalidate() }
+        let host = Host(manager)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 240, height: 400), styleMask: [.borderless],
+                              backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let list = SidebarListView(frame: NSRect(x: 0, y: 0, width: 240, height: 400))
+        window.contentView?.addSubview(list)
+        list.delegate = host
+        list.reload(animated: false)
+        #expect(list.itemOrder().contains(.bookmark(pages[0].id)), "the folder is open")
+
+        list.mark(pins: [pages[2].id])
+        list.selectAll(nil)
+        #expect(Set(list.marked) == [.folder(work), .bookmark(pages[2].id)])
+        // From a page in it, too.
+        list.clearMarks()
+        list.mark(pins: [pages[0].id])
+        list.selectAll(nil)
+        #expect(Set(list.marked) == [.folder(work), .bookmark(pages[2].id)])
+    }
+
+    /// A group's row can't be picked: a plain click or a right-click on it lets go of the picked rows, ⌘ or ⇧ keeps them.
+    @Test func aClickOnAGroupsRowLetsGoOfPickedRows() throws {
+        let before = Library.shared.snapshot
+        defer { Library.shared.restore(before) }
+        let space = Library.shared.addSpace(name: "Group Row Click").id
+        let manager = TabManager(spaceID: space)
+        defer { manager.invalidate() }
+        let tabs = (0..<4).map { Tab(url: nil, title: "\($0)", spaceID: space) }
+        manager.adopt(tabs, in: space)
+        manager.select(tabs[0])
+        let group = try #require(manager.makeGroup(with: [tabs[2], tabs[3]], name: "Group"))
+        let host = Host(manager)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 240, height: 400), styleMask: [.borderless],
+                              backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let list = SidebarListView(frame: NSRect(x: 0, y: 0, width: 240, height: 400))
+        window.contentView?.addSubview(list)
+        list.delegate = host
+        list.reload(animated: false)
+        let plain = NSEvent.mouseEvent(with: .leftMouseDown, location: .zero, modifierFlags: [], timestamp: 0,
+                                       windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+        let row = try #require(list.groupRow(group) as? FolderRowView)
+
+        list.mark(pages: [tabs[0], tabs[1]])
+        row.onClick?(commandClick())
+        #expect(list.marked.count == 2)
+        row.onClick?(plain)
+        #expect(list.marked.isEmpty)
+        list.mark(pages: [tabs[0], tabs[1]])
+        _ = row.onRightClick?(plain)
+        #expect(list.marked.isEmpty)
     }
 
     /// A ⌘-click on a tab row marks only the clicked row, not the current page, and toggles it again.
@@ -507,6 +589,70 @@ struct FolderRowClickTests {
         let folder = list.externalHover(at: screenPoint(of: folderRow, y: -2), allowsPinned: true, carrying: .folder(work))
         #expect(folder?.section == .bookmarks)
         #expect(list.externalDropTarget == folder)
+        list.externalHover(at: nil)
+    }
+
+    /// A pinned page this list shows too, dragged down from another window, lands on the line: its own row isn't counted.
+    @Test func aPinnedPageDraggedDownFromElsewhereLandsOnTheLine() throws {
+        let before = Library.shared.snapshot
+        defer { Library.shared.restore(before) }
+        let space = Library.shared.addSpace(name: "Down").id
+        let pages = Library.shared.appendBookmarks(
+            (0..<3).map { (URL(string: "http://127.0.0.1:9/down/\($0)")!, "Page \($0)") }, to: space, folders: [[], [], []])
+        let manager = TabManager(spaceID: space)
+        defer { manager.invalidate() }
+        let host = Host(manager)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 240, height: 400), styleMask: [.borderless],
+                              backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let list = SidebarListView(frame: NSRect(x: 0, y: 0, width: 240, height: 400))
+        window.contentView?.addSubview(list)
+        list.delegate = host
+        list.reload(animated: false)
+
+        let last = try #require(list.bookmarkRow(pages[2].id))
+        let point = window.convertPoint(toScreen: last.convert(NSPoint(x: 20, y: -2), to: nil))
+        let drop = try #require(list.externalHover(at: point, allowsPinned: true, carrying: .bookmark(pages[0].id)))
+        list.externalHover(at: nil)
+        Library.shared.moveBookmark(pages[0].id, to: drop.index, in: space, folder: .some(drop.folder))
+        #expect(Library.shared.bookmarks(in: space).map(\.id) == [pages[1].id, pages[0].id, pages[2].id])
+    }
+
+    /// Something carried from elsewhere taps the trackpad at each new place that takes it, as a row of this list does.
+    @Test func eachNewTargetTapsForSomethingFromElsewhere() throws {
+        let before = Library.shared.snapshot
+        defer { Library.shared.restore(before) }
+        let space = Library.shared.addSpace(name: "Taps").id
+        let pages = Library.shared.appendBookmarks(
+            (0..<3).map { (URL(string: "http://127.0.0.1:9/taps/\($0)")!, "Page \($0)") }, to: space, folders: [[], [], []])
+        let manager = TabManager(spaceID: space)
+        defer { manager.invalidate() }
+        let host = Host(manager)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 240, height: 400), styleMask: [.borderless],
+                              backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let list = SidebarListView(frame: NSRect(x: 0, y: 0, width: 240, height: 400))
+        window.contentView?.addSubview(list)
+        list.delegate = host
+        list.reload(animated: false)
+        SidebarDragTiming.reset()
+        SidebarDragTiming.measured = true
+        defer { SidebarDragTiming.measured = false; SidebarDragTiming.reset() }
+
+        let carried = TabManager.RowPage.pinned(pages[2].id)
+        func hover(over index: Int) throws {
+            let row = try #require(list.bookmarkRow(pages[index].id))
+            let point = window.convertPoint(toScreen: row.convert(NSPoint(x: row.bounds.midX, y: row.bounds.midY), to: nil))
+            list.externalHover(at: point, allowsPinned: true, carrying: .bookmark(pages[2].id), joining: carried)
+        }
+        try hover(over: 0)
+        #expect(SidebarDragTiming.taps == 1)
+        try hover(over: 0)
+        #expect(SidebarDragTiming.taps == 1)
+        try hover(over: 1)
+        #expect(SidebarDragTiming.taps == 2)
         list.externalHover(at: nil)
     }
 }

@@ -89,7 +89,7 @@ Oi, eu sou o Zigao, estudante do ensino médio em Xangai. Eu usava o Arc todos o
 | **Downloads** | Envie arquivos de um tipo para uma pasta própria, ou abra os seguros, como PDFs, assim que forem salvos. Regras entregam um link ou um download a um app, um script ou um gerenciador de downloads como o aria2, perguntando antes. Veja [docs/download-rules.md](../../../docs/download-rules.md). |
 | **Automação** | AppleScript, Atalhos e `osascript` podem listar e abrir abas e ler páginas, escritos como o Safari e o Chrome os aceitam. Veja [docs/automation.md](../../../docs/automation.md). |
 | **Apps de IA** | Desativados até você ativar: apps de IA no seu Mac podem usar suas abas por MCP, nunca janelas privadas nem senhas. Veja [docs/automation.md](../../../docs/automation.md#ai-apps-mcp). |
-| **Seus dados** | Arquivo › Exportar seus dados… salva seus marcadores como um arquivo HTML padrão que qualquer navegador importa, e um backup completo do Zigzag que você pode restaurar em outro Mac. |
+| **Seus dados** | Arquivo › Exportar seus dados… salva suas abas fixadas e seus favoritos como um arquivo HTML padrão que qualquer navegador importa, e um backup completo do Zigzag, com os marcadores, que você pode restaurar em outro Mac. |
 | **Idiomas** | Inglês, chinês simplificado, chinês tradicional, japonês, coreano, alemão, francês, italiano, espanhol, português do Brasil, russo, holandês, polonês e turco. |
 | **E mais** | Leitor, visualizador de PDF, Handoff para seu iPhone, iPad ou outro Mac, Captura de uma área, de uma parte da página ou da página inteira (⇧⌘2), tradução no dispositivo, busca na página que marca todas as ocorrências, um menu Histórico com Fechados recentemente e os últimos sete dias, um zoom de página padrão, uma barra de endereço acima da página se você preferir, Picture in Picture, janelas privadas, Inspetor Web. |
 
@@ -101,6 +101,7 @@ Oi, eu sou o Zigao, estudante do ensino médio em Xangai. Eu usava o Arc todos o
 - Os ícones dos espaços não vêm do Arc; escolha-os de novo no Zigzag. As cores dos espaços vêm como a cor mais próxima do Zigzag.
 - Sem Easels nem Notes, e os Boosts são só CSS (Ocultar elemento e Editar estilo, sem scripts por site). Sem IA integrada ao navegador: apps de IA só podem usar o Zigzag por MCP se você ativar.
 - Algumas APIs de extensões do Chrome ainda não existem: a API de grupos de abas, ajustes do depurador, o login com a conta Google do próprio Chrome (`identity.getAuthToken`) e o antigo bloqueio de requisições webRequest. Extensões de proxy podem definir um proxy HTTP, HTTPS ou SOCKS5 fixo, mas não um script PAC, então o modo Proxy by Patterns do FoxyProxy não funciona.
+- Os sites só podem enviar notificações enquanto estão abertos em uma aba. O Web Push, para receber de um site fechado, ainda não é compatível.
 - O EasyList e as outras listas de bloqueio integradas se atualizam com o Zigzag, não sozinhas; só as listas do uBlock Origin fazem isso.
 - Somente macOS 15.4 ou posterior.
 
@@ -135,7 +136,7 @@ Sem conta, sem análise de uso, sem telemetria. Nada sobre como você navega é 
 - **Ícones de sites.** Os ícones vêm do próprio site, inclusive para abas fixadas, favoritos e marcadores importados que você ainda não abriu.
 - **Listas de filtros.** Na abertura e depois conforme expiram, a cada poucas horas até uma vez por dia, o Zigzag baixa as listas de filtros do uBlock Origin dos endereços do próprio uBlock Origin (GitHub Pages, Cloudflare Pages ou jsDelivr) e os scriptlets dele do CDN do Ghostery. Também baixa de zigzagbrowser.com a lista curta de correções de sites do próprio Zigzag. As requisições não levam cookies, nem nada sobre você ou sua navegação.
 - **Extensões.** Instalar uma extensão a baixa da Chrome Web Store. Na abertura, no máximo uma vez por dia, o Zigzag pergunta à loja se suas extensões têm atualizações, o que envia os IDs e as versões delas ao Google.
-- **Configuração inicial.** As telas de boas-vindas mostram alguns ícones de sites do serviço de ícones do Google e carregam a página inicial da Wikipédia como prévia.
+- **Configuração inicial.** As telas de boas-vindas mostram alguns ícones de sites do serviço de ícones do Google.
 
 A tradução roda no seu Mac, com a Tradução no dispositivo da Apple. Os avisos de sites fraudulentos são os do próprio WebKit, os mesmos do Safari. As senhas ficam no Chaves do seu Mac e só sincronizam pelo seu próprio Chaves do iCloud. Ajuda › Relatar um problema escreve um relatório que você pode ler antes, e nada é enviado a menos que você envie. A lista de Senhas do Mac mantém um pequeno registro de seus passos em `~/Library/Logs/Zigzag/passwords.log`, nunca um login nem um site, e ele fica no seu Mac. Seu Cartão Zigzag é feito no seu Mac a partir do nome da sua conta e do dia em que o Zigzag foi aberto pela primeira vez, e a imagem dele contém só o que o cartão mostra.
 

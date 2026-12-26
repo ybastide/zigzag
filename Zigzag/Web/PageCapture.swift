@@ -110,8 +110,12 @@ final class PageCapture {
         toolbar.attachedEdge = .maxY
         toolbar.present()
         installMonitors()
-        urlObservation = webView.observe(\.url, options: [.new]) { [weak self] _, _ in
-            MainActor.assumeIsolated { self?.cancel() }
+        urlObservation = webView.observe(\.url, options: [.new]) { [weak self] webView, _ in
+            MainActor.assumeIsolated {
+                // The page rewriting its own address, as many do while you scroll, is still the page.
+                if let url = webView.url, url == WebKitPrivateAPI.committedURL(of: webView) { return }
+                self?.cancel()
+            }
         }
         Announcement.post(String(localized: "Capture: drag over the page to pick an area, or press E to pick an element", comment: "VoiceOver announcement when Capture mode starts (⇧⌘2). E is the key for Element."))
         if let start, start == .fullPage || start == .visible { take(start) }
@@ -289,7 +293,7 @@ final class PageCapture {
         guard mode == .element, let webView else { return }
         if hoverInFlight { hoverPending = point; return }
         hoverInFlight = true
-        let zoom = webView.pageZoom
+        let zoom = Self.zoom(of: webView)
         webView.callAsyncJavaScript(Self.hoverScript, arguments: ["x": Double(point.x / zoom), "y": Double(point.y / zoom)], in: nil, in: .defaultClient) { [weak self] result in
             MainActor.assumeIsolated {
                 guard let self else { return }
@@ -309,6 +313,10 @@ final class PageCapture {
             }
         }
     }
+
+    /// The web view's points to each of the page's CSS pixels. Pinched in, the page's own coordinates start at the
+    /// part of it that shows.
+    private static func zoom(of webView: WKWebView) -> CGFloat { webView.pageZoom * webView.magnification }
 
     /// A click in Element mode: the element there, the one just lit.
     private func pick(at point: NSPoint) {
@@ -412,7 +420,7 @@ final class PageCapture {
         guard let controller else { return }
         func write(to url: URL) {
             do {
-                try data.write(to: url)
+                try data.write(to: url, options: .atomic)
                 #if DEBUG
                 debugSaved = url
                 #endif
@@ -483,9 +491,11 @@ final class PageCapture {
     /// page so nothing jumps, and back; drawn in one piece from the page when it's bigger than the screen.
     private static func element(in webView: WKWebView) async -> Data? {
         guard let found = await measure(webView, script: measureScript) else { return nil }
-        let zoom = webView.pageZoom
+        let zoom = Self.zoom(of: webView)
         let viewport = NSSize(width: found.view[0], height: found.view[1])
-        switch CaptureGeometry.route(css: found.css, viewport: viewport, inner: found.inner, pinned: found.pinned) {
+        // Pinched in, less of the page shows than it's laid out for.
+        let shown = NSSize(width: viewport.width / webView.magnification, height: viewport.height / webView.magnification)
+        switch CaptureGeometry.route(css: found.css, viewport: shown, inner: found.inner, pinned: found.pinned) {
         case .onScreen, .visiblePart:
             return await snapshot(webView, rect: CaptureGeometry.viewRect(css: found.css, zoom: zoom))
         case .scrollIntoView:
@@ -697,9 +707,9 @@ enum CaptureGeometry {
             height *= scale
         }
         guard width > 0, height > 0 else { return .zero }
-        // A rect with a huge negative origin still overlaps the viewport: keep it touching the viewport instead.
-        let lowestX = width >= viewport.width ? viewport.width - width : -width
-        let lowestY = height >= viewport.height ? viewport.height - height : -height
+        // Cut to size, it still covers the viewport; a whole one keeps its place.
+        let lowestX = width < rect.width ? viewport.width - width : -width
+        let lowestY = height < rect.height ? viewport.height - height : -height
         let x = min(max(rect.minX, lowestX), viewport.width)
         let y = min(max(rect.minY, lowestY), viewport.height)
         return NSRect(x: x, y: y, width: width, height: height)
@@ -853,7 +863,7 @@ final class CaptureOverlay: NSView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
     override var mouseDownCanMoveWindow: Bool { false }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 

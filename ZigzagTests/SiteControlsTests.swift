@@ -440,6 +440,47 @@ struct ZoomStepperTests {
         #expect(ZoomLevels.defaultZoom == 1)
     }
 
+    /// Page zoom changed in Settings reaches the page in an installed app's window and in a Mini at once, as it does
+    /// a tab's; a site with its own zoom and a Mini's section keep theirs (#1057).
+    @Test func pageZoomReachesInstalledAppsAndMinis() throws {
+        let before = ZoomLevels.defaultZoom
+        let mine = URL(string: "https://zoom-mine.invalid/")!
+        ZoomLevels.defaultZoom = 1
+        ZoomLevels.set(1.5, for: mine)
+        defer {
+            ZoomLevels.defaultZoom = before
+            ZoomLevels.forget(host: "zoom-mine.invalid")
+        }
+        let space = Library.shared.spaces[0].id
+        let app = WebApp(id: UUID().uuidString, name: "Mail", url: URL(string: "https://zoom-app.invalid/")!,
+                         profileID: Library.shared.profileID(ofSpace: space), spaceID: space, bundlePath: "/nonexistent/Mail.app", created: Date())
+        WebAppWindowController.show(app)
+        let installed = try #require(WebAppWindowController.controller(for: app.id))
+        defer { installed.window?.close() }
+        let mini = MiniWindowController.open(url: URL(string: "https://zoom-mini.invalid/")!)
+        defer { mini.window?.close() }
+        let own = MiniWindowController.open(url: mine)
+        defer { own.window?.close() }
+
+        let manager = TabManager(spaceID: space, isPrivate: true)
+        defer { manager.invalidate() }
+        let part = URL(string: "https://zoom-section.invalid/")!
+        let source = manager.newTab(url: part, spaceID: space)
+        let browser = BrowserWindowController(tabManager: manager, frame: NSRect(x: 100, y: 100, width: 1000, height: 700))
+        defer { browser.window?.close() }
+        let section = MiniWindowController.open(section: MiniSection(selector: "#s", size: CGSize(width: 300, height: 200)), from: part,
+                                                in: browser, opener: source)
+        defer {
+            if let window = section.window { KeepOnTop.set(false, for: window) }
+            section.window?.close()
+        }
+
+        let pages = try [installed.tab, mini.tab, own.tab, section.tab].map { try #require($0.webView) }
+        pages.forEach { $0.pageZoom = 1 }
+        ZoomLevels.defaultZoom = 1.25
+        #expect(pages.map(\.pageZoom) == [1.25, 1.25, 1, 1])
+    }
+
     @Test func staysAtEitherEnd() {
         #expect(ZoomLevels.step(3, by: 1) == 3)
         #expect(ZoomLevels.step(0.5, by: -1) == 0.5)
@@ -473,6 +514,17 @@ struct ZoomStepperTests {
         #expect(stepper.zoom == 0.5)
         stepper.debugType("130%")
         #expect(changes == [1.3, 3, 0.5, 1.3])
+    }
+
+    /// Esc drops the number being typed and nothing else; the next Esc is the panel's.
+    @Test func escDropsATypedPercentage() {
+        let stepper = ZoomStepper()
+        var changes = 0
+        stepper.onChange = { _ in changes += 1 }
+        stepper.debugType("130", finishes: false)
+        #expect(stepper.cancelTyping())
+        #expect(stepper.zoom == 1 && changes == 0)
+        #expect(!stepper.cancelTyping())
     }
 
     @Test func percentageResetsTo100() {
@@ -615,6 +667,27 @@ struct CertificateDetailsTests {
         let details = CertificateDetails.from(try trust(anchored: false))
         #expect(!details.isTrusted)
         #expect(details.failure?.isEmpty == false)
+    }
+
+    /// Checking… and a certificate that couldn't be had are one line, with no empty one under it.
+    @MainActor @Test func theCertificatePageHasNoEmptyLine() throws {
+        let page = CertificatePage()
+        page.onRetry = {}
+        func lines(_ page: CertificatePage) -> [NSRect] {
+            page.setFrameSize(NSSize(width: 300, height: page.height(for: 300, pad: 16)))
+            page.layoutSubtreeIfNeeded()
+            return page.debugLines
+        }
+        let checking = lines(page)
+        #expect(checking.count == 1 && page.height(for: 300, pad: 16) == checking[0].maxY + 16)
+        page.showUnavailable()
+        let unavailable = lines(page)
+        #expect(unavailable.count == 2 && unavailable[1].minY - unavailable[0].maxY == Tokens.Space.x3)
+        // A reason is under its message only where there is one, and goes with the certificate it was about.
+        page.details = CertificateDetails.from(try trust(anchored: false))
+        #expect(lines(page).count == 3)
+        page.showUnavailable()
+        #expect(lines(page).count == 2)
     }
 
     /// The page tells the panel when its height changes: the details came, or another certificate of the chain was

@@ -61,6 +61,28 @@ struct BookmarksBarTests {
         #expect(root.bookmarksBar.isHidden)
     }
 
+    /// The space you're in moved to another profile: that profile's bookmarks at once, no other space needed.
+    @Test func theBarFollowsItsSpaceToAnotherProfile() async throws {
+        await BookmarkStoreTests.loaded()
+        let restore = Self.showing(true)
+        defer { restore() }
+        let library = Library.shared, work = library.addProfile(name: "Bar at Work")
+        defer { library.removeProfile(work.id); library.finishedRemovingProfile(work.id) }
+        let (controller, done) = BookmarkStoreTests.window()
+        defer { done() }
+        Self.fill(controller, 2)
+        let page = BookmarkItem.page(URL(string: "http://127.0.0.1:9/bar/work")!, title: "Work's")
+        BookmarkStore.shared.update(work.id) { tree in tree.add(page, to: tree.bar) }
+        let bar = controller.root.bookmarksBar
+        #expect(!bar.chips.contains { $0.itemID == page.id })
+        library.setProfile(work.id, forSpace: controller.tabManager.currentSpaceID)
+        #expect(controller.bookmarkProfile == work.id)
+        #expect(bar.chips.map(\.itemID) == [page.id])
+        // Its menus change what the bar shows.
+        controller.deleteBookmarks([page.id])
+        #expect(bar.chips.isEmpty)
+    }
+
     /// A bookmark without a name: just its icon, as Chrome, Firefox and Zen show one (#630).
     @Test func aBookmarkWithoutANameIsJustItsIcon() async throws {
         await BookmarkStoreTests.loaded()
@@ -253,6 +275,19 @@ struct BookmarksBarTests {
         #expect(bar.drop(at: box.frame.midX) == .into(folder))
     }
 
+    /// An address dropped as text is taken; text that may be words too isn't.
+    @Test func droppedTextIsTakenOnlyAsAnAddress() {
+        func dropped(_ text: String) -> String? {
+            let board = NSPasteboard.withUniqueName()
+            defer { board.releaseGlobally() }
+            board.setString(text, forType: .string)
+            return BookmarksBarView.droppedURL(board)?.0.absoluteString
+        }
+        #expect(dropped("example.com/a") == "https://example.com/a")
+        #expect(dropped("localhost:3000") == "http://localhost:3000")
+        for text in ["node:18", "router/", "https://example.com/a is down", "two words"] { #expect(dropped(text) == nil, "\(text)") }
+    }
+
     /// On a touch screen a chip holds as a sidebar row does (#1006); the mouse's menu is unchanged.
     @Test func aHeldChipHoldsLikeARow() async throws {
         await BookmarkStoreTests.loaded()
@@ -381,6 +416,47 @@ struct BookmarksBarTests {
         root.layoutSubtreeIfNeeded()
         #expect(root.bookmarksBarShown)
         #expect(!root.bookmarksBar.isHidden)
+    }
+
+    /// The sidebar comes, goes, folds or changes sides: the bookmarks travel with the page, from where they were.
+    @Test(.animationsOn, arguments: [AddressBarPlace.off, .always]) func theBookmarksGlideWithThePage(place: AddressBarPlace) async throws {
+        await BookmarkStoreTests.loaded()
+        let restore = Self.showing(true)
+        defer { restore() }
+        let before = BrowserRootView.addressBarPlace
+        defer { BrowserRootView.addressBarPlace = before }
+        BrowserRootView.addressBarPlace = place
+        let (controller, done) = BookmarkStoreTests.window()
+        defer { done() }
+        Self.fill(controller, 3)
+        controller.placeAddress()
+        let root = controller.root, bar = root.bookmarksBar
+        func x(_ chip: BookmarkChip) -> CGFloat { bar.frame.minX + chip.frame.minX }
+        func settle() {
+            root.needsLayout = true
+            root.layoutSubtreeIfNeeded()
+            bar.chips.forEach { $0.layer?.removeAllAnimations() }
+        }
+        let changes: [(String, () -> Void)] = [
+            ("folds", { root.setSidebarForm(.folded, animated: true) }), ("goes", { root.setSidebarForm(.hidden, animated: true) }),
+            ("comes folded", { root.setSidebarForm(.folded, animated: true) }), ("unfolds", { root.setSidebarForm(.full, animated: true) }),
+            ("goes whole", { root.setSidebarForm(.hidden, animated: true) }), ("comes whole", { root.setSidebarForm(.full, animated: true) }),
+            ("goes right", { root.setSidebarOnRight(true, animated: true) }), ("goes left", { root.setSidebarOnRight(false, animated: true) }),
+        ]
+        settle()
+        for (name, change) in changes {
+            let old = bar.chips.map(x)
+            change()
+            let new = bar.chips.map(x)
+            for (i, chip) in bar.chips.enumerated() where abs(old[i] - new[i]) > 0.5 {
+                let glide = try #require(chip.layer?.animation(forKey: "glide") as? CABasicAnimation, "\(name): bookmark \(i) jumps")
+                let from = try #require(glide.fromValue as? CATransform3D)
+                #expect(abs(from.m41 - (old[i] - new[i])) < 0.5, "\(name): bookmark \(i) starts \(from.m41) off, not \(old[i] - new[i])")
+            }
+            settle()
+            #expect(bar.chips.map(x) == new, "\(name): the bookmarks move again once it's over")
+        }
+        #expect(!root.isFolded && !root.sidebarOnRight)
     }
 
     @Test func everyWindowsBarFollowsAChange() async throws {

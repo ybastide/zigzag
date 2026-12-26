@@ -615,10 +615,16 @@ nonisolated struct DownloadRuleAction: Codable, Equatable, Sendable {
         }
     }
 
-    /// Requires a scheme: `URL(string:)` also accepts `bing.com` or a bare word, which can't be requested.
+    /// Requires http or https and a host: `URL(string:)` also accepts `bing.com`, and reads `localhost:6800/jsonrpc` as
+    /// the scheme `localhost`.
     var endpointIsUsable: Bool {
-        guard let url = URL(string: rpcEndpoint), let scheme = url.scheme, !scheme.isEmpty else { return false }
-        return true
+        guard let url = URL(string: rpcEndpoint), let scheme = url.scheme?.lowercased(), let host = url.host() else { return false }
+        return ["http", "https"].contains(scheme) && !host.isEmpty
+    }
+
+    /// A service takes a JSON array, checked before its tokens are filled in, as the handoff reads it.
+    var parametersAreUsable: Bool {
+        (try? JSONSerialization.jsonObject(with: Data(rpcParameters.utf8))) is [Any]
     }
 
     var isComplete: Bool {
@@ -632,7 +638,7 @@ nonisolated struct DownloadRuleAction: Codable, Equatable, Sendable {
         case .runScript:
             return !scriptPath.isEmpty
         case .jsonRPC:
-            return endpointIsUsable && !rpcMethod.isEmpty
+            return endpointIsUsable && !rpcMethod.isEmpty && parametersAreUsable
         case .saveToFolder:
             return !folderPath.isEmpty
         case .openFile:
@@ -1022,9 +1028,11 @@ nonisolated enum HandoffCookies {
         return lines.joined(separator: "\n") + "\n"
     }
 
+    private static let folderPrefix = "ZigzagHandoff-"
+
     /// Writes to a temp folder, owner-readable only, and returns the path.
     static func writeFile(_ cookies: [HandoffCookie]) throws -> URL {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("ZigzagHandoff-\(UUID().uuidString)", isDirectory: true)
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(folderPrefix + UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
                                                 attributes: [.posixPermissions: 0o700])
         let file = folder.appendingPathComponent("cookies.txt")
@@ -1035,6 +1043,16 @@ nonisolated enum HandoffCookies {
 
     static func removeFile(_ file: URL) {
         try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
+    }
+
+    /// At launch: files whose app or script was still busy as Zigzag quit. One made within the day may still be read.
+    static func removeLeftovers(in parent: URL = FileManager.default.temporaryDirectory, now: Date = Date()) {
+        let fm = FileManager.default
+        for name in (try? fm.contentsOfDirectory(atPath: parent.path)) ?? [] where name.hasPrefix(folderPrefix) {
+            let folder = parent.appendingPathComponent(name, isDirectory: true)
+            let made = (try? fm.attributesOfItem(atPath: folder.path))?[.creationDate] as? Date ?? .distantPast
+            if now.timeIntervalSince(made) > 24 * 3600 { try? fm.removeItem(at: folder) }
+        }
     }
 }
 

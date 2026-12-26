@@ -57,10 +57,10 @@ struct TabSleepTests {
     }
 
     @Test func aChosenFileHoldsATabForHalfAnHourAtMost() {
-        let now = Date()
+        let now = TabSleep.uptime
         #expect(TabSleep.holdsChosenFile(seenAt: now, now: now))
-        #expect(TabSleep.holdsChosenFile(seenAt: now.addingTimeInterval(-29 * minute), now: now))
-        #expect(!TabSleep.holdsChosenFile(seenAt: now.addingTimeInterval(-31 * minute), now: now))
+        #expect(TabSleep.holdsChosenFile(seenAt: now - 29 * minute, now: now))
+        #expect(!TabSleep.holdsChosenFile(seenAt: now - 31 * minute, now: now))
         #expect(!TabSleep.holdsChosenFile(seenAt: nil, now: now))
         #expect(TabSleep.chosenFileStay == 30 * minute)
     }
@@ -184,6 +184,104 @@ struct TabSleepTests {
         #expect(!EnergyWatch.staysAwake(extensionPage: false, playing: false, inUse: false, notifies: false, favorite: false, keptAwake: false, typed: false))
         #expect(EnergyWatch.staysAwake(extensionPage: false, playing: false, inUse: false, notifies: false, favorite: false, keptAwake: true, typed: false))
         #expect(EnergyWatch.staysAwake(extensionPage: false, playing: false, inUse: false, notifies: false, favorite: true, keptAwake: false, typed: false))
+        #expect(EnergyWatch.staysAwake(extensionPage: false, playing: false, inUse: false, notifies: false, favorite: false, keptAwake: false, typed: false, chosenFile: true))
+    }
+
+    /// Work done for a page you can see, in a window, a Mini or an app's own, is never blamed on a tab beside it.
+    @Test func workYouCanSeeIsNobodysFault() {
+        #expect(!EnergyWatch.excuses(seen: false, playing: false, inUse: false))
+        #expect(EnergyWatch.excuses(seen: true, playing: false, inUse: false))
+        #expect(EnergyWatch.excuses(seen: false, playing: true, inUse: false))
+        #expect(EnergyWatch.excuses(seen: false, playing: false, inUse: true))
+    }
+
+    // MARK: From when a tab counts as unseen (#1057)
+
+    /// A window of blank tabs with their pages loaded, the first in front.
+    private func inWindow(_ count: Int, _ body: (TabManager, [Tab]) throws -> Void) rethrows {
+        let before = Library.shared.snapshot
+        defer { Library.shared.restore(before) }
+        let manager = TabManager(spaceID: Library.shared.spaces[0].id)
+        defer { manager.invalidate() }
+        let tabs = (0..<count).map { _ in manager.newTab(url: nil, select: false) }
+        tabs.forEach { $0.ensureWebView() }
+        manager.select(tabs[0])
+        try body(manager, tabs)
+    }
+
+    /// Whether the window's next look for tabs to sleep picks this one. It stays awake either way.
+    private func isPicked(_ tab: Tab, in manager: TabManager) -> Bool {
+        manager.sleepIdleTabs()
+        defer { TabSleep.queue.remove(tab.id) }
+        return TabSleep.queue.pending.contains(tab.id)
+    }
+
+    enum Leaving: CaseIterable { case toATab, toASpace, dragToASpace, separating }
+
+    /// Leaves the split `tab` is in; `other` is a tab outside it.
+    private func leave(_ tab: Tab, for other: Tab, by leaving: Leaving, in manager: TabManager) {
+        switch leaving {
+        case .toATab: manager.select(other)
+        case .toASpace: manager.switchToSpace(Library.shared.addSpace(name: "Sleep test").id)
+        case .dragToASpace:
+            manager.showSpaceKeepingPage(Library.shared.addSpace(name: "Sleep test").id)
+            manager.settleInShownSpace()
+        case .separating: manager.unsplit(tab)
+        }
+    }
+
+    /// Two pages side by side for two hours, only one of them clicked: both were in sight until you left.
+    @Test(arguments: Leaving.allCases)
+    func everyPageOfASplitYouLeaveWasJustSeen(_ leaving: Leaving) {
+        inWindow(4) { manager, tabs in
+            let read = tabs[1], written = tabs[2], away = tabs[3]
+            manager.makeSplit(read, with: written)
+            for tab in [read, written, away] { tab.lastActivated = Date().addingTimeInterval(-120 * minute) }
+            #expect(isPicked(away, in: manager) && !isPicked(read, in: manager))
+            leave(written, for: tabs[0], by: leaving, in: manager)
+            #expect(!manager.shows(read) && manager.shows(written) == (leaving == .separating))
+            #expect(!isPicked(read, in: manager) && !isPicked(written, in: manager))
+            // The Archive and Clear go by this one.
+            #expect(Date().timeIntervalSince(read.lastActivated) < minute)
+        }
+    }
+
+    @Test(arguments: [Leaving.toATab, .toASpace, .dragToASpace])
+    func thePageYouWereOnInASplitStaysTheLastUsed(_ leaving: Leaving) {
+        inWindow(3) { manager, tabs in
+            manager.makeSplit(tabs[1], with: tabs[2])
+            for tab in tabs { tab.lastActivated = Date().addingTimeInterval(-120 * minute) }
+            leave(tabs[2], for: tabs[0], by: leaving, in: manager)
+            #expect(tabs[1].lastActivated < tabs[2].lastActivated)
+            #expect(leaving != .toATab || tabs[2].lastActivated <= tabs[0].lastActivated)
+        }
+    }
+
+    @Test func theMacsOwnSleepIsntTimeAway() {
+        inWindow(2) { manager, tabs in
+            // Left ten hours ago, the lid closed for all but the last two minutes.
+            tabs[1].lastActivated = Date().addingTimeInterval(-600 * minute)
+            tabs[1].lastSeen = TabSleep.uptime - 2 * minute
+            #expect(!isPicked(tabs[1], in: manager))
+            // An hour out of sight with the Mac awake.
+            tabs[1].lastSeen = TabSleep.uptime - 61 * minute
+            #expect(isPicked(tabs[1], in: manager))
+            tabs[1].markActivated()
+            #expect(!isPicked(tabs[1], in: manager))
+        }
+    }
+
+    @Test func aTabHeardUntilNowWasntLeftAlone() {
+        inWindow(2) { manager, tabs in
+            tabs[1].lastActivated = Date().addingTimeInterval(-120 * minute)
+            tabs[1].debugShowSound(playing: true, muted: false)
+            #expect(!isPicked(tabs[1], in: manager))
+            tabs[1].debugShowSound(playing: false, muted: false)
+            #expect(!isPicked(tabs[1], in: manager))
+            // An hour of silence.
+            tabs[1].lastSeen -= 61 * minute
+            #expect(isPicked(tabs[1], in: manager))
+        }
     }
 
     @Test func webKitReasonsAreToldApart() {

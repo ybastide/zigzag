@@ -1,4 +1,5 @@
 import AppKit
+import PDFKit
 import Testing
 import WebKit
 @testable import Zigzag
@@ -51,6 +52,35 @@ import WebKit
         let info = PagePrinting.info()
         #expect(info.horizontalPagination == .fit)
         #expect(info.topMargin == 36 && info.leftMargin == 36)
+    }
+
+    /// A page saved as a PDF says it's done on the main thread, though WebKit prints it on one of its own; a see-through
+    /// page has the window behind it drawn from there too.
+    @Test(arguments: [false, true]) func aPageSavesAsAPDFAndSaysSo(seeThrough: Bool) async throws {
+        let window = NSWindow(contentRect: NSRect(x: -6000, y: 200, width: 600, height: 400), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let webView = WKWebView(frame: NSRect(x: 0, y: 0, width: 600, height: 400)), holder = PageHolder(holding: webView)
+        holder.frame = webView.frame
+        window.contentView?.addSubview(holder)
+        window.orderBack(nil)
+        webView.loadHTMLString("<p>Everything is on track.</p>", baseURL: nil)
+        for _ in 0..<200 where webView.isLoading { try await Task.sleep(for: .milliseconds(25)) }
+        if seeThrough { WebKitPrivateAPI.setDrawsBackground(false, of: webView) }
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("print-\(UUID().uuidString).pdf")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let operation = webView.printOperation(with: PagePrinting.savingInfo(to: file))
+        operation.view?.frame = webView.bounds
+        operation.showsPrintPanel = false
+        operation.showsProgressPanel = false
+        var worked: Bool?
+        PagePrinting.run(operation, for: window) { worked = $0 }
+        for _ in 0..<2000 where worked == nil {
+            for view in [window.contentView, holder, webView] { view?.needsDisplay = true }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(worked == true)
+        #expect(PDFDocument(url: file)?.string?.contains("on track") == true)
     }
 
     /// A page's print() in a background tab (its page has no window) never gets a sheet: it's finished at once.
@@ -129,6 +159,9 @@ struct PageCaptureGeometryTests {
         let viewport = NSSize(width: 800, height: 600)
         let normal = NSRect(x: 10, y: 100, width: 700, height: 2000)
         #expect(CaptureGeometry.clamp(normal, viewport: viewport) == normal)
+        // Scrolled near its end, with what follows it in view: still all of it.
+        let ending = NSRect(x: -500, y: -1700, width: 900, height: 2000)
+        #expect(CaptureGeometry.clamp(ending, viewport: viewport) == ending)
         // A page's enormous element is kept to 40 screenfuls across and 40 in area, still over the viewport.
         let huge = CaptureGeometry.clamp(NSRect(x: -10_000_000, y: -10_000_000, width: 20_000_000, height: 20_000_000), viewport: viewport)
         let maxArea = viewport.width * viewport.height * CaptureGeometry.maxViewports
@@ -149,6 +182,29 @@ struct PageCaptureGeometryTests {
             #expect(CaptureGeometry.clamp(bad, viewport: viewport) == .zero, "\(bad)")
         }
         #expect(CaptureGeometry.clamp(NSRect(x: 0, y: 0, width: 10, height: 10), viewport: .zero) == .zero)
+    }
+
+    /// WebKit splits a PDF taller than 14,400 points into pages: the picture is all of them, in order.
+    @Test func aLongPictureIsDrawnToItsEnd() throws {
+        let data = NSMutableData()
+        let context = try #require(CGDataConsumer(data: data).flatMap { CGContext(consumer: $0, mediaBox: nil, nil) })
+        // Red, green and blue.
+        for (index, height) in [14_400, 14_400, 600].enumerated() {
+            var box = CGRect(x: 0, y: 0, width: 20, height: height)
+            context.beginPage(mediaBox: &box)
+            context.setFillColor(CGColor(red: index == 0 ? 1 : 0, green: index == 1 ? 1 : 0, blue: index == 2 ? 1 : 0, alpha: 1))
+            context.fill(box)
+            context.endPage()
+        }
+        context.closePDF()
+        let png = try #require(PageScreenshot.render(data as Data, backing: 1))
+        let picture = try #require(NSBitmapImageRep(data: png))
+        #expect(picture.pixelsWide == 20 && picture.pixelsHigh == 29_400)
+        for (y, page) in [(5, 0), (14_390, 0), (14_410, 1), (28_790, 1), (28_810, 2), (29_395, 2)] {
+            let color = try #require(picture.colorAt(x: 10, y: y)?.usingColorSpace(.sRGB))
+            let parts = [color.redComponent, color.greenComponent, color.blueComponent]
+            #expect(parts.map { $0 > 0.7 } == [page == 0, page == 1, page == 2], "\(y): \(parts)")
+        }
     }
 
     @Test func picturesFollowZoomOnWholePixels() {
@@ -318,6 +374,193 @@ struct PageCaptureGeometryTests {
         #expect(PageCapture.mode(typed: "q", keyCode: 0) == nil)
         #expect(PageCapture.mode(typed: "a", keyCode: 12) == .area)
         #expect(PageCapture.mode(typed: "", keyCode: 0) == nil)
+    }
+}
+
+/// Capture over a real page.
+@MainActor @Suite(.serialized)
+struct PageCaptureOnPageTests {
+    private func until(_ seconds: Double = 10, _ condition: () -> Bool) async -> Bool {
+        for _ in 0..<Int(seconds / 0.02) {
+            if condition() { return true }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        return condition()
+    }
+
+    /// A window with one tab at a page of `body`, loaded and at its size.
+    private func page(_ body: String, _ run: (BrowserWindowController, Tab, WKWebView) async throws -> Void) async throws {
+        let server = try LocalPageServer { _, path in .html("<!doctype html><title>\(path)</title>\(body)") }
+        defer { server.stop() }
+        let url = try await server.start().appendingPathComponent("page")
+        let before = Library.shared.snapshot
+        defer { Library.shared.restore(before) }
+        let space = Library.shared.spaces[0].id
+        let manager = TabManager(spaceID: space)
+        defer { manager.invalidate() }
+        let tab = Tab(url: url, title: "Page", spaceID: space)
+        manager.adopt([tab], in: space)
+        manager.select(tab)
+        let controller = BrowserWindowController(tabManager: manager, frame: NSRect(x: -6000, y: 200, width: 1100, height: 700))
+        defer { controller.window?.close() }
+        controller.window?.orderFrontRegardless()
+        #expect(await until { tab.webView?.url == url && tab.webView?.isLoading == false })
+        let webView = try #require(tab.webView)
+        var sized = false
+        for _ in 0..<200 where !sized {
+            sized = abs((try await webView.evaluateJavaScript("innerWidth") as? Double ?? 0) - webView.bounds.width) <= 1
+            if !sized { try await Task.sleep(for: .milliseconds(20)) }
+        }
+        #expect(sized)
+        try await run(controller, tab, webView)
+    }
+
+    /// A page that counts posts in its address as you scroll is still the page; another one ends Capture.
+    @Test func capturingStaysAsThePageRewritesItsAddress() async throws {
+        try await page("<div style='height:4000px'>Topic</div>") { controller, tab, webView in
+            controller.capture.begin(.area)
+            #expect(controller.capture.isActive)
+            _ = try await webView.evaluateJavaScript("history.replaceState(null, '', '/page/2'); 0")
+            #expect(await until { tab.url?.path == "/page/2" })
+            _ = try await webView.evaluateJavaScript("location.hash = 'later'; 0")
+            #expect(await until { tab.url?.fragment == "later" })
+            #expect(controller.capture.isActive)
+            _ = try await webView.evaluateJavaScript("location.href = '/other'; 0")
+            #expect(await until { !controller.capture.isActive })
+        }
+    }
+
+    /// Element's picture of what's at `point` of the page's own coordinates, and the part of the overlay it lit.
+    private func element(at point: NSPoint, zoom: CGFloat, in controller: BrowserWindowController) async throws -> (picture: NSBitmapImageRep, lit: NSRect) {
+        let capture = controller.capture
+        capture.begin(.element)
+        capture.debugHover(NSPoint(x: point.x * zoom, y: point.y * zoom))
+        var lit: [Double] { capture.debugState["highlight"] as? [Double] ?? [] }
+        #expect(await until { lit.count == 4 })
+        let box = try #require(lit.count == 4 ? NSRect(x: lit[0], y: lit[1], width: lit[2], height: lit[3]) : nil)
+        capture.take(.element)
+        #expect(await until { capture.debugPreview != nil })
+        capture.dismissPreview()
+        let data = try #require(PageCapture.pasteboard.data(forType: .png))
+        return (try #require(NSBitmapImageRep(data: data)), box)
+    }
+
+    /// Whether the picture is all the element's: its color in the middle and at each corner, at its shape.
+    private func shows(_ picture: NSBitmapImageRep, red: Bool = false, green: Bool = false, blue: Bool = false, size: NSSize) -> Bool {
+        let right = picture.pixelsWide - 3, foot = picture.pixelsHigh - 3
+        let shape = Double(picture.pixelsWide) / Double(picture.pixelsHigh) / Double(size.width / size.height)
+        return abs(shape - 1) < 0.03 && [(2, 2), (right, 2), (2, foot), (right, foot), (right / 2, foot / 2)].allSatisfy { x, y in
+            guard let color = picture.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { return false }
+            return (color.redComponent > 0.7) == red && (color.greenComponent > 0.7) == green && (color.blueComponent > 0.7) == blue
+        }
+    }
+
+    /// Pinched in, Element lights what's under the pointer and takes that, whole: on screen, partly off it, taller
+    /// than what shows, and many screenfuls long.
+    @Test func elementIsRightOnAPinchedPage() async throws {
+        let body = """
+        <style>body { margin: 0; height: 4000px } div { position: absolute; width: 60px }</style>
+        <div style='background:#f00;left:40px;top:40px;height:40px'></div>
+        <div style='background:#00f;left:200px;height:100px'></div>
+        <div style='background:#0f0;left:300px;top:120px'></div>
+        <div style='background:#ff0;left:120px;top:120px'></div>
+        """
+        try await page(body) { controller, _, webView in
+            let height = webView.bounds.height
+            let shown = NSRect(origin: .zero, size: webView.bounds.size)
+            let half = NSRect(x: 200, y: height / 2 - 50, width: 60, height: 100), tall = NSRect(x: 300, y: 120, width: 60, height: height)
+            let long = NSRect(x: 120, y: 120, width: 60, height: height * 25)
+            _ = try await webView.evaluateJavaScript("const boxes = document.querySelectorAll('div'); boxes[1].style.top = '\(half.minY)px'; boxes[2].style.height = '\(tall.height)px'; boxes[3].style.height = '\(long.height)px'; 0")
+            webView.magnification = 2
+            for scroll in [NSPoint.zero, NSPoint(x: 30, y: 20)] {
+                var scrolled = false
+                for _ in 0..<200 where !scrolled {
+                    let place = try await webView.evaluateJavaScript("scrollTo({ left: \(scroll.x), top: \(scroll.y), behavior: 'instant' }); [visualViewport.scale, scrollX, scrollY]") as? [Double]
+                    scrolled = place == [2, Double(scroll.x), Double(scroll.y)]
+                    if !scrolled { try await Task.sleep(for: .milliseconds(20)) }
+                }
+                #expect(scrolled)
+                func lights(_ lit: NSRect, _ box: NSRect) -> Bool {
+                    let box = box.offsetBy(dx: -scroll.x, dy: -scroll.y)
+                    let seen = NSRect(x: box.minX * 2, y: box.minY * 2, width: box.width * 2, height: box.height * 2).intersection(shown)
+                    return abs(lit.minX - seen.minX) <= 1 && abs(lit.minY - seen.minY) <= 1 && abs(lit.maxX - seen.maxX) <= 1 && abs(lit.maxY - seen.maxY) <= 1
+                }
+                @MainActor func take(_ box: NSRect, at y: CGFloat) async throws -> (picture: NSBitmapImageRep, lit: NSRect) {
+                    try await element(at: NSPoint(x: box.midX - scroll.x, y: y - scroll.y), zoom: 2, in: controller)
+                }
+                let whole = NSRect(x: 40, y: 40, width: 60, height: 40)
+                let onScreen = try await take(whole, at: whole.midY)
+                #expect(lights(onScreen.lit, whole), "\(onScreen.lit)")
+                #expect(shows(onScreen.picture, red: true, size: whole.size))
+
+                let scrolledTo = try await take(half, at: height / 2 - 30)
+                #expect(lights(scrolledTo.lit, half), "\(scrolledTo.lit)")
+                #expect(shows(scrolledTo.picture, blue: true, size: half.size))
+                #expect(try await webView.evaluateJavaScript("[scrollX, scrollY]") as? [Double] == [Double(scroll.x), Double(scroll.y)])
+
+                let drawn = try await take(tall, at: 150)
+                #expect(lights(drawn.lit, tall), "\(drawn.lit)")
+                #expect(shows(drawn.picture, green: true, size: tall.size))
+
+                let longest = try await take(long, at: 150)
+                #expect(lights(longest.lit, long), "\(longest.lit)")
+                #expect(shows(longest.picture, red: true, green: true, size: long.size))
+            }
+        }
+    }
+
+    /// Where Full Page's scrolls put a page and its boxes, as each is asked for. Heard in the script world they run in.
+    private final class Scrolls: NSObject, WKScriptMessageHandler {
+        static let name = "zigzagTestScrolls"
+        static let script = """
+        const tell = (y) => webkit.messageHandlers.\(name).postMessage(y);
+        const page = window.scrollTo, box = Element.prototype.scrollTo;
+        window.scrollTo = function (...to) { page.apply(window, to); tell(scrollY); };
+        Element.prototype.scrollTo = function (...to) { box.apply(this, to); tell(this.scrollTop); };
+        """
+        private(set) var places: [Double] = []
+
+        func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+            if let y = message.body as? Double { places.append(y) }
+        }
+    }
+
+    private func hearScrolls(of webView: WKWebView) async throws -> Scrolls {
+        let scrolls = Scrolls()
+        webView.configuration.userContentController.add(scrolls, contentWorld: .defaultClient, name: Scrolls.name)
+        _ = try await webView.callAsyncJavaScript(Scrolls.script, contentWorld: .defaultClient)
+        return scrolls
+    }
+
+    /// With smooth scrolling in its style (Bootstrap's default) each scroll still lands at once: at the top for the
+    /// picture, and back where you were.
+    @Test func fullPageScrollsAtOnceOnASmoothPage() async throws {
+        try await page("<style>html { scroll-behavior: smooth }</style><div style='height:3000px'>Long</div>") { _, _, webView in
+            _ = try await webView.evaluateJavaScript("scrollTo({ top: 900, behavior: 'instant' }); 0")
+            let scrolls = try await hearScrolls(of: webView)
+            #expect(await PageScreenshot.capture(webView).0 != nil)
+            #expect(await until { scrolls.places.last == 900 }, "\(scrolls.places)")
+            // Down the page a step at a time, then the top, then back.
+            let down = Array(scrolls.places.dropLast(2))
+            #expect(down == down.sorted() && (down.last ?? 0) > 900, "\(scrolls.places)")
+            #expect(scrolls.places.dropLast().last == 0, "\(scrolls.places)")
+        }
+    }
+
+    /// The still over the page goes once the page, or the box that scrolls inside it, is back where you were.
+    @Test(arguments: [false, true]) func fullPageUncoversThePageWhereYouWere(inside: Bool) async throws {
+        let body = inside
+            ? "<style>body { margin: 0; overflow: hidden }</style><div id='box' style='height:100vh;overflow-y:auto'><div style='height:3000px'>Long</div></div>"
+            : "<div style='height:3000px'>Long</div>"
+        try await page(body) { _, _, webView in
+            _ = try await webView.evaluateJavaScript("(document.getElementById('box') || document.scrollingElement).scrollTop = 900; 0")
+            let scrolls = try await hearScrolls(of: webView)
+            let (picture, onScreenOnly) = await PageScreenshot.capture(webView)
+            // At once: the still goes as the picture is handed over.
+            #expect(scrolls.places.last == 900, "\(scrolls.places)")
+            #expect(!webView.subviews.contains { $0 is NSImageView })
+            #expect(picture != nil && !onScreenOnly)
+        }
     }
 }
 

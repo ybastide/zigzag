@@ -21,7 +21,9 @@ final class AgentControl {
     let changed = Signal<Void>()
     private(set) var stopped: Set<UUID> = []
     /// Bumped on every Stop and when the setting turns off, so earlier tool calls never act after.
-    private(set) var generation = 0
+    private var generation = 0
+    /// How often each tab was taken back. Never cleared, so a tool running in one stops even if it's given again.
+    private var takeBacks: [UUID: Int] = [:]
     /// Told when you press Stop: every AI app is cut off.
     var onStop: ((MCPClient) -> Void)?
     private var quietTimer: Timer?
@@ -33,6 +35,8 @@ final class AgentControl {
         var doing: AIUseDoing?
         var running = 0
         var done = false
+        /// You pressed Stop, here or on another tab: there's nothing left to stop.
+        var wasStopped = false
         /// When a tool last began to click, type or press a key there, and when it ended, nil while it runs.
         var actBegan: Date?
         var actEnded: Date?
@@ -148,7 +152,7 @@ final class AgentControl {
         openedByApps.remove(id)
         inUse[id] = nil
         endActivity(id)
-        generation += 1
+        takeBacks[id, default: 0] += 1
         refresh()
     }
 
@@ -159,7 +163,7 @@ final class AgentControl {
         openedByApps = []
         inUse = inUse.filter { !ids.contains($0.key) }
         ids.forEach(endActivity)
-        generation += 1
+        for id in ids { takeBacks[id, default: 0] += 1 }
         refresh()
     }
 
@@ -188,6 +192,7 @@ final class AgentControl {
         var current = activity[tab.id] ?? Activity(client: client)
         current.client = client
         current.done = false
+        current.wasStopped = false
         activity[tab.id] = current
         if current.running == 0 { settle(tab.id) }
         refresh()
@@ -270,14 +275,17 @@ final class AgentControl {
 
     func isStopped(_ id: UUID) -> Bool { stopped.contains(id) }
 
-    /// Stopped or turned off since `generation` was read.
-    func stopped(since generation: Int) -> Bool { self.generation != generation }
+    /// What a tool notes of its tab as it starts: every Stop, and each time that tab was taken back.
+    func generation(of id: UUID) -> Int { generation + takeBacks[id, default: 0] }
+    /// Stopped, turned off, or this tab taken back since `generation(of:)` was read.
+    func stopped(since generation: Int, on id: UUID) -> Bool { self.generation(of: id) != generation }
     /// An AI app is using the tab: it's in use (`Tab.isInUse`), so nothing puts it away under the app.
     func isUsing(_ id: UUID) -> Bool { inUse[id] != nil }
 
     /// Stop on the bar: the tab is let go and kept out of reach, and every app is disconnected (`onStop`).
     func stop(_ id: UUID) {
-        let client = inUse.removeValue(forKey: id)?.client
+        // Its session may have ended while the strip still says Done: Stop there cuts the app off as well.
+        let client = inUse.removeValue(forKey: id)?.client ?? activity[id].flatMap { $0.wasStopped ? nil : $0.client }
         stopped.insert(id)
         generation += 1
         // Stop ends every grant too.
@@ -288,7 +296,10 @@ final class AgentControl {
         if let client {
             // Every tab any app had is let go too: they're all disconnected.
             inUse = [:]
-            activity.keys.forEach(markDone)
+            for id in activity.keys {
+                activity[id]?.wasStopped = true
+                markDone(id)
+            }
             onStop?(client)
         } else {
             markDone(id)
@@ -307,10 +318,11 @@ final class AgentControl {
         if inUse.count != before || !ending.isEmpty { refresh() }
     }
 
-    /// The setting was turned off: nothing is in use, and nothing stays stopped.
+    /// The setting was turned off, as Stop also does: nothing is in use, and nothing stays stopped. A strip already saying
+    /// Done says it for its moment.
     func reset() {
         inUse = [:]
-        activity.keys.forEach(endActivity)
+        activity.filter { !$0.value.done }.keys.forEach(endActivity)
         stopped = []
         given = []
         openedByApps = []
@@ -378,7 +390,8 @@ final class AgentControl {
         }
         let app = Self.shownName(now.client.name)
         let line = now.done ? AIUseWords.done(app) : now.doing?.sentence(app) ?? Self.line(for: now.client.name)
-        return AIUseStripView.State(line: line, app: app, stops: inUse[tab.id] != nil, takesBack: given, isGiven: given,
+        // Stop keeps its place while the strip says Done, so a press meant for it never lands on Take Back.
+        return AIUseStripView.State(line: line, app: app, stops: inUse[tab.id] != nil || !now.wasStopped, takesBack: given, isGiven: given,
                                     spoken: Self.line(for: now.client.name))
     }
 

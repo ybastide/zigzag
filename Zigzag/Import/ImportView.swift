@@ -16,11 +16,19 @@ final class ImportView: NSView {
     private(set) var stage = Stage.choose {
         didSet {
             guard oldValue != stage else { return }
-            // A row's Try Again waits while anything is importing.
-            rows.forEach { $0.fixesEnabled = stage != .importing }
+            holdFixes()
             onStageChange?(stage)
         }
     }
+    /// A backup is being read, to know what it holds: nothing else starts meanwhile.
+    private var isReading = false {
+        didSet {
+            holdFixes()
+            if stage == .choose { choicesChanged() }
+        }
+    }
+    /// A row's Try Again waits while anything is importing.
+    private func holdFixes() { rows.forEach { $0.fixesEnabled = stage != .importing && !isReading } }
     /// The welcome window follows along, retitling its brand panel at each step.
     var onStageChange: ((Stage) -> Void)?
     private let showPasswords = PillButton(title: String(localized: "Show Passwords", comment: "Button in the Import window after passwords came over."), style: .plain)
@@ -76,8 +84,12 @@ final class ImportView: NSView {
     private var undo: ImportUndo?
     /// A stop question is up: a window close waits for its answer.
     private var askingToStop = false
+    /// Everything came over while the stop question was up: the finished screen waits for its answer.
+    private var endedWhileAsking = false
     /// The import has been told to stop and is finishing its current write or undo; the window waits for it.
     private var stopping = false
+    /// Names of the extensions added and those that couldn't be, a Try Again's with the first run's.
+    private var extensionsAdded: [String] = []
     private var extensionFailures: [ExtensionImport.Failure] = []
     /// With no other browser found: says so, and what can still come over from a file.
     private let emptyState = ImportEmptyState()
@@ -172,7 +184,7 @@ final class ImportView: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
 
     /// Lists the browsers found now. Again later (a browser installed while it's open), it starts the choice over.
     func reloadSources() {
@@ -238,9 +250,11 @@ final class ImportView: NSView {
         emptyState.isHidden = !choosesFileFirst
         if stage == .choose {
             chooseFile.isHidden = choosesFileFirst
-            primary.title = choosesFileFirst ? chooseFile.title : String(localized: "Import", comment: "Main button in the Import window.")
+            chooseFile.isEnabled = !isReading
+            primary.title = isReading ? String(localized: "Reading the Backup…", comment: "Main button in the Import window, off while a chosen Zigzag backup is read.")
+                : choosesFileFirst ? chooseFile.title : String(localized: "Import", comment: "Main button in the Import window.")
         }
-        primary.isEnabled = stage != .choose || choosesFileFirst || (rows.contains(where: \.isChosen) && !chosenData.isEmpty)
+        primary.isEnabled = stage != .choose || (!isReading && (choosesFileFirst || (rows.contains(where: \.isChosen) && !chosenData.isEmpty)))
         needsLayout = true
         // Grow for choices that add lines (Chrome's Extensions, the Sign-ins note) while the screen allows; never
         // shrink, so toggling doesn't bounce the window.
@@ -277,12 +291,30 @@ final class ImportView: NSView {
     private func startImport(_ chosen: [SourceRow], data: ImportCoordinator.Choice? = nil) {
         guard !chosen.isEmpty else { return }
         let data = data ?? chosenData
+        showImporting(chosen, data)
+        rows.filter { !$0.isChosen }.forEach { $0.isHidden = true }
+        chosen.forEach { $0.state = .waiting }
+        let undo = ImportUndo()
+        self.undo = undo
+        importTask = Task { @MainActor in
+            for row in chosen {
+                guard !Task.isCancelled else { break }
+                await run(row, data, undo: undo)
+            }
+            if !Task.isCancelled, data.contains(.extensions) { await importExtensions() }
+            guard !Task.isCancelled else { return }
+            importEnded()
+        }
+    }
+
+    /// The window while importing, the first time and on a Try Again: what's happening, and Stop beside it.
+    private func showImporting(_ chosen: [SourceRow], _ data: ImportCoordinator.Choice) {
         stage = .importing
+        stopping = false
         title.stringValue = String(localized: "Bringing it over…", comment: "Title of the Import window while importing.")
-        // Only Chrome and its kin keep their passwords and sign-ins behind a Keychain item that macOS asks about.
-        let fromChromium = chosen.contains { if case .chromium(let browser) = $0.source.kind { browser.safeStorage != nil } else { false } }
+        let locked = ImportCoordinator.behindKeychain(chosen.map(\.source), data)
         let note: String
-        switch (data.contains(.passwords), data.contains(.signIns)) {
+        switch (locked.contains(.passwords), locked.contains(.signIns)) {
         case (true, true): note = String(localized: "macOS will ask for your Mac’s password to open your passwords and sign-ins. Type it, then click Allow.",
                                             comment: "Import window while importing from Chrome or a browser like it. Allow is macOS's own button.")
         case (true, false): note = String(localized: "macOS will ask for your Mac’s password to open your passwords. Type it, then click Allow.",
@@ -291,31 +323,19 @@ final class ImportView: NSView {
                                              comment: "Import window while importing from Chrome or a browser like it. Allow is macOS's own button.")
         case (false, false): note = ""
         }
-        subtitle.stringValue = fromChromium ? note : ""
+        subtitle.stringValue = note
         primary.title = String(localized: "Importing…", comment: "Main button in the Import window while importing.")
         primary.isEnabled = false
         secondary.title = Self.stopTitle
         secondary.isHidden = false
         secondary.isEnabled = true
+        // Stop takes its place.
+        showPasswords.isHidden = true
         chooseFile.isHidden = true
         choiceLabel.isHidden = true
         signInsNote.isHidden = true
         choiceButtons.forEach { $0.1.isHidden = true }
-        rows.filter { !$0.isChosen }.forEach { $0.isHidden = true }
-        chosen.forEach { $0.state = .waiting }
         needsLayout = true
-        let undo = ImportUndo()
-        self.undo = undo
-        stopping = false
-        importTask = Task { @MainActor in
-            for row in chosen {
-                guard !Task.isCancelled else { break }
-                await run(row, data, undo: undo)
-            }
-            if !Task.isCancelled, data.contains(.extensions) { await importExtensions() }
-            guard !Task.isCancelled else { return }
-            finish()
-        }
     }
 
     /// The window is going: an extension half-way stops there, and any downloaded but not added are thrown away.
@@ -336,6 +356,8 @@ final class ImportView: NSView {
         for index in summaries.indices { summaries[index].foundExtensions = [] }
         guard !found.isEmpty else { return }
         rowList.addSubview(extensionsRow)
+        // A stopped import hid it.
+        extensionsRow.isHidden = false
         extensionsRow.state = .preparing(0, of: found.count)
         needsLayout = true
         let steps = ExtensionImport.store(in: profile)
@@ -366,7 +388,9 @@ final class ImportView: NSView {
         }
         // Keep what was added counted even if Stop landed during the install: Keep What Came reports it, and
         // Undo It has already recorded it above.
-        extensionFailures = failed
+        let tried = Set(found.map(\.id))
+        extensionFailures = extensionFailures.filter { !tried.contains($0.found.id) } + failed
+        extensionsAdded += added.map(\.1)
         for (item, _) in added {
             guard let index = summaries.firstIndex(where: { $0.source == item.source }) else { continue }
             summaries[index].extensions += 1
@@ -375,7 +399,7 @@ final class ImportView: NSView {
             if case .done = row.state, let summary = summaries.first(where: { $0.source == row.source.name }) { row.state = .done(summary) }
         }
         guard !Task.isCancelled else { return }
-        extensionsRow.state = .finished(added: added.map(\.1), failed: failed, declined: declined)
+        extensionsRow.state = .finished(added: extensionsAdded, failed: extensionFailures, declined: declined)
         needsLayout = true
     }
 
@@ -439,12 +463,21 @@ final class ImportView: NSView {
                                                    comment: "Button in the Import window's stop question: stop and take back what has already come over.")) { [weak self] choice in
             guard let self else { return }
             self.askingToStop = false
+            let ended = self.endedWhileAsking
+            self.endedWhileAsking = false
             switch choice {
-            case .confirm: self.stopImport(undoing: false)
             case .alternate: self.stopImport(undoing: true)
+            case _ where ended: self.finish()
+            case .confirm: self.stopImport(undoing: false)
             case .cancel: break
             }
         }
+    }
+
+    /// Everything came over. With the stop question up, Undo It can still take it back, so its answer comes first.
+    private func importEnded() {
+        guard askingToStop else { finish(); return }
+        endedWhileAsking = true
     }
 
     /// What has already come over, for the stop question: a browser's own sentence, and which ones are still at it.
@@ -563,9 +596,14 @@ final class ImportView: NSView {
         guard !Task.isCancelled else { return }
         row.state = .working
         let choice = data.intersection(row.source.offers)
-        var summary = await ImportCoordinator.run(row.source, choice, primaryPassword: primaryPassword, into: target, undo: undo)
+        brought(await ImportCoordinator.run(row.source, choice, primaryPassword: primaryPassword, into: target, undo: undo), by: row, data)
+    }
+
+    /// What came over from a browser, on its row with the fixes for what didn't.
+    private func brought(_ summary: ImportCoordinator.Summary, by row: SourceRow, _ data: ImportCoordinator.Choice) {
+        var summary = summary
         // Trying again brings the rest; what came the first time still counts.
-        summary.extensions += summaries.first { $0.source == summary.source }?.extensions ?? 0
+        if let earlier = summaries.first(where: { $0.source == summary.source }) { summary.add(earlier: earlier) }
         summaries.removeAll { $0.source == summary.source }
         summaries.append(summary)
         row.state = .done(summary)
@@ -679,21 +717,10 @@ final class ImportView: NSView {
     func debugNotNow() { secondaryAction() }
     /// For the stop tests: importing with nothing to read, then the question a close asks. A shot can name what has
     /// already come over and which browsers are working or waiting.
-    func debugBeginImporting(summaries: [ImportCoordinator.Summary] = [], working: String? = nil, waiting: [String] = []) {
+    func debugBeginImporting(summaries: [ImportCoordinator.Summary] = [], working: String? = nil, waiting: [String] = [], undo: ImportUndo = ImportUndo()) {
         self.summaries = summaries
-        stage = .importing
-        undo = ImportUndo()
-        stopping = false
-        title.stringValue = String(localized: "Bringing it over…", comment: "Title of the Import window while importing.")
-        primary.title = String(localized: "Importing…", comment: "Main button in the Import window while importing.")
-        primary.isEnabled = false
-        secondary.title = Self.stopTitle
-        secondary.isHidden = false
-        secondary.isEnabled = true
-        chooseFile.isHidden = true
-        choiceLabel.isHidden = true
-        signInsNote.isHidden = true
-        choiceButtons.forEach { $0.1.isHidden = true }
+        showImporting([], [])
+        self.undo = undo
         for row in rows {
             if row.source.name == working || waiting.contains(row.source.name) { row.isChosen = true }
             row.isHidden = !row.isChosen
@@ -702,7 +729,18 @@ final class ImportView: NSView {
         }
         needsLayout = true
     }
+    /// For the tests: the finished screen with `summary` from a listed source, asked for `data`, as if it had been read.
+    func debugFinish(_ name: String, _ summary: ImportCoordinator.Summary, data: ImportCoordinator.Choice) {
+        guard let row = rows.first(where: { $0.source.name == name }) else { return }
+        row.isChosen = true
+        showImporting([row], data)
+        brought(summary, by: row, data)
+        finish()
+    }
+    /// For the tests: a file as chosen in Choose File…'s panel.
+    func debugPick(_ url: URL) { importPicked(url) }
     func debugAskToStop() { askToStop() }
+    func debugImportEnded() { importEnded() }
     func debugFinishStopped(_ report: ImportUndo.Report? = nil) { finishStopped(report: report) }
     /// For the stop tests: an extensions row still preparing when Stop lands.
     func debugShowExtensionsPreparing() {
@@ -730,23 +768,17 @@ final class ImportView: NSView {
         case .retry, .primaryPassword:
             // One import at a time: while the others are still coming over, this one waits for them.
             guard stage != .importing else { return }
-            stage = .importing
-            stopping = false
-            primary.isEnabled = false
-            secondary.title = Self.stopTitle
-            secondary.isHidden = false
-            secondary.isEnabled = true
+            guard case .done(let summary) = row.state else { return }
+            let scope = ImportCoordinator.Choice.retrying(summary.problems, else: data)
+            showImporting([row], scope)
             let undo = ImportUndo()
             self.undo = undo
-            var scope = data
-            if case .done(let summary) = row.state { scope = ImportCoordinator.Choice.retrying(summary.problems, else: data) }
-            // Extensions are asked about once, for every browser together: never again from one row's Try Again.
-            scope.remove(.extensions)
             importTask = Task { @MainActor in
                 guard !Task.isCancelled else { return }
                 await run(row, scope, primaryPassword: primaryPassword, undo: undo)
+                if !Task.isCancelled, scope.contains(.extensions) { await importExtensions() }
                 guard !Task.isCancelled else { return }
-                finish()
+                importEnded()
             }
         case .fullDiskAccess:
             NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_FilesAndFolders")!)
@@ -777,18 +809,22 @@ final class ImportView: NSView {
         panel.message = String(localized: "Choose a password export (a .csv file), a bookmarks export (an .html file), Safari’s browsing data export (a .zip file) or a Zigzag backup.", comment: "Message of the open panel from the Import window's Choose File… button.")
         panel.prompt = String(localized: "Import", comment: "Main button in the Import window.")
         let handle: (NSApplication.ModalResponse) -> Void = { [weak self] response in
-            guard response == .OK, let url = panel.url, let self else { return }
-            guard !ZigzagBackup.isBackup(url) else {
-                self.askAboutSettings(in: url) { [weak self] settings in
-                    self?.importFile(url, data: settings ? [.bookmarks, .history, .tabs, .openTabs, .settings] : [.bookmarks, .history, .tabs, .openTabs])
-                }
-                return
-            }
-            // A file you picked brings everything in it, whatever was ticked (and the ticks are hidden after an
-            // import, so reading them would bring nothing).
-            self.importFile(url, data: [.passwords, .bookmarks, .history])
+            guard response == .OK, let url = panel.url else { return }
+            self?.importPicked(url)
         }
         if let window { panel.beginSheetModal(for: window, completionHandler: handle) } else { handle(panel.runModal()) }
+    }
+
+    private func importPicked(_ url: URL) {
+        guard !ZigzagBackup.isBackup(url) else {
+            askAboutSettings(in: url) { [weak self] settings in
+                self?.importFile(url, data: settings ? [.bookmarks, .history, .tabs, .openTabs, .settings] : [.bookmarks, .history, .tabs, .openTabs])
+            }
+            return
+        }
+        // A file you picked brings everything in it, whatever was ticked (and the ticks are hidden after an
+        // import, so reading them would bring nothing).
+        importFile(url, data: [.passwords, .bookmarks, .history])
     }
 
     /// A backup opened from Finder: asked about first, always. With settings that differ, the same question as
@@ -796,7 +832,9 @@ final class ImportView: NSView {
     func offerBackup(_ url: URL) async {
         guard stage == .choose, window?.contentView != nil else { return }
         let everything: ImportCoordinator.Choice = [.bookmarks, .history, .tabs, .openTabs]
+        isReading = true
         let read = await ZigzagBackup.load(url)
+        isReading = false
         // The window may have moved on while the file was read.
         guard stage == .choose, let host = window?.contentView else { return }
         guard case .success(let decoded) = read else { importFile(url, data: everything); return }
@@ -805,13 +843,15 @@ final class ImportView: NSView {
             return
         }
         ConfirmSheet.show(in: host, title: String(localized: "Restore “\(url.deletingPathExtension().lastPathComponent)”?", comment: "Title of the question in the Import window when a Zigzag backup is opened from Finder. The placeholder is the file's name."),
-                          message: String(localized: "Its spaces, pinned tabs and favorites are added to yours. Nothing here is removed.", comment: "Message of the question in the Import window when a Zigzag backup is opened from Finder."),
+                          message: String(localized: "Its spaces, pinned tabs, favorites and bookmarks are added to yours. Nothing here is removed.", comment: "Message of the question in the Import window when a Zigzag backup is opened from Finder."),
                           confirmTitle: String(localized: "Restore", comment: "Button in the Import window's question when a Zigzag backup is opened from Finder.")) { [weak self] restore in
             if restore { self?.importFile(url, data: everything) }
         }
     }
 
     private func importFile(_ url: URL, data: ImportCoordinator.Choice) {
+        // One import at a time: a second would end the first's, and Stop and Undo It would reach only one of them.
+        guard stage != .importing else { return }
         let row = SourceRow(source: ImportCoordinator.fileSource(url))
         row.isChosen = true
         rowList.addSubview(row)
@@ -822,8 +862,11 @@ final class ImportView: NSView {
 
     /// A backup whose settings differ from these asks first whether to use them; Cancel imports nothing.
     private func askAboutSettings(in url: URL, then go: @escaping (Bool) -> Void) {
+        isReading = true
         Task { [weak self] in
-            guard case .success(let decoded) = await ZigzagBackup.load(url) else { go(false); return }
+            let read = await ZigzagBackup.load(url)
+            self?.isReading = false
+            guard case .success(let decoded) = read else { go(false); return }
             self?.askAboutSettings(decoded.backup, then: go)
         }
     }
@@ -831,7 +874,7 @@ final class ImportView: NSView {
     private func askAboutSettings(_ backup: ZigzagBackup, then go: @escaping (Bool) -> Void) {
         guard backup.settingsDiffer(from: .standard, searchEngine: Library.shared.searchEngine), let host = window?.contentView else { go(false); return }
         ConfirmSheet.choose(in: host, title: String(localized: "Use the backup’s settings?", comment: "Title of the question in the Import window before a Zigzag backup is restored."),
-                            message: String(localized: "Its spaces, pinned tabs and favorites are added to yours either way. Its settings and site settings can replace the ones here.",
+                            message: String(localized: "Its spaces, pinned tabs, favorites and bookmarks are added to yours either way. Its settings and site settings can replace the ones here.",
                                             comment: "Message of the question in the Import window before a Zigzag backup is restored."),
                             confirmTitle: String(localized: "Use Backup’s Settings", comment: "Button in the Import window's question before a Zigzag backup is restored."),
                             alternateTitle: String(localized: "Keep Mine", comment: "Button in the Import window's question before a Zigzag backup is restored: keep the settings here.")) { answer in
@@ -998,7 +1041,7 @@ private final class SourceRow: InteractiveView, ImportListItem {
     private let countsExtensions: Bool
     var onToggle: (() -> Void)?
     var onFix: ((ImportProblem.Fix, String) -> Void)?
-    /// Off while an import runs: the fixes that import again wait for it.
+    /// Off while an import runs: the fixes that import again, or import a file, wait for it.
     var fixesEnabled = true { didSet { fixViews.forEach { ($0 as? PillButton)?.isEnabled = fixesEnabled || !importsAgain($0) } } }
     private var importButtons: [ObjectIdentifier] = []
     private func importsAgain(_ view: NSView) -> Bool { importButtons.contains(ObjectIdentifier(view)) }
@@ -1055,7 +1098,7 @@ private final class SourceRow: InteractiveView, ImportListItem {
     }
 
     required init?(coder: NSCoder) { fatalError() }
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
 
     /// Measured at the width the row will really have, so nothing is cut off.
     func preferredHeight(for width: CGFloat) -> CGFloat {
@@ -1110,7 +1153,10 @@ private final class SourceRow: InteractiveView, ImportListItem {
             let clean = summary.problems.isEmpty
             check.image = Tokens.Symbol.image(clean ? "checkmark.circle.fill" : "exclamationmark.circle.fill", size: Tokens.TypeSize.title)
             check.contentTintColor = clean ? Tokens.Color.success : Tokens.Color.warning
-            for problem in summary.problems { addFix(problem.fix) }
+            for problem in summary.problems {
+                addFix(problem.fix)
+                if problem.fix == .fullDiskAccess { addFix(.retry) }
+            }
             if let exportFile, summary.passwords + summary.updatedPasswords > 0, FileManager.default.fileExists(atPath: exportFile.path) {
                 detail.stringValue += "\n" + String(localized: "The file still holds your passwords unprotected. It’s safer to move it to the Trash.",
                                                      comment: "Import window, after passwords came over from an exported file.")
@@ -1167,12 +1213,13 @@ private final class SourceRow: InteractiveView, ImportListItem {
             passwordField = field
         }
         let button = PillButton(title: title, style: .plain)
-        if fix == .retry || fix == .primaryPassword {
+        let importsAgain = [.retry, .primaryPassword, .exportFromApplePasswords].contains(fix)
+        if importsAgain {
             importButtons.append(ObjectIdentifier(button))
             button.isEnabled = fixesEnabled
         }
         button.onClick = { [weak self] _ in
-            guard let self, self.fixesEnabled || !(fix == .retry || fix == .primaryPassword) else { return }
+            guard let self, self.fixesEnabled || !importsAgain else { return }
             self.onFix?(fix, self.passwordField?.stringValue ?? "")
             self.passwordField?.stringValue = ""
         }
@@ -1288,6 +1335,12 @@ final class ImportWindowController: NSWindowController, NSWindowDelegate {
     }
 }
 
+/// What the big number counts as an import finishes. A plural form in the catalog has to have its number in the text,
+/// so it comes first, before a bar: "%lld|bookmarks".
+nonisolated enum ImportLead {
+    static func word(_ text: String) -> String { text.split(separator: "|", maxSplits: 1).last.map(String.init) ?? text }
+}
+
 /// The brand moment above the import: the wordmark on the lit surface on first launch, and the count of what
 /// came over when it's done.
 private final class ImportHero: NSView {
@@ -1312,7 +1365,7 @@ private final class ImportHero: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
 
     private var theme: Brand.Theme { Brand.Theme.brand }
 
@@ -1340,35 +1393,23 @@ private final class ImportHero: NSView {
         let extensions = summaries.map(\.extensions).reduce(0, +)
         // The biggest thing that came over leads, its number large and what it counts under it; the rest follow in a line.
         let kinds: [(n: Int, unit: (Int) -> String, phrase: (Int) -> String)] = [
-            (passwords, { $0 == 1 ? String(localized: "import.lead.passwords.one", defaultValue: "password",
-                                           comment: "Under the big number when an import finishes, which is 1, so without the number.")
-                                 : String(localized: "import.lead.passwords", defaultValue: "passwords",
-                                          comment: "Under the big number when an import finishes, so without the number. Several, never 1.") },
+            (passwords, { ImportLead.word(String(localized: "import.lead.passwords", defaultValue: "\($0)|passwords",
+                                          comment: "Under the big number when an import finishes: what it counts. Only what follows the bar shows; the number before it picks the plural form.")) },
              { String(localized: "\($0) passwords", comment: "Item in a list of what a browser holds or what came over, in the Import window.") }),
-            (bookmarks, { $0 == 1 ? String(localized: "import.lead.bookmarks.one", defaultValue: "bookmark",
-                                           comment: "Under the big number when an import finishes, which is 1, so without the number.")
-                                 : String(localized: "import.lead.bookmarks", defaultValue: "bookmarks",
-                                          comment: "Under the big number when an import finishes, so without the number. Several, never 1.") },
+            (bookmarks, { ImportLead.word(String(localized: "import.lead.bookmarks", defaultValue: "\($0)|bookmarks",
+                                          comment: "Under the big number when an import finishes: what it counts. Only what follows the bar shows; the number before it picks the plural form.")) },
              { String(localized: "\($0) bookmarks", comment: "Item in a list of what a browser holds or what came over, in the Import window.") }),
-            (spaces, { $0 == 1 ? String(localized: "import.lead.spaces.one", defaultValue: "space",
-                                        comment: "Under the big number when an import finishes, which is 1, so without the number.")
-                              : String(localized: "import.lead.spaces", defaultValue: "spaces",
-                                       comment: "Under the big number when an import finishes, so without the number. Several, never 1.") },
+            (spaces, { ImportLead.word(String(localized: "import.lead.spaces", defaultValue: "\($0)|spaces",
+                                          comment: "Under the big number when an import finishes: what it counts. Only what follows the bar shows; the number before it picks the plural form.")) },
              { String(localized: "\($0) spaces", comment: "Item in the list of what came over, in the Import window.") }),
-            (signedIn, { $0 == 1 ? String(localized: "import.lead.sites-with-sign-ins.one", defaultValue: "site with sign-ins",
-                                          comment: "Under the big number when an import finishes, which is 1, so without the number.")
-                                : String(localized: "import.lead.sites-with-sign-ins", defaultValue: "sites with sign-ins",
-                                         comment: "Under the big number when an import finishes, so without the number. Several, never 1.") },
+            (signedIn, { ImportLead.word(String(localized: "import.lead.sites-with-sign-ins", defaultValue: "\($0)|sites with sign-ins",
+                                          comment: "Under the big number when an import finishes: what it counts. Only what follows the bar shows; the number before it picks the plural form.")) },
              { String(localized: "\($0) sites with sign-ins", comment: "Item in the list of what came over, in the Import window.") }),
-            (history, { $0 == 1 ? String(localized: "import.lead.pages-of-history.one", defaultValue: "page of history",
-                                         comment: "Under the big number when an import finishes, which is 1, so without the number.")
-                               : String(localized: "import.lead.pages-of-history", defaultValue: "pages of history",
-                                        comment: "Under the big number when an import finishes, so without the number. Several, never 1.") },
+            (history, { ImportLead.word(String(localized: "import.lead.pages-of-history", defaultValue: "\($0)|pages of history",
+                                          comment: "Under the big number when an import finishes: what it counts. Only what follows the bar shows; the number before it picks the plural form.")) },
              { String(localized: "\($0) pages of history", comment: "Item in the list of what came over, in the Import window.") }),
-            (extensions, { $0 == 1 ? String(localized: "import.lead.extensions.one", defaultValue: "extension",
-                                            comment: "Under the big number when an import finishes, which is 1, so without the number.")
-                                  : String(localized: "import.lead.extensions", defaultValue: "extensions",
-                                           comment: "Under the big number when an import finishes, so without the number. Several, never 1.") },
+            (extensions, { ImportLead.word(String(localized: "import.lead.extensions", defaultValue: "\($0)|extensions",
+                                          comment: "Under the big number when an import finishes: what it counts. Only what follows the bar shows; the number before it picks the plural form.")) },
              { String(localized: "\($0) extensions", comment: "Item in a list of what a browser holds or what came over, in the Import window.") }),
         ]
         var lead: (Int, String)?
@@ -1455,7 +1496,7 @@ final class ImportEmptyState: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
     override var wantsUpdateLayer: Bool { true }
 
     override func updateLayer() {

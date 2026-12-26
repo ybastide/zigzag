@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Testing
 @testable import Zigzag
@@ -173,6 +174,33 @@ import Testing
         #expect(manager.partner(of: left)?.url?.lastPathComponent == "right")
         #expect(ArcImporter.open([(space, rows)], in: manager) == 0)
         #expect(manager.tabs(in: space).count == 5)
+    }
+
+    /// Two views of a web app are two tabs. Importing again, one that has moved on to another view isn't opened twice.
+    @Test func tabsThatDifferOnlyAfterTheHashAllOpen() {
+        let space = Library.shared.spaces[0].id
+        let manager = TabManager(spaceID: space)
+        defer { manager.allTabs.forEach { $0.close() }; manager.invalidate() }
+        func rows(_ views: String...) -> [ArcImporter.OpenTab] {
+            views.map { ArcImporter.OpenTab(pages: [ArcImporter.OpenPage(url: URL(string: "https://app.example.com/#/\($0)")!, title: $0)]) }
+        }
+        #expect(ArcImporter.open([(space, rows("inbox", "calendar", "inbox"))], in: manager) == 2)
+        #expect(manager.tabs(in: space).map { $0.url?.fragment() } == ["/inbox", "/calendar"])
+        #expect(ArcImporter.open([(space, rows("settings", "calendar"))], in: manager) == 0)
+    }
+
+    /// Open Tabs alone puts every space of Arc's that isn't here in the current one: a view in one of them doesn't stand
+    /// in for another view in the next, and a page in both opens once.
+    @Test func tabsOfTwoSpacesInOneThatDifferOnlyAfterTheHashAllOpen() {
+        let space = Library.shared.spaces[0].id
+        let manager = TabManager(spaceID: space)
+        defer { manager.allTabs.forEach { $0.close() }; manager.invalidate() }
+        func rows(_ views: String...) -> [ArcImporter.OpenTab] {
+            views.map { ArcImporter.OpenTab(pages: [ArcImporter.OpenPage(url: URL(string: "https://app.example.com/#/\($0)")!, title: $0)]) }
+        }
+        #expect(ArcImporter.open([(space, rows("inbox")), (space, rows("calendar", "inbox"))], in: manager) == 2)
+        #expect(manager.tabs(in: space).map { $0.url?.fragment() } == ["/inbox", "/calendar"])
+        #expect(ArcImporter.open([(space, rows("inbox")), (space, rows("calendar"))], in: manager) == 0)
     }
 }
 
@@ -504,6 +532,37 @@ import Testing
         // A file cut short is an error to show.
         try Data("{\"sidebar\": {\"contain".utf8).write(to: file)
         #expect(ArcImporter.importSidebar(parts: .spaces, from: await ArcImporter.loadSidebar(file)).result.problems.count == 1)
+    }
+
+    /// A new Zigzag's one empty space gives way to Arc's, but one named like a space of Arc's stays: that space's open
+    /// tabs come into it.
+    @Test(arguments: [true, false])
+    func aNewZigzagsFirstSpaceKeepsItsNamesakesOpenTabs(sameName: Bool) throws {
+        let before = Library.shared.contents
+        defer { Library.shared.replaceContents(before) }
+        let first = SpaceInfo(name: "First \(UUID().uuidString)", color: .sky)
+        var fresh = before
+        fresh.spaces = [first]
+        Library.shared.replaceContents(fresh)
+        let controller = WindowManager.shared.newWindow(spaceID: first.id, showCommandBar: false, placement: .behind)
+        controller.window?.setFrameOrigin(NSPoint(x: -6000, y: 200))
+        WindowManager.shared.debugTarget = controller
+        defer {
+            WindowManager.shared.debugTarget = nil
+            controller.window?.close()
+        }
+        let name = sameName ? first.name : "Arc \(UUID().uuidString)"
+        let items: [Any] = [["id": "open", "childrenIds": ["t1", "t2"], "data": ["itemContainer": [:]]],
+                            tab("t1", "https://example.com/1"), tab("t2", "https://example.com/2"),
+                            ["id": "pin", "childrenIds": ["t3"], "data": ["itemContainer": [:]]], tab("t3", "https://example.com/3")]
+        let sidebar = root(spaces: ["a", ["id": "a", "title": name, "containerIDs": ["unpinned", "open"]],
+                                    "b", ["id": "b", "title": "Work \(UUID().uuidString)", "containerIDs": ["pinned", "pin"]]], items: items)
+        let result = ArcImporter.importSidebar(parts: [.spaces, .openTabs], from: .success(ArcImporter.ParsedJSON(root: sidebar))).result
+        #expect(result.tabs == 2)
+        #expect(Library.shared.spaces.count == 2)
+        #expect((Library.shared.space(first.id) != nil) == sameName)
+        let space = try #require(Library.shared.spaces.first { $0.name == name })
+        #expect(controller.tabManager.tabs(in: space.id).map { $0.url?.lastPathComponent } == ["1", "2"])
     }
 
     /// Thousands of pins in folders across many spaces all come over, read quickly.

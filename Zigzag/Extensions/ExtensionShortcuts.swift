@@ -18,6 +18,8 @@ enum ExtensionShortcuts {
         /// Another extension's command: the extension's name.
         case otherExtension(String)
         case needsModifier
+        /// Keys WebKit doesn't take for a command: a sign, or ⌫.
+        case notForExtensions
     }
 
     private static func key(_ extensionID: String, _ command: String) -> String { extensionID + "\n" + command }
@@ -36,14 +38,45 @@ enum ExtensionShortcuts {
 
     /// A command's keys as Zigzag reads them: the key as a menu item's, ⇧ written as a modifier.
     static func combo(of command: WKWebExtension.Command) -> Shortcuts.Combo {
+        let held = heldCombo(of: command)
+        guard held == .none, let id = command.webExtensionContext?.uniqueIdentifier, let kept = saved[key(id, command.id)],
+              isFunctionKeyAlone(kept) else { return held }
+        return kept
+    }
+
+    /// F1 to F12 with no modifier. WebKit keeps no such key for a command, so Zigzag does and runs the command itself.
+    static func isFunctionKeyAlone(_ combo: Shortcuts.Combo) -> Bool {
+        guard combo.modifiers == 0, let key = combo.key.unicodeScalars.first else { return false }
+        return (NSF1FunctionKey...NSF12FunctionKey).contains(Int(key.value))
+    }
+
+    /// The command a press of F1 to F12 alone runs, among one extension's.
+    static func command(forFunctionKeyAlone event: NSEvent, in context: WKWebExtensionContext) -> WKWebExtension.Command? {
+        guard event.type == .keyDown, !event.isARepeat, let combo = combo(from: event), isFunctionKeyAlone(combo) else { return nil }
+        return context.commands.first { Self.combo(of: $0) == combo }
+    }
+
+    /// The keys WebKit has for a command.
+    private static func heldCombo(of command: WKWebExtension.Command) -> Shortcuts.Combo {
         guard let key = command.activationKey, !key.isEmpty else { return .none }
         let flags = command.modifierFlags.intersection([.command, .option, .control, .shift])
         return Shortcuts.Combo(key: key.lowercased(), modifiers: flags.rawValue)
     }
 
-    private static func write(_ combo: Shortcuts.Combo, to command: WKWebExtension.Command) {
-        command.activationKey = combo.key.isEmpty ? nil : combo.key
+    /// A press as WebKit matches it to a command's keys: the key as typed, or a comma or period by its place. ⇧2 types
+    /// "@" on a U.S. keyboard, so a command on ⇧⌘2 never runs there.
+    static func combo(from event: NSEvent) -> Shortcuts.Combo? {
+        let place = event.keyCode == 43 ? "," : event.keyCode == 47 ? "." : nil
+        let keys = Shortcuts.spellings(of: event)
+        return keys.first { $0.key == place } ?? keys.first
+    }
+
+    /// False if WebKit doesn't take the key, which it raises an exception for: the command keeps what it had.
+    @discardableResult
+    private static func write(_ combo: Shortcuts.Combo, to command: WKWebExtension.Command) -> Bool {
+        guard catchingException({ command.activationKey = combo.key.isEmpty ? nil : combo.key }) == nil else { return false }
         command.modifierFlags = combo.key.isEmpty ? [] : combo.flags
+        return true
     }
 
     /// Puts back the keys you gave this extension's commands; called as it loads.
@@ -51,7 +84,7 @@ enum ExtensionShortcuts {
         let id = context.uniqueIdentifier, kept = saved
         for command in context.commands {
             let name = key(id, command.id)
-            if shipped[name] == nil { shipped[name] = combo(of: command) }
+            if shipped[name] == nil { shipped[name] = heldCombo(of: command) }
             if let combo = kept[name] { write(combo, to: command) }
         }
     }
@@ -99,14 +132,23 @@ enum ExtensionShortcuts {
         return all.first { $0.context.commands.contains { Self.combo(of: $0) == combo } }?.name
     }
 
-    /// Gives a command these keys, in every profile it's loaded in, and keeps them. Keys another command answers to
-    /// are refused: one of the two would silently stop working.
-    static func set(_ combo: Shortcuts.Combo, for commandID: String, of extensionID: String,
+    /// Gives a command these keys, in every profile it's loaded in, and keeps them. Keys another command answers to,
+    /// in any of their `Shortcuts.itemKeys`, are refused: one of the two would silently stop working.
+    static func set(_ combo: Shortcuts.Combo, alsoWritten others: [Shortcuts.Combo] = [], for commandID: String, of extensionID: String,
                     in contexts: [(name: String, context: WKWebExtensionContext)], menu: NSMenu? = NSApp.mainMenu) throws(Refusal) {
         let mine = contexts.filter { $0.context.uniqueIdentifier == extensionID }
         guard let command = mine.lazy.compactMap({ $0.context.commands.first { $0.id == commandID } }).first else { return }
-        if let refusal = owner(of: combo, besides: command, of: extensionID, in: contexts, menu: menu) { throw refusal }
-        for (_, context) in mine { for each in context.commands where each.id == commandID { write(combo, to: each) } }
+        // An arrow or Home alone, or with ⇧, moves the cursor or the page: no press of it reaches an extension.
+        guard combo.key.isEmpty || !combo.flags.isDisjoint(with: [.command, .option, .control])
+                || isFunctionKeyAlone(Shortcuts.Combo(key: combo.key, modifiers: 0)) else { throw .needsModifier }
+        for keys in [combo] + others {
+            if let refusal = owner(of: keys, besides: command, of: extensionID, in: contexts, menu: menu) { throw refusal }
+        }
+        for (_, context) in mine {
+            for each in context.commands where each.id == commandID {
+                guard write(combo, to: each) else { throw .notForExtensions }
+            }
+        }
         var kept = saved
         let name = key(extensionID, commandID)
         kept[name] = combo == shipped[name] ? nil : combo
@@ -131,7 +173,7 @@ enum ExtensionShortcuts {
         changed.send(())
     }
 
-    /// Forgets an extension's keys, once it's removed.
+    /// Forgets an extension's keys, once no profile has it.
     static func forget(_ extensionID: String) {
         saved = saved.filter { !$0.key.hasPrefix(extensionID + "\n") }
         shipped = shipped.filter { !$0.key.hasPrefix(extensionID + "\n") }
@@ -206,10 +248,13 @@ enum ExtensionShortcuts {
         hosts.flatMap { host in host.contexts.map { (host.displayName(for: $0.uniqueIdentifier), $0) } }
     }
 
+    /// Whether a command is the one that presses the extension's button.
+    static func opensButton(_ id: String) -> Bool { ["_execute_action", "_execute_browser_action", "_execute_page_action"].contains(id) }
+
     /// What a command is called in the list: its own description, or for the one that opens the extension's
     /// button, what Chrome calls it.
     static func title(of command: WKWebExtension.Command) -> String {
-        if command.id == "_execute_action" || command.id == "_execute_browser_action" || command.id == "_execute_page_action" || command.title.isEmpty {
+        if opensButton(command.id) || command.title.isEmpty {
             return String(localized: "Open the extension", comment: "In Settings › Shortcuts, under an extension's name: the shortcut that opens its button's popup, as Chrome's “Activate the extension”.")
         }
         return command.title
@@ -224,6 +269,8 @@ enum ExtensionShortcuts {
             String(localized: "Used by “\(name)”", comment: "In Settings › Shortcuts while recording an extension's shortcut, when another extension already uses the keys; its name.")
         case .needsModifier:
             String(localized: "Add ⌘, ⌥ or ⌃", comment: "In Settings › Shortcuts while recording, when the keys need a modifier.")
+        case .notForExtensions:
+            String(localized: "Can’t be used here", comment: "In Settings › Shortcuts while recording an extension's shortcut, when extensions can't have those keys, like ⌘/. The field is narrow: keep it short.")
         }
     }
 }

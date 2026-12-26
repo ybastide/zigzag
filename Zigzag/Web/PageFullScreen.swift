@@ -76,6 +76,16 @@ enum PageFullScreen {
         changed.send()
     }
 
+    /// Whether a choice is kept under this exact name, not a parent site's.
+    static func hasChoice(forSite site: String) -> Bool { pageSites.contains(site) || screenSites.contains(site) }
+
+    /// Forgets the choice under this exact name; one kept for a parent site still covers it.
+    static func forget(site: String) {
+        pageSites.remove(site)
+        screenSites.remove(site)
+        changed.send()
+    }
+
     /// Every site's choice forgotten (Settings › Privacy › Sites › Reset All).
     static func forgetAll() {
         pageSites = []
@@ -129,18 +139,26 @@ enum PageFullScreen {
 
     /// Esc with the keyboard somewhere else in the window (the sidebar, a pane beside it) leaves a page's full
     /// screen too: the one you're on first, else one beside it in a split. In the page itself, the page hears it.
-    /// What else is open over the page (a panel, the command bar) takes it first, and so does a field.
+    /// What else is open over the page (a panel, the command bar, a question) takes it first, and so does a field.
     private static func watchEsc() {
         guard escMonitor == nil else { return }
         escMonitor = EventMonitors.add(matching: .keyDown) { event in
-            guard event.keyCode == 53, !event.isARepeat, event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
-                  let window = event.window, let controller = window.windowController as? BrowserWindowController,
-                  !controller.hasFloatingPanel, !controller.commandBar.isVisible,
-                  !(window.firstResponder is NSText), let tab = pageInFullScreen(in: controller) else { return event }
-            if let responder = window.firstResponder as? NSView, let webView = tab.webView, responder.isDescendant(of: webView) { return event }
-            exit(tab)
-            return nil
+            guard let controller = event.window?.windowController as? BrowserWindowController else { return event }
+            return key(event, in: controller) ? nil : event
         }
+    }
+
+    /// Whether this was the Esc that takes a page out of full screen.
+    static func key(_ event: NSEvent, in controller: BrowserWindowController) -> Bool {
+        guard event.keyCode == 53, !event.isARepeat, event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
+              !controller.escIsForWhatsInFront, let window = controller.window,
+              !(window.firstResponder is NSText), let tab = pageInFullScreen(in: controller) else { return false }
+        if let webView = tab.webView {
+            if let responder = window.firstResponder as? NSView, responder.isDescendant(of: webView) { return false }
+            if PageDialogSheet.isUp(on: webView) { return false }
+        }
+        exit(tab)
+        return true
     }
 
     /// The page on screen in this window that fills itself: the tab you're on, else another of its split.
@@ -169,6 +187,10 @@ enum PageFullScreen {
     static func expand(_ tab: Tab) {
         guard tab.isInPageFullScreen, let webView = tab.webView else { return }
         tab.isInPageFullScreen = false
+        expand(webView)
+    }
+
+    private static func expand(_ webView: WKWebView) {
         webView.evaluateJavaScript(expandCall, in: nil, in: .page) { _ in }
     }
 
@@ -181,9 +203,13 @@ enum PageFullScreen {
         static let shared = Messages()
 
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
-            guard message.frameInfo.isMainFrame, let on = message.body as? Bool,
-                  let tab = (message.webView as? BrowserWebView)?.owner else { return }
-            tab.isInPageFullScreen = on
+            guard message.frameInfo.isMainFrame, let on = message.body as? Bool, let webView = message.webView else { return }
+            if let tab = (webView as? BrowserWebView)?.owner {
+                tab.isInPageFullScreen = on
+            } else if on, PopupWindowController.showing(webView) != nil, fills(for: webView.url) == .screen {
+                // A pop-up's window has no space of its own for the page: The Whole Screen is WebKit's, as in Mini.
+                DispatchQueue.main.async { [weak webView] in webView.map(expand) }
+            }
         }
     }
 }

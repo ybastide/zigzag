@@ -39,14 +39,21 @@ final class ExtensionBridge {
     let contentScripts: BridgeContentScripts
     /// Address bar keywords, which the command bar hands what's typed after them.
     let omnibox: BridgeOmnibox
+    /// What extensions' notifications say, dropped as macOS reports one dismissed.
+    let notifications: BridgeNotifications
     /// The browser's password saving, as password managers set it.
     let passwordSaving: BridgePasswordSaving
     /// Whether the bar its buttons sit in is dark, which the windows report as it changes.
     let toolbarAppearance: BridgeToolbarAppearance
     /// Which extensions listen for their button's clicks, which the toolbar's click handling asks.
     let actionClicks: BridgeActionClicks
-    /// Open event ports, by extension, with the events each has listeners for.
-    private var ports: [ObjectIdentifier: (port: WKWebExtension.MessagePort, id: String, events: Set<String>)] = [:]
+    /// Open event ports, by extension, with the events each has listeners for (`asked`) and those it may hear.
+    private var ports: [ObjectIdentifier: (port: WKWebExtension.MessagePort, id: String, asked: Set<String>, events: Set<String>, isBackground: Bool)] = [:]
+    /// Events that wake a sleeping background that listens to them, as every event does in Chrome.
+    private static let wakingEvents: Set<String> = ["notifications.onClicked", "notifications.onClosed", "downloads.onChanged"]
+    /// Of those, the ones each extension's background has listened to this run.
+    private var heard: [String: Set<String>] = [:]
+    private let missed = MissedEvents()
 
     /// Namespaces the bridge handles (`history`, `system.display`). Overlay `swift:` claims must name one of these.
     static let handlerNames: Set<String> = Set(handlerTypes.map { $0.name })
@@ -62,8 +69,8 @@ final class ExtensionBridge {
         BridgeFavicons.self, BridgeExtensionFetch.self, BridgeContextMenus.self,
         BridgeOffscreen.self, BridgeSidePanel.self, BridgeTabCapture.self, BridgeProxy.self,
         BridgeWebRequest.self, BridgeUserScripts.self, BridgeOmnibox.self, BridgePasswordSaving.self, BridgePageCapture.self,
-        BridgeToolbarAppearance.self, BridgeNativeHosts.self, BridgeContentScripts.self, BridgeCommandKeys.self,
-        BridgeActionClicks.self, BridgeTabState.self,
+        BridgeToolbarAppearance.self, BridgeOptionalPermissions.self, BridgeContentScripts.self, BridgeCommandKeys.self,
+        BridgeActionClicks.self, BridgeTabState.self, BridgeCookieLooks.self,
     ]
 
     init(host: ExtensionHost) {
@@ -76,10 +83,11 @@ final class ExtensionBridge {
         userScripts = BridgeUserScripts(host: host)
         contentScripts = BridgeContentScripts(host: host)
         omnibox = BridgeOmnibox(host: host)
+        notifications = BridgeNotifications(host: host)
         passwordSaving = BridgePasswordSaving(host: host)
         toolbarAppearance = BridgeToolbarAppearance(host: host)
         actionClicks = BridgeActionClicks(host: host)
-        let direct: [any BridgeNamespace] = [offscreen, sidePanel, tabCapture, proxy, webRequest, userScripts, contentScripts, omnibox, passwordSaving,
+        let direct: [any BridgeNamespace] = [offscreen, sidePanel, tabCapture, proxy, webRequest, userScripts, contentScripts, omnibox, notifications, passwordSaving,
                                              toolbarAppearance, actionClicks]
         let directNames = Set(direct.map { type(of: $0).name })
         let others = Self.handlerTypes.filter { !directNames.contains($0.name) }.map { $0.init(host: host) }
@@ -171,12 +179,19 @@ final class ExtensionBridge {
     #endif
 
     /// The event port: the script says which events it listens to (`{ listen: ["history.onVisited"] }`), and is
-    /// answered `{ listening }` once they're taken, so the calls it holds meanwhile can go (bridge.js).
+    /// answered `{ listening }` once they're taken, so the calls it holds meanwhile can go (bridge.js). A background says
+    /// which it stopped listening to (`{ forget }`), so it isn't woken for them.
     func connect(_ port: WKWebExtension.MessagePort, for context: WKWebExtensionContext) {
         let key = ObjectIdentifier(port)
-        ports[key] = (port, context.uniqueIdentifier, [])
+        ports[key] = (port, context.uniqueIdentifier, [], [], false)
         port.messageHandler = { [weak self, weak context] message, _ in
-            guard let self, let context, let events = (message as? [String: Any])?["listen"] as? [String] else { return }
+            guard let self, let context, let body = message as? [String: Any] else { return }
+            if let stopped = body["forget"] as? [String] {
+                self.heard[context.uniqueIdentifier]?.subtract(stopped)
+                self.ports[key]?.asked.subtract(stopped)
+            }
+            guard let events = body["listen"] as? [String] else { return }
+            if body["background"] as? Bool == true { self.ports[key]?.isBackground = true }
             #if DEBUG
             if let delay = Self.debugListenDelay {
                 Task { @MainActor [weak self, weak context] in
@@ -193,6 +208,28 @@ final class ExtensionBridge {
 
     private func listen(_ events: [String], on key: ObjectIdentifier, for context: WKWebExtensionContext) {
         guard let entry = ports[key] else { return }
+        ports[key]?.asked.formUnion(events)
+        entry.port.sendMessage(["listening": hear(events, on: key, for: context)], completionHandler: nil)
+    }
+
+    /// An optional permission was allowed or given up: listeners added before start hearing its events, or stop.
+    func permissionsChanged(for context: WKWebExtensionContext) {
+        let id = context.uniqueIdentifier
+        for (key, entry) in ports where entry.id == id {
+            ports[key]?.events = []
+            if entry.isBackground { heard[id]?.subtract(entry.asked) }
+            hear(Array(entry.asked), on: key, for: context)
+        }
+    }
+
+    /// It gave up those permissions: whatever it held through them (a proxy, a keep-awake) is let go.
+    func release(_ permissions: Set<String>, of extensionID: String) {
+        for namespace in namespaces.values where permissions.contains(type(of: namespace).permission) { namespace.release(extensionID) }
+    }
+
+    /// Sends the port those of `events` it may hear from now on, which are returned.
+    @discardableResult
+    private func hear(_ events: [String], on key: ObjectIdentifier, for context: WKWebExtensionContext) -> [String] {
         // Only events of namespaces it may use.
         let allowed = events.filter { name in
             guard let ns = name.split(separator: ".").first.map(String.init), let namespace = namespaces[ns] else { return false }
@@ -202,7 +239,12 @@ final class ExtensionBridge {
         for ns in Set(allowed.compactMap { $0.split(separator: ".").first.map(String.init) }) {
             namespaces[ns]?.startEvents()
         }
-        entry.port.sendMessage(["listening": allowed], completionHandler: nil)
+        let waking = Self.wakingEvents.intersection(allowed)
+        if ports[key]?.isBackground == true, !waking.isEmpty {
+            heard[context.uniqueIdentifier, default: []].formUnion(waking)
+            missed.flushSoon { [weak self] in self?.sendMissed() }
+        }
+        return allowed
     }
 
     /// Whether any extension listens to an event, so a namespace only watches (idle, say) while someone cares.
@@ -210,30 +252,72 @@ final class ExtensionBridge {
         ports.values.contains { $0.events.contains(event) && (extensionID == nil || $0.id == extensionID) }
     }
 
+    private func backgroundListens(to event: String, _ id: String) -> Bool {
+        ports.values.contains { $0.isBackground && $0.id == id && $0.events.contains(event) }
+    }
+
+    /// Starts an extension's background if it's asleep; WebKit does nothing to one that's running.
+    lazy var wake: (String) -> Void = { [weak self] id in
+        guard let context = self?.host?.context(for: id), context.webExtension.hasBackgroundContent else { return }
+        Task { try? await context.loadBackgroundContent() }
+    }
+
+    /// The extensions listening to `event`.
+    func listeners(to event: String) -> Set<String> {
+        Set(ports.values.filter { $0.events.contains(event) }.map(\.id))
+    }
+
     /// Tells every extension listening to `event` (all of them, or only `extensionID`). About a private window
-    /// (`isPrivate`), only those allowed in private windows.
+    /// (`isPrivate`), only those allowed in private windows. A sleeping background hears a waking event once it's up.
     func emit(_ event: String, _ args: [Any], to extensionID: String? = nil, isPrivate: Bool = false) {
         guard let host else { return }
         #if DEBUG
         debugEmitted?(event, args)
         #endif
+        let wakes = Self.wakingEvents.contains(event)
+        // What it missed goes first, so it hears things in the order they happened.
+        if wakes { sendMissed() }
+        send(event, args, to: extensionID, isPrivate: isPrivate)
+        guard wakes else { return }
+        var listening = heard.filter { $0.value.contains(event) }.map(\.key)
+        if let extensionID {
+            // About its own notification, maybe one from before a relaunch: it counts until its background has listened.
+            listening = heard[extensionID] == nil || listening.contains(extensionID) ? [extensionID] : []
+        }
+        for id in listening where !backgroundListens(to: event, id) && PrivateAccess.sees(isPrivate: isPrivate, allowed: host.seesPrivate(id)) {
+            if missed.hold(event, args, isPrivate: isPrivate, for: id) { wake(id) }
+        }
+    }
+
+    private func send(_ event: String, _ args: [Any], to extensionID: String?, isPrivate: Bool, onlyBackground: Bool = false) {
+        guard let host else { return }
         let payload: [String: Any] = ["event": event, "args": Self.plain(args) ?? []]
         for entry in ports.values where entry.events.contains(event) && (extensionID == nil || entry.id == extensionID)
-            && PrivateAccess.sees(isPrivate: isPrivate, allowed: host.seesPrivate(entry.id)) {
+            && (entry.isBackground || !onlyBackground) && PrivateAccess.sees(isPrivate: isPrivate, allowed: host.seesPrivate(entry.id)) {
             entry.port.sendMessage(payload, completionHandler: nil)
         }
     }
 
-    /// An extension turned off or removed: whatever it held (a keep-awake, a voice) is let go.
-    func release(_ extensionID: String) {
-        for namespace in namespaces.values { namespace.release(extensionID) }
+    /// Its pages that were open have heard them already.
+    private func sendMissed() {
+        for (id, event) in missed.take(ready: { backgroundListens(to: $1.name, $0) }) {
+            send(event.name, event.args, to: id, isPrivate: event.isPrivate, onlyBackground: true)
+        }
+    }
+
+    /// An extension stopped: whatever it held (a keep-awake, a voice) is let go. One `startingAgain` keeps its proxy.
+    func release(_ extensionID: String, startingAgain: Bool = false) {
+        for namespace in namespaces.values where !(startingAgain && namespace === proxy) { namespace.release(extensionID) }
         ports = ports.filter { $0.value.id != extensionID }
+        heard[extensionID] = nil
+        missed.forget(extensionID)
     }
 
     /// The profile's extensions are shutting down: every namespace stops watching and lets go of the host, and no
     /// event goes out after.
     func shutDown() {
         for namespace in namespaces.values { namespace.shutDown() }
+        missed.forgetAll()
         ports = [:]
         host = nil
     }
@@ -242,8 +326,18 @@ final class ExtensionBridge {
     /// Tests: every namespace, and each watching as if something listened.
     var debugNamespaces: [any BridgeNamespace] { Array(namespaces.values) }
     func debugStartEvents() { namespaces.values.forEach { $0.startEvents() } }
+    /// Tests: whether an extension has a listener for an event, allowed to hear it or not.
+    func debugAsked(_ event: String, by extensionID: String) -> Bool { ports.values.contains { $0.id == extensionID && $0.asked.contains(event) } }
     /// Tests: hears each event as it's told.
     var debugEmitted: ((String, [Any]) -> Void)?
+    /// Tests: an extension's event ports end, as when its background goes to sleep. Still running, its script opens
+    /// them again a second later.
+    func debugHangUp(_ extensionID: String) {
+        for (key, entry) in ports where entry.id == extensionID {
+            ports[key] = nil
+            entry.port.disconnect()
+        }
+    }
     #endif
 
     // MARK: Values
@@ -262,6 +356,57 @@ final class ExtensionBridge {
         case let double as Double: return double
         default: return nil
         }
+    }
+}
+
+/// Events for extensions whose background is asleep: kept while it's woken, until it listens again.
+final class MissedEvents {
+    struct Event {
+        let name: String
+        let args: [Any]
+        let isPrivate: Bool
+        let at: Date
+    }
+
+    /// Older than this, an event is let go rather than sent late.
+    static let limit: TimeInterval = 15
+    private var waiting: [String: [Event]] = [:]
+    private var flushWork: DispatchWorkItem?
+
+    /// Keeps an event for an extension. True when nothing else waits for it: its background is to be woken.
+    func hold(_ name: String, _ args: [Any], isPrivate: Bool, for id: String, now: Date = Date()) -> Bool {
+        let earlier = (waiting[id] ?? []).filter { now.timeIntervalSince($0.at) < Self.limit }.suffix(20)
+        waiting[id] = Array(earlier) + [Event(name: name, args: args, isPrivate: isPrivate, at: now)]
+        return earlier.isEmpty
+    }
+
+    /// The events whose extension is `ready` for them, each handed out once, in the order they happened.
+    func take(now: Date = Date(), ready: (String, Event) -> Bool) -> [(id: String, event: Event)] {
+        var taken: [(id: String, event: Event)] = []
+        for (id, events) in waiting {
+            var left: [Event] = []
+            for event in events where now.timeIntervalSince(event.at) < Self.limit {
+                if ready(id, event) { taken.append((id, event)) } else { left.append(event) }
+            }
+            waiting[id] = left.isEmpty ? nil : left
+        }
+        return taken
+    }
+
+    /// Something started listening: a woken background gets a moment to add all its listeners first.
+    func flushSoon(_ flush: @escaping @MainActor () -> Void) {
+        flushWork?.cancel()
+        let work = DispatchWorkItem { MainActor.assumeIsolated { flush() } }
+        flushWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2, execute: work)
+    }
+
+    func forget(_ id: String) { waiting[id] = nil }
+
+    func forgetAll() {
+        flushWork?.cancel()
+        flushWork = nil
+        waiting = [:]
     }
 }
 

@@ -81,6 +81,33 @@ import Testing
         #expect(WindowManager.tabIDs(of: saved).contains(keptID))
     }
 
+    /// The link's page is signed in on its own profile, whichever space the window came back on.
+    @Test func aLinkThatBringsBackTheSessionOpensOnItsPagesProfile() async throws {
+        let windows = WindowManager.shared, library = Library.shared
+        let before = library.snapshot
+        let profile = library.addProfile(name: "Session link")
+        let work = library.addSpace(name: "Session link", profile: profile.id).id
+        defer {
+            windows.forgetClosedForTesting()
+            library.removeProfile(profile.id)
+            library.finishedRemovingProfile(profile.id)
+            library.restore(before)
+        }
+        try await closeLeftoverWindows(windows)
+        try #require(!windows.freshStartUnused && !windows.sessionWaiting)
+        let home = library.spaces[0].id
+        let kept = windows.newWindow(url: URL(string: "http://127.0.0.1:9/session/home")!, spaceID: home, showCommandBar: false, placement: .behind)
+        kept.window?.close()
+        await settle()
+        try #require(everyday(windows).isEmpty)
+        let link = URL(string: "http://127.0.0.1:9/session/link")!
+        let made = windows.newWindowKeepingSession(url: link, by: .page, profile: Profiles.shared.profile(forSpace: work))
+        defer { everyday(windows).forEach { $0.window?.close() } }
+        #expect(made.tabManager.tabs(in: home).map(\.url?.path) == ["/session/home"])
+        #expect(made.tabManager.currentSpaceID == work)
+        #expect(made.tabManager.selectedTab?.url == link)
+    }
+
     /// tabs.md: "The same for AppleScript's `make new window` with no address → the window it gets is the one that
     /// came back, on a new tab of its own".
     @Test func aScriptedWindowGetsATabOfItsOwn() async throws {
@@ -121,6 +148,283 @@ import Testing
         #expect(everyday(windows).count == 1)
         #expect(window.tabManager.allTabs.contains { $0.id == keptID })
         #expect(window.root.overlay.subviews.contains { $0 is ToastView })
+    }
+
+    // MARK: The order tabs were used
+
+    /// shortcuts.md: "Quit and open again → ⌃Tab goes through the tabs in the order you used them, whatever space they're
+    /// in, pinned pages and favorites included".
+    @Test func recentTabsComeBackInTheOrderTheyWereUsed() async throws {
+        let windows = WindowManager.shared, before = Library.shared.snapshot
+        defer { windows.forgetClosedForTesting(); Library.shared.restore(before) }
+        try await closeLeftoverWindows(windows)
+        try #require(!windows.freshStartUnused && !windows.sessionWaiting)
+        let spaces = [Library.shared.spaces[0].id, Library.shared.addSpace(name: "Second").id, Library.shared.addSpace(name: "Third").id]
+        let address = URL(string: "http://127.0.0.1:9/recent")!
+        let pinned = try #require(Library.shared.addBookmark(url: address, title: "Pinned", to: spaces[1]))
+        let window = windows.newWindow(url: address.appendingPathComponent("0"), spaceID: spaces[0], showCommandBar: false, placement: .behind)
+        defer { everyday(windows).forEach { $0.window?.close() } }
+        let manager = window.tabManager
+        let first = try #require(manager.selectedTab)
+        let others = spaces.map { manager.newTab(url: address.appendingPathComponent($0.uuidString), spaceID: $0, select: false) }
+        // Back and forth between the spaces and a pinned page, ending in the first one.
+        for tab in [others[1], others[0], others[2]] { manager.select(tab) }
+        manager.openBookmark(pinned)
+        for tab in [others[2], first] { manager.select(tab) }
+        // One that came from another Mac since: here, but never used.
+        manager.adopt([Tab(url: address.appendingPathComponent("synced"), title: "Synced", spaceID: spaces[1])], in: spaces[1])
+        let used = manager.recentTabs.map(\.id)
+        try #require(used.count == 6)
+        window.window?.close()
+        await settle()
+        try #require(everyday(windows).isEmpty)
+        windows.reopen()
+        let back = try #require(everyday(windows).first)
+        #expect(back.tabManager.recentTabs.map(\.id) == used)
+    }
+
+    // MARK: Several windows
+
+    /// A window out of the way with one tab, at `/session/<name>`.
+    private func makeWindow(_ name: String, isPrivate: Bool = false) -> BrowserWindowController {
+        WindowManager.shared.newWindow(url: URL(string: "http://127.0.0.1:9/session/\(name)")!, showCommandBar: false, isPrivate: isPrivate, placement: .behind)
+    }
+
+    /// How the saved windows come back.
+    enum Comeback: String, CaseIterable, CustomTestStringConvertible {
+        /// Zigzag opens again, after a quit or an update.
+        case launch
+        /// A link in a new window from Zigzag Mini or an installed site, with no window open.
+        case linkInNewWindow
+        /// ⌘N after a launch for Zigzag Mini alone.
+        case newWindowAfterMini
+        var testDescription: String { rawValue }
+    }
+
+    /// tabs.md: "Quit and open again, or restart for an update, with several windows open → the one you used last is in
+    /// front".
+    @Test(arguments: Comeback.allCases)
+    func theWindowUsedLastComesBackInFront(_ comeback: Comeback) async throws {
+        let windows = WindowManager.shared
+        defer { windows.forgetClosedForTesting() }
+        try await closeLeftoverWindows(windows)
+        try #require(!windows.freshStartUnused && !windows.sessionWaiting)
+        let made = ["main", "side", "third"].map { makeWindow($0) }
+        let ids = made.compactMap { $0.tabManager.selectedTab?.id }
+        // Back in the first one made as Zigzag quits.
+        for window in made.reversed() { windows.windowBecameKey(window) }
+        windows.saveNow(synchronously: true)
+        let saved = try #require(JSONStore.load(SessionState.self, from: Paths.session))
+        made.forEach { $0.window?.close() }
+        await settle()
+        windows.forgetClosedForTesting()
+        try #require(everyday(windows).isEmpty)
+        // What the quit left for the next launch.
+        windows.finishSaving()
+        try #require(JSONStore.save(saved, to: Paths.session))
+        let link = URL(string: "http://127.0.0.1:9/session/link")!
+        switch comeback {
+        case .launch: #expect(windows.restoreSession())
+        case .linkInNewWindow: windows.newWindowKeepingSession(url: link, by: .page)
+        case .newWindowAfterMini:
+            windows.sessionWaiting = true
+            windows.newWindow()
+        }
+        let back = everyday(windows)
+        defer { back.forEach { $0.window?.close() } }
+        // In the order saved: with shared tabs, the first carries the list.
+        try #require(back.count == made.count)
+        for (window, id) in zip(back, ids) { #expect(window.tabManager.allTabs.contains { $0.id == id }) }
+        #expect(windows.keyController === back[0])
+        #expect(StayBehind.madeKey === back[0].window)
+        // A link waiting at launch joins it.
+        if comeback != .linkInNewWindow { windows.openHandedOff(link) }
+        #expect(back.map { $0.tabManager.allTabs.contains { $0.url == link } } == [true, false, false])
+    }
+
+    /// tabs.md: "The last window closed and brought back by a click on the Dock icon → it's no longer among the closed
+    /// windows".
+    @Test func aWindowTheDockBroughtBackIsntReopenedAgain() async throws {
+        let windows = WindowManager.shared
+        defer { windows.forgetClosedForTesting() }
+        try await closeLeftoverWindows(windows)
+        windows.forgetClosedForTesting()
+        try #require(!windows.freshStartUnused && !windows.sessionWaiting)
+        let kept = makeWindow("kept")
+        let keptID = try #require(kept.tabManager.selectedTab?.id)
+        kept.window?.close()
+        await settle()
+        try #require(everyday(windows).isEmpty)
+        // As a click on the Dock icon does.
+        windows.reopen()
+        defer { everyday(windows).forEach { $0.window?.close() } }
+        let back = try #require(everyday(windows).first)
+        let manager = back.tabManager
+        // Its tab closes while the window stays open on another.
+        manager.newTab(url: URL(string: "http://127.0.0.1:9/session/other")!)
+        manager.close(try #require(manager.tab(with: keptID)))
+        #expect(windows.recentlyClosedWindows.isEmpty)
+        // ⇧⌘T brings the tab back, and there's nothing more to bring back.
+        windows.reopenLastClosed(from: manager)
+        #expect(manager.allTabs.contains { $0.url?.path == "/session/kept" })
+        #expect(!windows.canReopenLastClosed(from: manager))
+        #expect(everyday(windows).count == 1)
+    }
+
+    /// tabs.md: "The same for one History › Reopen Last Session brings back; one that had more tabs when it closed stays
+    /// among them, so none is lost".
+    @Test func aWindowReopenLastSessionBroughtBackIsntReopenedAgain() async throws {
+        let windows = WindowManager.shared
+        defer { windows.forgetClosedForTesting() }
+        try await closeLeftoverWindows(windows)
+        windows.forgetClosedForTesting()
+        try #require(!windows.freshStartUnused && !windows.sessionWaiting)
+        let files = Files(dir: try folder())
+        defer { try? FileManager.default.removeItem(at: files.dir) }
+        // Two windows of the session a fresh start passed over, brought back once already, beside the fresh one.
+        let fresh = makeWindow("fresh"), kept = makeWindow("kept"), grown = makeWindow("grown")
+        defer { everyday(windows).forEach { $0.window?.close() } }
+        let old = try [kept, grown].map { try #require($0.tabManager.selectedTab?.id) }
+        windows.saveNow(synchronously: true)
+        var passedOver = try #require(JSONStore.load(SessionState.self, from: Paths.session))
+        passedOver.windows.removeAll { WindowManager.tabIDs(of: SessionState(windows: [$0])).isDisjoint(with: old) }
+        try #require(passedOver.windows.count == 2 && JSONStore.save(passedOver, to: files.session))
+        // Closed again, one with a tab opened since.
+        grown.tabManager.newTab(url: URL(string: "http://127.0.0.1:9/session/since")!)
+        kept.window?.close()
+        grown.window?.close()
+        await settle()
+        try #require(windows.recentlyClosedWindows.count == 2 && everyday(windows).count == 1)
+        windows.reopenLastSession(kept: files.session, keptTabStates: files.dir.appendingPathComponent("Kept", isDirectory: true), tabStates: files.tabStates)
+        let back = everyday(windows).filter { $0 !== fresh }
+        try #require(back.count == 2)
+        // Their old tabs close while the windows stay open on others.
+        for (window, id) in zip(back, old) {
+            window.tabManager.newTab(url: URL(string: "http://127.0.0.1:9/session/other")!)
+            window.tabManager.close(try #require(window.tabManager.tab(with: id)))
+        }
+        #expect(windows.recentlyClosedWindows.map(\.tabCount) == [2])
+    }
+
+    /// tabs.md: "Another window closed before that one → its tabs keep their pictures, for when it's reopened".
+    @Test func aWindowStillClosedKeepsItsTabsPictures() async throws {
+        let windows = WindowManager.shared
+        defer { windows.forgetClosedForTesting() }
+        try await closeLeftoverWindows(windows)
+        windows.forgetClosedForTesting()
+        try #require(!windows.freshStartUnused && !windows.sessionWaiting)
+        let first = makeWindow("first"), last = makeWindow("last")
+        let firstID = try #require(first.tabManager.selectedTab?.id), lastID = try #require(last.tabManager.selectedTab?.id)
+        first.window?.close()
+        last.window?.close()
+        await settle()
+        try #require(everyday(windows).isEmpty)
+        let gone = UUID()
+        defer { [firstID, lastID, gone].forEach(SnapshotStore.remove) }
+        savePictures(of: [firstID, lastID, gone])
+        windows.reopen()
+        defer { everyday(windows).forEach { $0.window?.close() } }
+        #expect(hasPicture(firstID) && hasPicture(lastID))
+        #expect(!hasPicture(gone))
+        #expect(windows.canReopenClosedWindow)
+    }
+
+    /// tabs.md: "With On launch set to Start Fresh, so do the tabs of the session History › Reopen Last Session brings
+    /// back".
+    @Test func theSessionAFreshStartPassedOverKeepsItsTabsPictures() async throws {
+        let windows = WindowManager.shared
+        defer { windows.forgetClosedForTesting() }
+        try await closeLeftoverWindows(windows)
+        try #require(!windows.freshStartUnused && !windows.sessionWaiting)
+        let last = makeWindow("last")
+        last.window?.close()
+        await settle()
+        try #require(everyday(windows).isEmpty)
+        let suite = "ZigzagKeptPicturesTests-\(UUID().uuidString)", scratch = try #require(UserDefaults(suiteName: suite))
+        let defaults = LaunchChoice.defaults, passedOver = try? Data(contentsOf: Paths.previousSession)
+        LaunchChoice.defaults = scratch
+        defer {
+            LaunchChoice.defaults = defaults
+            scratch.removeScratchSuite(suite)
+            if let passedOver { try? passedOver.write(to: Paths.previousSession) } else { try? FileManager.default.removeItem(at: Paths.previousSession) }
+        }
+        LaunchChoice.choice = .fresh
+        let kept = UUID(), gone = UUID()
+        defer { [kept, gone].forEach(SnapshotStore.remove) }
+        try #require(JSONStore.save(session([kept]), to: Paths.previousSession))
+        savePictures(of: [kept, gone])
+        windows.reopen()
+        defer { everyday(windows).forEach { $0.window?.close() } }
+        #expect(hasPicture(kept))
+        #expect(!hasPicture(gone))
+    }
+
+    private func savePictures(of ids: [UUID]) {
+        let picture = NSImage(size: NSSize(width: 8, height: 8), flipped: false) { rect in
+            NSColor.systemBlue.setFill()
+            rect.fill()
+            return true
+        }
+        for id in ids { SnapshotStore.save(picture, for: id) }
+    }
+
+    /// Whether a tab's picture is on disk, once what's queued is written or removed.
+    private func hasPicture(_ id: UUID) -> Bool {
+        SnapshotStore.finishWriting()
+        return FileManager.default.fileExists(atPath: SnapshotStore.file(id).path)
+    }
+
+    /// tabs.md: "With a private window in front, a link from another app that opens in a tab ... → the browser window you
+    /// used last that isn't private".
+    @Test func withAPrivateWindowInFrontLinksGoToTheWindowUsedLast() async throws {
+        let windows = WindowManager.shared
+        defer { windows.forgetClosedForTesting() }
+        try await closeLeftoverWindows(windows)
+        windows.forgetClosedForTesting()
+        // Neither the first made nor the last: the one used last is in between.
+        let oldest = makeWindow("oldest"), used = makeWindow("used"), newest = makeWindow("newest"), closing = makeWindow("closing")
+        let secret = makeWindow("secret", isPrivate: true)
+        defer { [oldest, used, newest, secret].forEach { $0.window?.close() } }
+        // A tab closed in a window closed since.
+        let closed = closing.tabManager.newTab(url: URL(string: "http://127.0.0.1:9/session/closed")!)
+        closing.tabManager.close(closed)
+        closing.window?.close()
+        for window in [newest, oldest, used, secret] { windows.windowBecameKey(window) }
+        try #require(windows.keyController === secret)
+        func has(_ path: String) -> [Bool] {
+            [oldest, used, newest, secret].map { $0.tabManager.allTabs.contains { $0.url?.path == path } }
+        }
+        #expect(MiniQuickOpen.tabs === used.tabManager)
+        if #available(macOS 15.4, *) { #expect(ExtensionHost.windowForPages === used) }
+        windows.openHandedOff(URL(string: "http://127.0.0.1:9/session/link")!)
+        #expect(has("/session/link") == [false, true, false, false])
+        let page = ArcImporter.OpenPage(url: URL(string: "http://127.0.0.1:9/session/imported")!, title: "Imported")
+        #expect(ArcImporter.openInWindow([(space: nil, tabs: [ArcImporter.OpenTab(pages: [page])])]) == 1)
+        #expect(has("/session/imported") == [false, true, false, false])
+        let record = try #require(windows.recentlyClosed.tabs.last { $0.url?.path == "/session/closed" })
+        #expect(windows.reopenClosedTab(record.id))
+        #expect(has("/session/closed") == [false, true, false, false])
+        // With none of them on this desktop, a Mini's page goes there too.
+        for window in [oldest, used, newest] { window.window?.orderOut(nil) }
+        #expect(MiniWindowController.browserWindow() === used)
+    }
+
+    /// tabs.md: "The browser window in front closed with a Zigzag Mini behind it → a link that opens in a tab goes to the
+    /// browser window you used before that one".
+    @Test func onceTheWindowInFrontClosesLinksGoToTheOneUsedBeforeIt() async throws {
+        let windows = WindowManager.shared
+        defer { windows.forgetClosedForTesting() }
+        try await closeLeftoverWindows(windows)
+        let used = makeWindow("used"), newest = makeWindow("newest"), front = makeWindow("front")
+        defer { [used, newest].forEach { $0.window?.close() } }
+        for window in [newest, used, front] { windows.windowBecameKey(window) }
+        try #require(windows.keyController === front)
+        front.window?.close()
+        await settle()
+        #expect(windows.keyController === used)
+        let link = URL(string: "http://127.0.0.1:9/session/link")!
+        windows.openHandedOff(link)
+        #expect([used, newest].map { $0.tabManager.allTabs.contains { $0.url == link } } == [true, false])
     }
 
     // MARK: The welcome

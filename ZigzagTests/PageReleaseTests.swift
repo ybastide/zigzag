@@ -108,6 +108,25 @@ import WebKit
         #expect(await until { kept.last?.scripts == nil }, "the last closed tab's page scripts are still held")
     }
 
+    /// Closed, Reader leaves nothing behind: its web view, and the controller holding its script and handler, are freed.
+    @Test func aClosedReaderLetsGoOfItsPageAndScripts() async throws {
+        let article = Reader.Article(title: "T", byline: "", site: "S", content: "<p>x</p>", length: 1, lang: "en")
+        let url = try #require(URL(string: "https://example.com/story"))
+        final class Kept { weak var page: WKWebView?; weak var scripts: WKUserContentController? }
+        var kept: [Kept] = []
+        for _ in 0..<3 {
+            let view = ReaderView(store: .nonPersistent())
+            view.show(article, from: url)
+            for _ in 0..<500 where view.webView.isLoading { try await Task.sleep(for: .milliseconds(20)) }
+            let page = Kept()
+            page.page = view.webView
+            page.scripts = view.webView.configuration.userContentController
+            kept.append(page)
+        }
+        // WebKit keeps the last page closed a while.
+        #expect(await until { kept.dropLast().allSatisfy { $0.page == nil && $0.scripts == nil } }, "closed Readers' scripts are still held")
+    }
+
     /// Opens a page's window.open into a tab, as the browser window does with the configuration WebKit hands over.
     private final class Opener: NSObject, WKUIDelegate {
         let spaceID: UUID
@@ -156,5 +175,44 @@ import WebKit
         manager.close(popUp)
         popUp = Tab(url: nil, spaceID: space)
         #expect(await until { scripts == nil }, "the pop-up's page scripts are still held")
+    }
+
+    /// A pop-up window's page goes as a closed tab's does, shown or only asked about, after its opener or with none:
+    /// closed first, then let go, its scripts with it.
+    @Test(arguments: ["shown", "asked about", "an extension's"]) func aClosedPopUpWindowLetsGoOfItsPageAndScripts(_ kind: String) async throws {
+        let opener = Tab(url: nil, title: "Opener", spaceID: Library.shared.spaces[0].id)
+        weak var page: WKWebView?
+        weak var scripts: WKUserContentController?
+        try autoreleasepool {
+            let configuration = opener.ensureWebView().configuration, features = WKWindowFeatures()
+            var popup: PopupWindowController?
+            switch kind {
+            case "shown":
+                let shown = PopupWindowController.open(configuration: configuration, features: features, parent: nil, opener: opener)
+                popup = PopupWindowController.showing(shown)
+            case "asked about":
+                popup = PopupWindowController.asking(configuration: configuration, features: features, parent: nil, opener: opener)
+            default:
+                popup = PopupWindowController.openForExtension(url: URL(string: "about:blank")!, configuration: nil, profile: Profiles.shared.default,
+                                                               frame: CGRect(x: 0, y: 0, width: 300, height: 300), parent: nil)
+            }
+            let window = try #require(popup)
+            page = window.webView
+            scripts = window.webView.configuration.userContentController
+            #expect((scripts === configuration.userContentController) == (kind != "an extension's"))
+            opener.close()
+            if kind == "asked about" { window.discardHeldPage() } else { window.close() }
+            // Never freed in the call that closes it, which may be WebKit's own.
+            #expect(page != nil && window.webView.navigationDelegate == nil)
+        }
+        #expect(await until { page == nil }, "the pop-up's page is still held")
+        // WebKit keeps the last page closed a while, its scripts with it, until another page comes.
+        let (folder, first, _) = try pages()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let next = Tab(url: first, spaceID: Library.shared.spaces[0].id)
+        next.ensureWebView()
+        #expect(await until { next.webView?.isLoading == false && next.webView?.url != nil })
+        next.close()
+        #expect(await until { scripts == nil }, "the pop-up's scripts are still held")
     }
 }

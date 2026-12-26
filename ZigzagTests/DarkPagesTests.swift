@@ -309,6 +309,14 @@ struct DarkPagesTests {
         }
     }
 
+    /// A body shorter than the window, its background drawn over all of it: dark is dark, light is darkened.
+    @Test func aShortPagesBackgroundCountsForTheWholeWindow() async throws {
+        let dark = try await state(of: "<html><body style='background:#101418;color:#eee'><p>Dark</p></body></html>")
+        #expect(dark["darkened"] as? Bool == false && dark["native"] as? Bool == true)
+        let light = try await state(of: "<html><body style='background:#fff;color:#222'><p>Light</p></body></html>")
+        #expect(light["darkened"] as? Bool == true)
+    }
+
     // MARK: What a page says
 
     private final class Heard: NSObject, WKScriptMessageHandler {
@@ -361,6 +369,66 @@ struct DarkPagesTests {
         let messages = try await heard(loading: { $0.load(data, mimeType: "image/png", characterEncodingName: "", baseURL: URL(string: "https://picture.test/a.png")!) })
         #expect(messages.contains { $0["darkened"] as? Bool == false })
         #expect(!messages.contains { $0["darkened"] as? Bool == true })
+    }
+
+    /// Back to a page WebKit kept, one opened on its own too: it says its look again, so the bar above it leaves the
+    /// dark of the page you were on (#1057).
+    @Test func aPageYouGoBackToSaysItsLookAgain() async throws {
+        let name = "DarkPagesTests-\(UUID().uuidString)"
+        let saved = DarkPages.defaults
+        DarkPages.defaults = UserDefaults(suiteName: name)!
+        defer {
+            DarkPages.defaults.removeScratchSuite(name)
+            DarkPages.defaults = saved
+            DarkPages.refreshAll()
+        }
+        DarkPages.mode = .off
+        let picture = NSImage(size: NSSize(width: 4, height: 4), flipped: false) { rect in NSColor.white.setFill(); rect.fill(); return true }
+        let png = try #require(picture.tiffRepresentation.flatMap { NSBitmapImageRep(data: $0)?.representation(using: .png, properties: [:]) })
+        let server = try LocalPageServer { _, path in
+            switch path {
+            case "/picture": LocalPageServer.Reply(headers: ["Content-Type": "image/png"], body: png)
+            case "/dark": .html("<!doctype html><html style='background:#101418;color:#eee'><body><p>Dark</p></body></html>")
+            default: .html("<!doctype html><body style='background:#fff;color:#111'><p>Light</p></body>")
+            }
+        }
+        defer { server.stop() }
+        let start = try await server.start()
+        for path in ["light", "picture"] {
+            let tab = Tab(url: start, spaceID: UUID())
+            tab.isOutsideTabList = true
+            defer { tab.close() }
+            let configuration = WKWebViewConfiguration()
+            configuration.websiteDataStore = .nonPersistent()
+            let webView = BrowserWebView(frame: NSRect(x: 0, y: 0, width: 800, height: 600), configuration: configuration)
+            webView.owner = tab
+            DarkPages.attach(to: webView)
+            // The bar's color over a page with nothing dark in it: white.
+            func bar() -> String? { Tab.pageColor(dark: tab.darkPage, under: .white, theme: nil).map(DarkPages.hex) }
+            func waitFor(_ done: () async -> Bool) async throws -> Bool {
+                for _ in 0..<200 {
+                    if await done() { return true }
+                    try await Task.sleep(for: .milliseconds(50))
+                }
+                return await done()
+            }
+            webView.load(URLRequest(url: start.appendingPathComponent(path)))
+            let marked = try await waitFor {
+                (try? await webView.callAsyncJavaScript("if (document.readyState !== 'complete' || !location.pathname.endsWith(path)) return false; window.kept = true; return true",
+                                                        arguments: ["path": path], in: nil, contentWorld: .page)) as? Bool == true
+            }
+            #expect(marked)
+            webView.load(URLRequest(url: start.appendingPathComponent("dark")))
+            let dark = try await waitFor { bar() == "#101418" }
+            #expect(dark)
+            webView.goBack()
+            let kept = try await waitFor {
+                (try? await webView.callAsyncJavaScript("return window.kept === true", arguments: [:], in: nil, contentWorld: .page)) as? Bool == true
+            }
+            #expect(kept, "WebKit kept the page")
+            let said = try await waitFor { bar() == "#ffffff" }
+            #expect(said, "\(path): the bar keeps the dark page's color")
+        }
     }
 
     // MARK: Sites seen dark

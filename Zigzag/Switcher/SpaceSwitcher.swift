@@ -179,7 +179,7 @@ final class SpaceSwitcher {
             let flags = event.modifierFlags.intersection([.command, .option, .control, .shift])
             // The switcher's own shortcut again, or with ⇧ added, back the other way.
             if let combo = Self.shortcut, !combo.key.isEmpty, flags.subtracting(.shift) == combo.flags.subtracting(.shift),
-               event.charactersIgnoringModifiers?.lowercased() == combo.key.lowercased() {
+               Shortcuts.spellings(of: event).contains(where: { $0.key == combo.key.lowercased() }) || Shortcuts.latinKey(of: event) == combo.key.lowercased() {
                 step(flags.contains(.shift) && !combo.flags.contains(.shift) ? -1 : 1)
                 return true
             }
@@ -208,8 +208,7 @@ final class SpaceSwitcher {
 
     /// The menu item's keys as they are now, set in Settings › Shortcuts or as shipped.
     private static var shortcut: Shortcuts.Combo? {
-        Shortcuts.allItems.first { $0.action == #selector(BrowserWindowController.showSpaceSwitcher(_:)) }
-            .map { Shortcuts.Combo(key: $0.keyEquivalent, modifiers: $0.keyEquivalentModifierMask.intersection(.deviceIndependentFlagsMask).rawValue) }
+        Shortcuts.item(for: #selector(BrowserWindowController.showSpaceSwitcher(_:))).map(Shortcuts.combo(of:))
     }
 
     private func begin() {
@@ -284,6 +283,9 @@ final class SpaceSwitcher {
     }
 
     private func cancel() { finish() }
+
+    /// Something else opens over the window: the list goes, staying where you are.
+    func close() { if isActive { cancel() } }
 
     /// The window lost focus while the list was up: put it away, staying where you are.
     func windowResignedKey() { if isActive { cancel() } }

@@ -63,12 +63,22 @@ then reach only tabs you give them and the tabs they open.
 - Take Back while a tool runs → the tool stops before it acts again, and its answer says nothing of where the tab went.
   Test: GivenTabsTests.takeBackStopsAnInFlightTool
   Test: GivenTabsTests.takenBackDuringAWaitTellsNothing
+- Stop or Take Back while the page is blocked (its question up, a long script) with a click, typing, scroll or key press waiting on it → none of it is done once the page is free, and the focus stays where it was.
+  Test: GivenTabsTests.takenBackWhileThePageIsBlockedDoesNothing
+- Take Back on one tab → tools in the other tabs you gave go on.
+  Test: GivenTabsTests.takingOneTabBackLeavesTheOthers
 - Closing the tab, Stop, another choice in Settings, Reset Key or quitting → every grant ends; none is ever saved.
   Test: GivenTabsTests.grantEnds
 
 ## In every choice
 - list_tabs and every tool's answer → only websites and empty tabs; never a file, a viewer showing one or Zigzag's own pages, nor their titles or addresses.
   Test: ListedTabsTests.onlyWebPagesAreListed
+- A tab on Zigzag's error or certificate warning page → no tool uses what's on it; navigate, go_back, go_forward and reload still take the tab on.
+  Test: GivenTabsTests.anErrorPageCanBeLeftForAnotherAddress
+- go_back or go_forward on a tab that sleeps, or one restored and not opened yet → it's woken and goes there; with nowhere to go, the app is told.
+  Test: GivenTabsTests.goingBackWakesASleepingTab
+- A tool that takes longer than a minute → given up, the app told, and nothing is done in the page after.
+  Test: GivenTabsTests.aToolGivenUpNeverActsLater
 
 ## Uploading files (#666)
 In every choice but their own window, in the background.
@@ -95,8 +105,9 @@ In every choice but their own window, in the background.
 - Stop, Take Back or AI apps off while the question waits → it goes at once, nothing is uploaded, and nothing pressed on it is kept. One not up yet never comes up.
   Test: MCPUploadTests.theQuestionGoesWithStopAndTakeBack
   Test: MCPUploadTests.noQuestionOnceTheAppLostTheTab
-- Stop, Take Back or AI apps off after Allow, while the files are read → nothing reaches the page.
+- Stop, Take Back or AI apps off after Allow, while the files are read or the page is blocked → nothing reaches the page.
   Test: MCPUploadTests.takenBackDuringTheReadUploadsNothing
+  Test: MCPUploadTests.takenBackWhileThePageIsBlockedUploadsNothing
 - Don't ask again for this site until Zigzag quits, checked → that app uploads to that site without asking until its session ends, Stop, Reset Key, AI apps off or quitting.
   Test: MCPUploadTests.allowedUploadSetsTheFiles
   Test: MCPUploadTests.dontAskAgainAnswersTheQuestionBehind
@@ -138,6 +149,7 @@ In every choice. It replaces the bar that floated over the page.
   Test: AIUseStripShots.aPressOnAPointerPicksItsPage
 - No tool for 10 seconds, the app's session ending, or Stop → the strip says “*App* is done”, the edge and the row's pointer go, and a moment later the strip slides away and the page takes its room back; after the 10 seconds the tab stays in use for the five minutes, so nothing puts it away.
   Test: AIUseStripShots.doneThenGone
+  Test: AIUseStripShots.stopSaysDoneThenGoes
 - Stop, and Take Back on a tab you gave → on the strip whenever it shows, while it says done too.
   Test: AIUseStripShots.stopAndTakeBackFromTheStrip
 - Split view → the strip is on the pane whose tab is in use; sidebar left, right or hidden, it stays on its card.

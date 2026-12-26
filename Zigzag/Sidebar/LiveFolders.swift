@@ -2,7 +2,7 @@ import Foundation
 import Network
 
 /// Where a live folder's pages come from: a feed (or a site that links to one), or a GitHub list for a username.
-nonisolated struct LiveSource: Codable, Equatable, Sendable {
+nonisolated struct LiveSource: Codable, Hashable, Sendable {
     /// What was typed: a feed's address or a site's.
     var address: URL?
     /// The feed found there: the address itself, or the one its page links to. Nil until it's been looked up.
@@ -17,6 +17,11 @@ nonisolated struct LiveSource: Codable, Equatable, Sendable {
     var isComplete: Bool {
         if gitHub != nil { return user.map(GitHubList.isUsername) ?? false }
         return address != nil
+    }
+
+    /// The same source, whether or not its feed has been found yet.
+    func isSame(as other: LiveSource) -> Bool {
+        gitHub == other.gitHub && user == other.user && address == other.address && (feed == other.feed || feed == nil || other.feed == nil)
     }
 
     /// The site the folder is for, for its menu and name.
@@ -165,7 +170,7 @@ nonisolated final class LiveFetcher: Sendable {
         func header(_ name: String) -> String? { headers.first { $0.key.caseInsensitiveCompare(name) == .orderedSame }?.value }
     }
 
-    enum Failure: Error, Equatable { case tooBig, unreachable, offline }
+    enum Failure: Error, Equatable { case tooBig, unreachable, offline, insecure }
 
     static func configuration(userAgent: String) -> URLSessionConfiguration {
         let config = URLSessionConfiguration.ephemeral
@@ -197,9 +202,20 @@ nonisolated final class LiveFetcher: Sendable {
             var fields: [String: String] = [:]
             for (key, value) in http.allHeaderFields { if let key = key as? String { fields[key] = "\(value)" } }
             return Response(status: http.statusCode, url: http.url ?? url, headers: fields, body: body)
+        case .failure(.insecure):
+            // macOS loads plain http only from this Mac and its network; a site elsewhere has its feed over https too.
+            guard let secure = Self.overHTTPS(url) else { throw .unreachable }
+            return try await get(secure, headers: headers)
         case .failure(let failure):
             throw failure
         }
+    }
+
+    private static func overHTTPS(_ url: URL) -> URL? {
+        guard url.scheme?.lowercased() == "http", var parts = URLComponents(url: url, resolvingAgainstBaseURL: true) else { return nil }
+        parts.scheme = "https"
+        if parts.port == 80 { parts.port = nil }
+        return parts.url
     }
 
     /// One request's body, given up past `limit` bytes as they arrive.
@@ -248,7 +264,8 @@ nonisolated final class LiveFetcher: Sendable {
             let (continuation, result) = lock.withLock { () -> (CheckedContinuation<Result<(HTTPURLResponse, Data), Failure>, Never>?, Result<(HTTPURLResponse, Data), Failure>) in
                 defer { done = nil }
                 if tooBig { return (done, .failure(.tooBig)) }
-                if let error = error as? URLError, [.notConnectedToInternet, .networkConnectionLost, .dataNotAllowed].contains(error.code) { return (done, .failure(.offline)) }
+                if let error = error as? URLError, [.notConnectedToInternet, .dataNotAllowed].contains(error.code) { return (done, .failure(.offline)) }
+                if (error as? URLError)?.code == .appTransportSecurityRequiresSecureConnection { return (done, .failure(.insecure)) }
                 guard error == nil, let response else { return (done, .failure(.unreachable)) }
                 return (done, .success((response, body)))
             }
@@ -364,6 +381,10 @@ final class LiveFolders {
         var next: Date?
         var failures = 0
         var problem: LiveProblem?
+        /// The folder's count when its pages were last fetched whole.
+        var count: Int?
+        /// What it was fetched from. Nil until a fetch, and in files an older Zigzag wrote.
+        var source: LiveSource?
     }
 
     /// Fires when unread pages or a folder's state change.
@@ -377,6 +398,9 @@ final class LiveFolders {
     var isLowPower: () -> Bool = { ProcessInfo.processInfo.isLowPowerModeEnabled }
     var gitHubToken: () -> String? = { GitHubToken.token() }
     private(set) var isOnline = true
+    /// Folders whose last fetch found the Mac offline. Not in `State`: an older Zigzag couldn't read the file.
+    private var offline: Set<UUID> = []
+    private var libraryToken: SignalToken?
     private var running: Set<UUID> = []
     private var tokenChanges = 0
     private var timer: Timer?
@@ -388,14 +412,14 @@ final class LiveFolders {
         self.library = library
         self.fetcher = fetcher ?? LiveFetcher(configuration: LiveFetcher.configuration(userAgent: WebKitSetup.userAgent))
         states = JSONStore.load([UUID: State].self, from: file) ?? [:]
+        libraryToken = library.changed.observe { [weak self] in self?.startOverChangedSources() }
+        startOverChangedSources()
     }
 
     /// Starts the scheduled fetches, and one now for any folder that's due.
     func start() {
         guard timer == nil else { return }
-        let known = Set(library.liveFolders.map(\.id))
-        // Folders gone since the last run (deleted, then not undone before quitting).
-        if states.keys.contains(where: { !known.contains($0) }) { states = states.filter { known.contains($0.key) }; save() }
+        forgetGoneFolders(libraryWasRead: library.wasRead)
         let timer = Timer(timeInterval: 60, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.refreshDue() } }
         timer.tolerance = 30
         RunLoop.main.add(timer, forMode: .common)
@@ -403,18 +427,43 @@ final class LiveFolders {
         let monitor = NWPathMonitor()
         monitor.pathUpdateHandler = { [weak self] path in
             let online = path.status == .satisfied
-            DispatchQueue.main.async {
-                guard let self, self.isOnline != online else { return }
-                self.isOnline = online
-                if online { self.refreshDue() }
-            }
+            DispatchQueue.main.async { self?.networkChanged(online: online) }
         }
         monitor.start(queue: DispatchQueue(label: "app.zigzag.live-folders", qos: .utility))
         self.monitor = monitor
         DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in self?.refreshDue() }
     }
 
+    /// Folders gone since the last run (deleted, then not undone before quitting). None when the library couldn't be
+    /// read: the one set aside may be put back.
+    func forgetGoneFolders(libraryWasRead: Bool) {
+        let known = Set(library.liveFolders.map(\.id))
+        guard libraryWasRead, states.keys.contains(where: { !known.contains($0) }) else { return }
+        states = states.filter { known.contains($0.key) }
+        save()
+    }
+
     func state(_ folderID: UUID) -> State { states[folderID] ?? State() }
+
+    /// A folder whose source changed (on another Mac, or in its sheet) starts over: its pages went with the old one.
+    /// With only the feed found at its address missing, its dots stay as they were, and pages taken out stay out.
+    private func startOverChangedSources() {
+        for (id, state) in states {
+            guard let source = state.source, let now = library.folder(id)?.live?.source, now != source else { continue }
+            var fresh = State()
+            if now.isSame(as: source) { (fresh.unread, fresh.seen, fresh.dismissed) = (state.unread, state.seen, state.dismissed) }
+            reset(id, to: fresh)
+        }
+    }
+
+    /// Its time to be fetched has come.
+    private func isDue(_ folderID: UUID) -> Bool { (state(folderID).next ?? .distantPast) <= now() }
+
+    /// Why the folder's last fetch failed, or can't be made with the Mac offline, for its menu; nil when all is well.
+    func failure(_ folderID: UUID) -> String? {
+        if offline.contains(folderID) || (!isOnline && isDue(folderID)) { return String(localized: "You’re offline.", comment: "Why a live folder couldn't refresh, in its menu in the sidebar.") }
+        return state(folderID).problem?.message
+    }
 
     // MARK: Unread
 
@@ -454,9 +503,18 @@ final class LiveFolders {
     /// Every folder whose time has come, one after another, unless the Mac is offline.
     func refreshDue() {
         guard isOnline else { return }
-        let due = library.liveFolders.filter { (states[$0.id]?.next ?? .distantPast) <= now() }
+        let due = library.liveFolders.filter { isDue($0.id) }
         guard !due.isEmpty else { return }
         Task { for folder in due { await refresh(folder.id) } }
+    }
+
+    /// Back online, the folders that couldn't be fetched for want of a connection are due.
+    func networkChanged(online: Bool) {
+        guard isOnline != online else { return }
+        isOnline = online
+        guard online else { return }
+        for id in offline { states[id]?.next = nil }
+        refreshDue()
     }
 
     func refreshNow(_ folderID: UUID) { Task { await refresh(folderID) } }
@@ -476,9 +534,10 @@ final class LiveFolders {
         changed.send()
     }
 
-    /// A new source (the folder was edited): start over.
-    func reset(_ folderID: UUID) {
-        states[folderID] = State()
+    /// A new source (the folder was edited): start over, or from the state it had with it before (⌘Z).
+    func reset(_ folderID: UUID, to state: State = State()) {
+        states[folderID] = state
+        offline.remove(folderID)
         save()
         changed.send()
     }
@@ -506,21 +565,34 @@ final class LiveFolders {
         let before = state(folderID)
         let asked = tokenChanges
         let space = library.spaces.first { $0.folders?.contains { $0.id == folderID } == true }?.id
-        let outcome = await LiveRefresh.run(live.source, validators: before.validators, limit: live.limit,
+        // At another count now, or with none of its pages, a 304 would leave the folder as it is.
+        let validators = before.count == live.limit && !live.items.isEmpty ? before.validators : .init()
+        let outcome = await LiveRefresh.run(live.source, validators: validators, limit: live.limit,
                                             fetcher: fetcher(for: space.map(library.profileID(ofSpace:))),
                                             gitHubToken: live.source.gitHub == nil ? nil : gitHubToken(), now: now())
         running.remove(folderID)
-        guard let current = library.folder(folderID)?.live else { changed.send(); return }
         // The access token changed while it was fetching: what came was asked with the old one.
-        if current.source.gitHub != nil, asked != tokenChanges { await refresh(folderID); return }
-        // Edited while it was fetching: what came is for a source it no longer has.
-        guard current.source == live.source else { changed.send(); return }
-        apply(outcome, to: folderID)
+        if asked != tokenChanges, library.folder(folderID)?.live?.source.gitHub != nil { await refresh(folderID); return }
+        // Edited or deleted while it was fetching: what came is for a source or a count it no longer has, or had before
+        // it started over.
+        guard let current = library.folder(folderID)?.live, current.source == live.source, current.limit == live.limit,
+              state(folderID).source == before.source else {
+            // It may have let go of pages: they're all fetched, changed or not.
+            states[folderID]?.count = nil
+            changed.send()
+            await refresh(folderID)
+            return
+        }
+        // Cut off with the Mac offline, it isn't the site's failure.
+        apply(!isOnline && outcome == .failed(.unreachable, retryAfter: nil) ? .offline : outcome, to: folderID)
     }
 
     func apply(_ outcome: LiveRefresh.Outcome, to folderID: UUID) {
         guard let live = library.folder(folderID)?.live else { return }
         var state = self.state(folderID)
+        // Lowered since, the folder has let go of pages: set back, it needs them all again.
+        if state.count != live.limit { state.count = nil }
+        offline.remove(folderID)
         let now = now()
         func onSchedule() -> Date {
             let interval = LiveSchedule.interval(for: live.source, withToken: live.source.gitHub != nil && gitHubToken() != nil)
@@ -539,6 +611,7 @@ final class LiveFolders {
                                  feedTitle: title, foundFeed: feed)
             (state.unread, state.seen) = LiveSchedule.unread(state.unread, seen: state.seen, keys: kept.map(\.key))
             state.validators = validators
+            state.count = live.limit
             state.failures = 0
             state.problem = nil
             state.checked = now
@@ -549,8 +622,11 @@ final class LiveFolders {
             state.next = LiveSchedule.next(after: now, failures: state.failures, lowPower: isLowPower(), retryAfter: wait)
         case .offline:
             // Not the source's fault: tried again when the Mac is back online, or in a few minutes.
+            offline.insert(folderID)
             state.next = now.addingTimeInterval(LiveSchedule.firstRetry)
         }
+        // With the feed this fetch found.
+        state.source = library.folder(folderID)?.live?.source
         states[folderID] = state
         save()
         changed.send()
@@ -560,6 +636,7 @@ final class LiveFolders {
     private var secureDNSFetchers: [UUID: (key: String, fetcher: LiveFetcher)] = [:]
 
     func fetcher(for profile: UUID?) -> LiveFetcher {
+        if let profile { ProfileProxy.ready(profile) }
         guard let profile, let route = SecureDNSRoutes.fetchRoute(for: profile) else { return fetcher }
         if let made = secureDNSFetchers[profile], made.key == route.key { return made.fetcher }
         secureDNSFetchers[profile]?.fetcher.session.finishTasksAndInvalidate()

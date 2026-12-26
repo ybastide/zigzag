@@ -562,6 +562,8 @@ import WebKit
         try await inWindow(["A1", "A2"]) { controller, first in
             let manager = controller.tabManager
             let other = Library.shared.addSpace(name: "Other").id
+            // Right after the first, whatever spaces another suite left.
+            if let after = Library.shared.spaces.drop(while: { $0.id != space }).dropFirst().first?.id { Library.shared.moveSpace(other, before: after) }
             let second = ["B1", "B2"].map { title in Tab(url: nil, title: title, spaceID: other) }
             manager.adopt(second, in: other)
             manager.switchToSpace(other)
@@ -620,6 +622,63 @@ import WebKit
             await settle()
             #expect(SpaceEditorPanel.current == nil)
             #expect(Library.shared.space(made) != nil)
+        }
+    }
+
+    /// `change` as one ⌘Z step of its own: the test host has no events to end one.
+    private func step(_ controller: BrowserWindowController, _ change: () -> Void) {
+        let undo = controller.sidebarUndo
+        undo.groupsByEvent = false
+        undo.beginUndoGrouping()
+        change()
+        undo.endUndoGrouping()
+    }
+
+    /// Esc on a new space takes its own ⌘Z step away too: ⌘Z is then for what came before, whichever profile the space
+    /// was made on.
+    @Test func escOnANewSpaceLeavesTheChangeBeforeItToUndo() async throws {
+        let store = Tutorial.store
+        Tutorial.store = UserDefaults(suiteName: "EverydayFlowsTests.\(UUID().uuidString)")!
+        let profile = Library.shared.addProfile(name: "New space test")
+        defer {
+            Tutorial.store = store
+            Library.shared.removeProfile(profile.id)
+            Library.shared.finishedRemovingProfile(profile.id)
+        }
+        for onOther in [false, true] {
+            try await inWindow(["A"]) { controller, _ in
+                defer { SpaceEditorPanel.current?.close() }
+                let home = controller.tabManager.currentSpaceID
+                if onOther { Library.shared.setProfile(profile.id, forSpace: home) }
+                let name = try #require(Library.shared.space(home)).name
+                step(controller) { controller.libraryChange("Rename") { Library.shared.renameSpace(home, to: "Renamed") } }
+                let library = Library.shared.snapshot
+                step(controller) { controller.newSpace(nil) }
+                #expect(controller.tabManager.currentSpaceID != home && controller.sidebarUndo.undoActionName == "New Space")
+                try #require(SpaceEditorPanel.current).cancel()
+                #expect(Library.shared.snapshot == library && controller.tabManager.currentSpaceID == home)
+                #expect(controller.sidebarUndo.undoActionName == "Rename")
+                #expect(!controller.sidebarUndo.canRedo)
+                controller.sidebarUndo.undo()
+                #expect(Library.shared.space(home)?.name == name)
+            }
+        }
+    }
+
+    /// A new space you keep: ⌘Z takes it away and ⇧⌘Z brings it back.
+    @Test func undoTakesAwayANewSpaceAndRedoBringsItBack() async throws {
+        let store = Tutorial.store
+        Tutorial.store = UserDefaults(suiteName: "EverydayFlowsTests.\(UUID().uuidString)")!
+        defer { Tutorial.store = store }
+        try await inWindow(["A"]) { controller, _ in
+            defer { SpaceEditorPanel.current?.close() }
+            step(controller) { controller.newSpace(nil) }
+            let made = controller.tabManager.currentSpaceID
+            SpaceEditorPanel.current?.close()
+            controller.sidebarUndo.undo()
+            #expect(Library.shared.space(made) == nil && controller.sidebarUndo.redoActionName == "New Space")
+            controller.sidebarUndo.redo()
+            #expect(Library.shared.space(made) != nil && controller.sidebarUndo.undoActionName == "New Space")
         }
     }
 
@@ -734,12 +793,13 @@ import WebKit
     // MARK: Picked rows (specs/tabs.md, Picked rows)
 
     /// A press near the bottom of the tab list, below its rows.
-    private func pressBelowTheRows(_ controller: BrowserWindowController, clicks: Int = 1, flags: NSEvent.ModifierFlags = []) throws -> NSEvent {
+    private func pressBelowTheRows(_ controller: BrowserWindowController, clicks: Int = 1, flags: NSEvent.ModifierFlags = [],
+                                   at time: TimeInterval = 0) throws -> NSEvent {
         let window = try #require(controller.window)
         let scroll = try #require(controller.sidebar.list.enclosingScrollView)
         let y = scroll.isFlipped ? scroll.bounds.maxY - 20 : scroll.bounds.minY + 20
         let point = scroll.convert(NSPoint(x: scroll.bounds.midX, y: y), to: nil)
-        return try #require(NSEvent.mouseEvent(with: .leftMouseDown, location: point, modifierFlags: flags, timestamp: 0,
+        return try #require(NSEvent.mouseEvent(with: .leftMouseDown, location: point, modifierFlags: flags, timestamp: time,
                                                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: clicks, pressure: 1))
     }
 
@@ -807,6 +867,218 @@ import WebKit
             controller.selectSpaceByNumber(spaceItem(home))
             await expectRows(controller, ["A1", "*A2"])
             #expect(list.marked.isEmpty)
+        }
+    }
+
+    // MARK: Double-clicks on a ×
+
+    /// A press and release on `view`, at the middle of `place`: the `count`th click in a row there.
+    private func click(_ view: InteractiveView, over place: NSView, count: Int, at time: TimeInterval) throws {
+        let point = place.convert(NSPoint(x: place.bounds.midX, y: place.bounds.midY), to: nil)
+        func event(_ type: NSEvent.EventType) throws -> NSEvent {
+            try #require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: time, windowNumber: view.window?.windowNumber ?? 0,
+                                            context: nil, eventNumber: 0, clickCount: count, pressure: type == .leftMouseDown ? 1 : 0))
+        }
+        view.mouseDown(with: try event(.leftMouseDown))
+        view.mouseUp(with: try event(.leftMouseUp))
+    }
+
+    /// pinning.md: "Double-click the × of a pinned tab or favorite → its page unloads, once"; a double-click on the
+    /// row itself still renames it.
+    @Test func aDoubleClickOnAPinsCloseButtonOnlyUnloadsIt() async throws {
+        try await inWindow(["A", "B"], addressed: [0]) { controller, tabs in
+            let manager = controller.tabManager, list = controller.sidebar.list
+            manager.bookmarkTab(tabs[0], in: space)
+            let pin = try #require(tabs[0].bookmarkID)
+            manager.select(tabs[1])
+            _ = tabs[0].ensureWebView()
+            await settle()
+            controller.sidebar.layoutSubtreeIfNeeded()
+            let row = try #require(list.row(forBookmark: pin) as? TabRowView)
+            row.isHovered = true
+            row.layoutSubtreeIfNeeded()
+            #expect(!row.closeButton.isHidden)
+            let start = ProcessInfo.processInfo.systemUptime
+            try click(row.closeButton, over: row.closeButton, count: 1, at: start)
+            let unloaded = await until { row.isUnloaded }
+            #expect(unloaded && row.closeButton.isHidden)
+            // The × has gone: the second click lands on the row.
+            try click(row, over: row.closeButton, count: 2, at: start + 0.1)
+            #expect(!row.isRenaming)
+            #expect(manager.bookmarkTab(for: pin) == nil, "it doesn't open again")
+            try click(row, over: row, count: 2, at: start + 60)
+            #expect(row.isRenaming)
+        }
+    }
+
+    /// pinning.md: "Double-click Back to Pinned Page → the page goes back and stays loaded"; a click on the × after that
+    /// unloads it. `slowly`: going back holds up the second click for longer than a double-click may take.
+    @Test(arguments: [false, true]) func aDoubleClickOnBackToPinnedPageOnlyGoesBack(slowly: Bool) async throws {
+        try await inWindow(["A", "B"], addressed: [1]) { controller, tabs in
+            let manager = controller.tabManager
+            manager.bookmarkTab(tabs[1], in: space)
+            let pin = try #require(tabs[1].bookmarkID)
+            tabs[1].load(URL(string: "http://127.0.0.1:9/elsewhere")!)
+            await settle()
+            controller.sidebar.layoutSubtreeIfNeeded()
+            let row = try #require(controller.sidebar.list.row(forBookmark: pin) as? TabRowView)
+            row.isHovered = true
+            row.layoutSubtreeIfNeeded()
+            #expect(!row.closeButton.isHidden && row.closeButton.toolTip == "Back to Pinned Page")
+            var holds = slowly
+            let token = tabs[1].changed.observe { change in
+                guard holds, change == .url else { return }
+                holds = false
+                Thread.sleep(forTimeInterval: NSEvent.doubleClickInterval)
+            }
+            defer { token.cancel() }
+            let start = ProcessInfo.processInfo.systemUptime
+            try click(row.closeButton, over: row.closeButton, count: 1, at: start)
+            #expect(!holds)
+            // The second click finds a × there.
+            controller.sidebar.list.refreshRows()
+            #expect(row.closeButton.toolTip == "Unload Page")
+            try click(row.closeButton, over: row.closeButton, count: 2, at: start + 0.1)
+            try await Task.sleep(for: .seconds(NSEvent.doubleClickInterval))
+            #expect(manager.bookmarkTab(for: pin) === tabs[1] && tabs[1].isLoaded)
+            // Nothing answers there: the row settles with the error page.
+            let back = await until { !row.isAway && row.closeButton.toolTip == "Unload Page" }
+            #expect(back)
+            try click(row.closeButton, over: row.closeButton, count: 1, at: start + 60)
+            let unloaded = await until { manager.bookmarkTab(for: pin) == nil }
+            #expect(unloaded)
+        }
+    }
+
+    /// pinning.md: a live folder's page is unloaded by its ×, then taken out by another click; a double-click only unloads.
+    @Test func aLiveFoldersPageIsUnloadedThenTakenOut() async throws {
+        try await inWindow(["A"]) { controller, tabs in
+            let manager = controller.tabManager
+            let folder = try #require(Library.shared.addLiveFolder(named: "News", source: .feed(URL(string: "https://example.com/everyday/feed")!),
+                                                                   limit: 10, namedByFeed: false, in: space))
+            Library.shared.setLiveItems([LiveItem(key: "1", url: URL(string: "http://127.0.0.1:9/live/1")!, title: "N1", bookmarkID: UUID())], ofFolder: folder.id)
+            Library.shared.setFolderOpen(folder.id, true)
+            let page = try #require(Library.shared.allBookmarkIDs(inFolder: folder.id).first)
+            manager.openBookmark(try #require(Library.shared.bookmark(page)))
+            _ = try #require(manager.bookmarkTab(for: page)).ensureWebView()
+            manager.select(tabs[0])
+            await settle()
+            controller.sidebar.layoutSubtreeIfNeeded()
+            let row = try #require(controller.sidebar.list.row(forBookmark: page) as? TabRowView)
+            row.isHovered = true
+            row.layoutSubtreeIfNeeded()
+            #expect(!row.closeButton.isHidden && !row.removes && row.closeButton.toolTip == "Unload Page")
+            let start = ProcessInfo.processInfo.systemUptime
+            try click(row.closeButton, over: row.closeButton, count: 1, at: start)
+            let unloaded = await until { row.isUnloaded && row.removes }
+            #expect(unloaded && !row.closeButton.isHidden && row.closeButton.toolTip == "Remove from Live Folder")
+            try click(row.closeButton, over: row.closeButton, count: 2, at: start + 0.1)
+            #expect(Library.shared.bookmark(page) != nil, "a double-click only unloads it")
+            try await Task.sleep(for: .seconds(NSEvent.doubleClickInterval + 0.1))
+            try click(row.closeButton, over: row.closeButton, count: 1, at: start + 60)
+            #expect(Library.shared.bookmark(page) == nil)
+        }
+    }
+
+    /// tabs.md: "Double-click the × of the last tab in the list → only that tab closes"; a double-click that begins on
+    /// the empty space still opens a new tab.
+    @Test func aDoubleClickOnTheLastTabsCloseButtonOnlyClosesIt() async throws {
+        let doubleClick = SidebarView.doubleClickOpensNewTab
+        SidebarView.doubleClickOpensNewTab = true
+        defer { SidebarView.doubleClickOpensNewTab = doubleClick }
+        try await inWindow(["A", "B", "C"]) { controller, tabs in
+            let sidebar = controller.sidebar, manager = controller.tabManager
+            sidebar.layoutSubtreeIfNeeded()
+            let row = try #require(sidebar.list.row(for: tabs[2]) as? TabRowView)
+            row.isHovered = true
+            row.layoutSubtreeIfNeeded()
+            #expect(!row.closeButton.isHidden)
+            let start = ProcessInfo.processInfo.systemUptime
+            try click(row.closeButton, over: row.closeButton, count: 1, at: start)
+            let closed = await until { manager.tabs(in: space).count == 2 }
+            #expect(closed)
+            sidebar.mouseDown(with: try pressBelowTheRows(controller, clicks: 2, at: start + 0.1))
+            #expect(!controller.commandBar.isVisible)
+            sidebar.mouseDown(with: try pressBelowTheRows(controller, clicks: 2, at: start + 60))
+            #expect(controller.commandBar.isVisible && controller.commandBar.mode == .newTab)
+            controller.commandBar.dismiss()
+        }
+    }
+
+    // MARK: A pinned page that moves on in the background (specs/pinning.md)
+
+    /// pinning.md: "A pinned tab wanders off its address, or gets back to it, while you're on another tab → its row and
+    /// its × say so at once."
+    @Test func aPinsRowFollowsItsPageInTheBackground() async throws {
+        try await inWindow(["A", "B"], addressed: [1]) { controller, tabs in
+            let manager = controller.tabManager
+            manager.bookmarkTab(tabs[1], in: space)
+            let pin = try #require(tabs[1].bookmarkID)
+            await settle()
+            controller.sidebar.layoutSubtreeIfNeeded()
+            let row = try #require(controller.sidebar.list.row(forBookmark: pin) as? TabRowView)
+            #expect(!row.isAway && row.closeButton.toolTip == "Unload Page")
+            tabs[1].load(URL(string: "http://127.0.0.1:9/elsewhere")!)
+            await settle()
+            #expect(row.isAway && row.pinName == "B" && row.closeButton.toolTip == "Back to Pinned Page")
+            row.onClose?()
+            await settle()
+            #expect(!row.isAway && row.pinName == nil && row.closeButton.toolTip == "Unload Page")
+            #expect(manager.bookmarkTab(for: pin) === tabs[1] && manager.selectedTab === tabs[0])
+        }
+    }
+
+    /// The same for a later page of a pinned split.
+    @Test func aPinnedSplitsRowFollowsItsPagesInTheBackground() async throws {
+        try await inWindow(["A", "B", "C"], addressed: [1, 2]) { controller, tabs in
+            let manager = controller.tabManager
+            manager.makeGroup([tabs[1], tabs[2]], shape: TileShape(regions: [.left, .right]))
+            manager.bookmarkTab(tabs[1], in: space)
+            let pin = try #require(tabs[1].bookmarkID)
+            manager.select(tabs[0])
+            await settle()
+            // Side by side they loaded, and have landed on their pinned pages.
+            for page in tabs[1...] { page.landingUntil = nil }
+            controller.sidebar.layoutSubtreeIfNeeded()
+            let row = try #require(controller.sidebar.list.row(forBookmark: pin) as? TabRowView)
+            #expect(row.awayParts == [false, false])
+            tabs[2].load(URL(string: "http://127.0.0.1:9/elsewhere")!)
+            await settle()
+            #expect(row.awayParts == [false, true])
+            tabs[2].load(URL(string: "http://127.0.0.1:9/everyday/2")!)
+            await settle()
+            #expect(row.awayParts == [false, false])
+        }
+    }
+
+    /// pinning.md: "A site that sends a pinned page on as it loads → …": its row never says it wandered.
+    @Test func aPinSentOnAsItLoadsHasntWandered() async throws {
+        try await inWindow(["A"]) { controller, _ in
+            let manager = controller.tabManager
+            let pin = try #require(Library.shared.addBookmark(url: URL(string: "http://127.0.0.1:9/everyday/mail")!, title: "Mail", to: space)).id
+            let tab = Tab(url: nil, title: "Mail", spaceID: space)
+            manager.adoptBookmarkTab(tab, bookmarkID: pin)
+            controller.sidebar.list.reload(animated: false)
+            controller.sidebar.layoutSubtreeIfNeeded()
+            let row = try #require(controller.sidebar.list.row(forBookmark: pin) as? TabRowView)
+            #expect(row.tab === tab)
+            var wandered = false
+            let token = tab.changed.observe { _ in
+                Task {
+                    await settle()
+                    if row.isAway { wandered = true }
+                }
+            }
+            defer { token.cancel() }
+            tab.ensureWebView().loadHTMLString("<title>Mail</title><script>history.replaceState(null, '', '/inbox')</script>Mail",
+                                               baseURL: URL(string: "http://127.0.0.1:9/everyday/mail")!)
+            let loading = await until { tab.isLoading }
+            #expect(loading)
+            tab.settleLandingIfLoading()
+            let landed = await until(10) { !tab.isLoading && tab.pinnedLanding?.path == "/inbox" }
+            #expect(landed && tab.url?.path == "/inbox")
+            await settle()
+            #expect(!wandered && !row.isAway)
         }
     }
 
@@ -960,6 +1232,24 @@ import WebKit
             await expectRows(controller, ["*A", "D", "B", "C"])
             #expect(controller.tabManager.tabs(in: space).map(\.displayTitle) == ["A", "D", "B", "C"])
             await expectShown(tabs[0], in: controller, "after the drop")
+        }
+    }
+
+    /// Many picked rows dropped higher up: they land together in their order, one ⌘Z puts them back, and the sidebar is
+    /// redrawn a few times rather than once for each row.
+    @Test func draggingManyPickedRowsRedrawsTheSidebarAFewTimes() async throws {
+        let names = (0..<12).map { "T\($0)" }
+        try await inWindow(names) { controller, tabs in
+            controller.window?.orderBack(nil)
+            controller.window?.layoutIfNeeded()
+            let list = controller.sidebar.list, picked = Array(tabs[2...10])
+            list.mark(pages: picked)
+            var reloads = 0
+            try await drag(tabs[4], to: topOf(try shownRow(tabs[1], in: controller)), in: controller) { reloads = list.debugReloads }
+            #expect(list.debugReloads - reloads < picked.count, "\(list.debugReloads - reloads) redraws")
+            #expect(controller.tabManager.tabs(in: space).map(\.displayTitle) == ["T0"] + names[2...10] + ["T1", "T11"])
+            controller.sidebarUndo.undo()
+            #expect(controller.tabManager.tabs(in: space).map(\.displayTitle) == names)
         }
     }
 
@@ -1632,6 +1922,27 @@ import WebKit
         }
     }
 
+    /// A PDF opened from a page keeps the name its site gave it once it's all here, not the page's name or the site's.
+    @Test func aPDFOpenedFromAPageKeepsTheNameItsSiteGaveIt() async throws {
+        let pdf = SafePDFTests.pdf(title: nil)
+        let server = try LocalPageServer { _, path in
+            path.hasPrefix("/download")
+                ? LocalPageServer.Reply(headers: ["Content-Type": "application/pdf", "Content-Disposition": "inline; filename=\"Invoice.pdf\""], body: pdf)
+                : .html("<title>Orders</title><p>orders")
+        }
+        let base = try await server.start()
+        defer { server.stop() }
+        let orders = base.appendingPathComponent("orders"), file = base.appendingPathComponent("download")
+        try await pageWindow(orders) { _, tab in
+            #expect(await settled(tab, at: orders))
+            #expect(await until { tab.title == "Orders" })
+            tab.load(file, by: .you)
+            #expect(await settled(tab, at: file))
+            #expect(await until { tab.pdfViewer?.document != nil })
+            #expect(tab.displayTitle.hasPrefix("Invoice"), "\(tab.displayTitle)")
+        }
+    }
+
     /// Lets go of a swipe back on `page`, past the point it goes at.
     private func swipeBack(_ page: BrowserWebView) {
         let swipe = page.swipeNavigator, now = ProcessInfo.processInfo.systemUptime
@@ -1717,6 +2028,68 @@ import WebKit
             tab.load(plain, by: .you)
             #expect(await settled(tab, at: plain))
             #expect(await until { tab.displayTitle == "127.0.0.1" }, "named \(tab.displayTitle)")
+        }
+    }
+
+    /// history.md: a page, or a site's own route, left before its title settled is still listed by that title.
+    @Test func pagesLeftQuicklyKeepTheirTitlesInHistory() async throws {
+        let server = try namedPages()
+        let base = try await server.start()
+        defer { server.stop() }
+        try await pageWindow(base.appendingPathComponent("first")) { _, tab in
+            #expect(await until(10) { tab.title == "first" })
+            let page = try #require(tab.webView)
+            _ = try await page.evaluateJavaScript("location.href = '/second'; ''")
+            #expect(await until(10) { tab.title == "second" })
+            for route in ["third", "fourth"] {
+                _ = try await page.evaluateJavaScript("history.pushState(null, '', '/\(route)'); document.title = '\(route)'; ''")
+                #expect(await until { tab.title == route })
+            }
+            for name in ["first", "second", "third", "fourth"] {
+                let url = base.appendingPathComponent(name)
+                #expect(await until { tab.profile.history.item(for: url)?.entry.title == name }, "\(name)")
+            }
+        }
+    }
+
+    /// history.md: with the next address typed and still loading, a new title is the page's you see.
+    @Test func aTitleChangedWhileTheNextPageLoadsIsThePagesShown() async throws {
+        let server = try LocalPageServer { _, path in path.hasPrefix("/slow") ? nil : .html("<title>Inbox</title><p>inbox") }
+        let base = try await server.start()
+        defer { server.stop() }
+        let inbox = base.appendingPathComponent("inbox"), slow = base.appendingPathComponent("slow")
+        try await pageWindow(inbox) { _, tab in
+            #expect(await settled(tab, at: inbox))
+            #expect(await until { tab.title == "Inbox" })
+            tab.load(slow, by: .you)
+            #expect(tab.url == slow)
+            _ = try await tab.webView?.evaluateJavaScript("document.title = 'Inbox, 1 new'; ''")
+            #expect(await until { tab.profile.history.item(for: inbox)?.entry.title == "Inbox, 1 new" })
+        }
+    }
+
+    /// history.md: a page you've been to that fails to load, or whose error page you go back to, is still listed by its own title.
+    @Test func aPageThatFailsToLoadKeepsItsTitleInHistory() async throws {
+        let down = OSAllocatedUnfairLock(initialState: false)
+        let server = try LocalPageServer { _, path in
+            // A server error with nothing in it shows Zigzag's error page.
+            if path == "/first", down.withLock({ $0 }) { return .init(status: "503 Service Unavailable") }
+            return .html("<title>\(path.dropFirst())</title><p>\(path.dropFirst())")
+        }
+        let base = try await server.start()
+        defer { server.stop() }
+        let first = base.appendingPathComponent("first"), second = base.appendingPathComponent("second")
+        try await pageWindow(first) { _, tab in
+            #expect(await until(10) { tab.profile.history.item(for: first)?.entry.title == "first" })
+            down.withLock { $0 = true }
+            for back in [false, true] {
+                if back { tab.goBack() } else { tab.reload() }
+                #expect(await until(10) { tab.showsErrorDocument && !["", "first", "second"].contains(tab.title) }, "back: \(back)")
+                // The next page's title writes one still waiting.
+                tab.load(second, by: .you)
+                #expect(await until(10) { tab.title == "second" }, "back: \(back)")
+                #expect(tab.profile.history.item(for: first)?.entry.title == "first", "back: \(back)")
+            }
         }
     }
 
@@ -2629,6 +3002,53 @@ import WebKit
                 #expect(!controller.sidebar.address.readerButton.isSelected)
                 #expect(await screen(controller).page === tab)
             }
+        }
+    }
+
+    /// address-bar.md: Reader stays offered on a section of an article, back from it and as the page loads again; it follows
+    /// a site that changes pages without loading, Back and Forward too, and goes as the next page comes.
+    @Test func readerIsOfferedOnSectionsAndRoutes() async throws {
+        let paragraph = "<p>" + String(repeating: "Reading a long article about rivers and the towns along them, one sentence after another. ", count: 12) + "</p>"
+        let html = """
+        <title>Rivers</title><article><h1>Rivers</h1>\(String(repeating: paragraph, count: 3))<h2 id='towns'>Towns</h2></article>
+        <script>
+        const article = document.querySelector('article')
+        onpopstate = () => location.pathname == '/list' ? article.remove() : document.body.append(article)
+        function go(path) { history.pushState(null, '', path); onpopstate() }
+        </script>
+        """
+        // The next page says a few words and is never all here.
+        let next = LocalPageServer.Reply(body: Data(("<title>Next</title><p>next" + String(repeating: " ", count: 2000)).utf8), sendsOnly: 1000)
+        let server = try LocalPageServer { _, path in path == "/next" ? next : .html(html) }
+        let base = try await server.start()
+        defer { server.stop() }
+        try await pageWindow(base.appendingPathComponent("rivers")) { _, tab in
+            #expect(await until(10) { tab.isArticle })
+            let page = try #require(tab.webView)
+            var went = 0
+            let watch = tab.changed.observe { if $0 == .reader, !tab.isArticle { went += 1 } }
+            _ = try await page.evaluateJavaScript("location.hash = 'towns'; ''")
+            #expect(await until { tab.url?.fragment() == "towns" && tab.canGoBack })
+            tab.goBack()
+            #expect(await until { tab.url?.fragment() == nil })
+            // Longer than it waits to read the page again.
+            try await Task.sleep(for: .seconds(2))
+            #expect(tab.isArticle && went == 0, "still the article")
+            let commits = tab.documentCommits
+            tab.reload()
+            #expect(await until(10) { tab.documentCommits > commits && !page.isLoading })
+            #expect(tab.isArticle && went == 0, "the article loaded again")
+            watch.cancel()
+            _ = try await page.evaluateJavaScript("go('/list'); ''")
+            #expect(await until(10) { !tab.isArticle }, "a list isn't one")
+            _ = try await page.evaluateJavaScript("go('/lakes'); ''")
+            #expect(await until(10) { tab.isArticle }, "the next article")
+            tab.goBack()
+            #expect(await until(10) { !tab.isArticle }, "back at the list")
+            tab.goForward()
+            #expect(await until(10) { tab.isArticle }, "forward to the article")
+            tab.load(base.appendingPathComponent("next"), by: .you)
+            #expect(await until(10) { !tab.isArticle }, "the next page")
         }
     }
 

@@ -13,6 +13,12 @@ nonisolated struct BookmarkItem: Codable, Sendable, Equatable, Identifiable {
 
     var isFolder: Bool { children != nil }
 
+    /// Its name, or its host while it has none; its address when that has no host.
+    @MainActor var shownName: String {
+        guard title.isEmpty, let url else { return title }
+        return url.host().map { $0.withoutWWW } ?? CommandRanker.displayURL(url)
+    }
+
     static func page(_ url: URL, title: String) -> BookmarkItem { BookmarkItem(title: title, url: url) }
     static func folder(_ name: String) -> BookmarkItem { BookmarkItem(title: name, children: []) }
 }
@@ -277,5 +283,11 @@ nonisolated enum BookmarkAddress {
     static func canBookmark(_ url: URL?) -> Bool {
         guard let scheme = url?.scheme?.lowercased(), scheme == "http" || scheme == "https", url?.host()?.isEmpty == false else { return false }
         return true
+    }
+
+    /// The address a page is bookmarked at: a web file's own, not its viewer's. Nil for a page that can't be bookmarked.
+    static func bookmarked(_ page: URL?) -> URL? {
+        let url = FilePages.source(of: page) ?? page
+        return canBookmark(url) ? url : nil
     }
 }

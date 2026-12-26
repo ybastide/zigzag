@@ -3,18 +3,14 @@ import WebKit
 
 /// ⌘Z for everything you do in the sidebar. Each action registers its own inverse, and the inverse registers the redo.
 extension BrowserWindowController {
-    /// Routes ⌘Z: text fields keep their own undo; the page keeps it when you worked in it after the sidebar's last
-    /// change. A web app's own undo (Figma, Docs) never shows in an undo manager, so the times alone decide.
+    /// Routes ⌘Z: text fields keep their own undo; in a page, the last step goes, its typing or the sidebar's.
     func handleUndoKey(redo: Bool) -> Bool {
         let responder = window?.firstResponder
         if responder is NSText { return false }
-        guard redo ? sidebarUndo.canRedo : sidebarUndo.canUndo else { return false }
-        if responder is WKWebView, UndoClock.lastPageEdit > UndoClock.lastSidebarEdit { return false }
-        if let page = (responder as? NSView)?.undoManager, page !== sidebarUndo, redo ? page.canRedo : page.canUndo,
-           UndoClock.lastPageEdit > UndoClock.lastSidebarEdit {
-            return false
-        }
-        redo ? sidebarUndo.redo() : sidebarUndo.undo()
+        let page = responder.flatMap { sequence(first: $0, next: \.nextResponder).lazy.compactMap { $0 as? PageUndo }.first }
+        let undo = page?.undoSteps(redo: redo) ?? sidebarUndo
+        guard redo ? undo.canRedo : undo.canUndo else { return false }
+        redo ? undo.redo() : undo.undo()
         return true
     }
 
@@ -34,18 +30,21 @@ extension BrowserWindowController {
         registerLibraryUndo(name, restoring: before, redo: Library.shared.snapshot)
     }
 
-    /// For changes made step by step (the space editor): one ⌘Z back to `before`.
-    func recordLibraryUndo(_ name: String, before: Library.Snapshot) {
-        registerLibraryUndo(name, restoring: before, redo: Library.shared.snapshot)
+    /// For changes made step by step (the space editor): one ⌘Z back to `before`. `space`: the step is New Space's, to
+    /// go with it if it's called off.
+    func recordLibraryUndo(_ name: String, before: Library.Snapshot, of space: NewSpace? = nil) {
+        registerLibraryUndo(name, restoring: before, redo: Library.shared.snapshot, of: space)
     }
 
-    private func registerLibraryUndo(_ name: String, restoring before: Library.Snapshot, redo after: Library.Snapshot) {
-        sidebarUndo.registerUndo(withTarget: self) { controller in
+    private func registerLibraryUndo(_ name: String, restoring before: Library.Snapshot, redo after: Library.Snapshot, of space: NewSpace? = nil) {
+        let target: AnyObject = space ?? self
+        // The undo manager doesn't hold its target: the step itself holds `space`.
+        sidebarUndo.registerUndo(withTarget: target) { [weak self] _ in
             // Changed since (an import, another window): putting back the old copy would undo those too.
-            guard controller.libraryUnchanged(since: after) else { return }
+            guard let self, libraryUnchanged(since: after) else { return }
             Self.closeTabs(inSpacesGoneFrom: before)
-            Library.shared.restore(before)
-            controller.registerLibraryUndo(name, restoring: after, redo: before)
+            Library.shared.restore(before, undoing: after)
+            registerLibraryUndo(name, restoring: after, redo: before, of: space)
         }
         sidebarUndo.setActionName(name)
     }
@@ -62,8 +61,13 @@ extension BrowserWindowController {
     /// Whether the library is still as a change left it; if not, says why ⌘Z did nothing.
     func libraryUnchanged(since snapshot: Library.Snapshot) -> Bool {
         guard Library.shared.snapshot != snapshot else { return true }
-        Toast.show(String(localized: "Can’t undo: spaces or pinned tabs have changed since then", comment: "Toast when ⌘Z can't take back a change because the sidebar changed since."), symbol: "arrow.uturn.backward", duration: 2.5, in: self)
+        sayLibraryChanged()
         return false
+    }
+
+    /// Why ⌘Z did nothing: the library changed since.
+    func sayLibraryChanged() {
+        Toast.show(String(localized: "Can’t undo: spaces or pinned tabs have changed since then", comment: "Toast when ⌘Z can't take back a change because the sidebar changed since."), symbol: "arrow.uturn.backward", duration: 2.5, in: self)
     }
 
     /// Runs a change to tabs, pinned pages or favorites. ⌘Z puts the library and this window's tabs back exactly as
@@ -86,7 +90,7 @@ extension BrowserWindowController {
                                   after: (library: Library.Snapshot, tabs: TabManager.Arrangement), _ change: @escaping () -> Void) {
         sidebarUndo.registerUndo(withTarget: self) { controller in
             guard controller.libraryUnchanged(since: after.library), controller.tabsUnchanged(since: after.tabs) else { return }
-            Library.shared.restore(before.library)
+            Library.shared.restore(before.library, undoing: after.library)
             controller.tabManager.restore(before.tabs, undoing: after.tabs)
             // As ⌘Z left things: a page it opened again is a new tab.
             let restored = (library: Library.shared.snapshot, tabs: controller.tabManager.arrangement)
@@ -98,9 +102,9 @@ extension BrowserWindowController {
                     controller.pageChange(name, change)
                     return
                 }
-                Library.shared.restore(after.library)
+                Library.shared.restore(after.library, undoing: before.library)
                 controller.tabManager.redo(after.tabs, undoing: restored.tabs)
-                controller.registerPageUndo(name, before: before, after: (Library.shared.snapshot, after.tabs), change)
+                controller.registerPageUndo(name, before: before, after: after, change)
             }
             controller.sidebarUndo.setActionName(name)
         }
@@ -129,8 +133,30 @@ extension BrowserWindowController {
     /// Whether this window's tabs are still as a change left them; if not, says why ⌘Z did nothing.
     private func tabsUnchanged(since arrangement: TabManager.Arrangement) -> Bool {
         guard !tabManager.isUnchanged(since: arrangement) else { return true }
-        Toast.show(String(localized: "Can’t undo: tabs have changed since then", comment: "Toast when ⌘Z can't take back a change because the tabs changed since."), symbol: "arrow.uturn.backward", duration: 2.5, in: self)
+        sayTabsChanged()
         return false
+    }
+
+    /// Why ⌘Z or a toast's Undo did nothing: the tabs changed since.
+    func sayTabsChanged() {
+        Toast.show(String(localized: "Can’t undo: tabs have changed since then", comment: "Toast when ⌘Z can't take back a change because the tabs changed since."), symbol: "arrow.uturn.backward", duration: 2.5, in: self)
+    }
+
+    /// The Undo button of a toast that says what the change named `name` just did. It takes back that change alone: never
+    /// an older one of the same name, nor what was done since, and then it says so with `changed`. Nil if nothing was
+    /// recorded to take back.
+    func undoButton(for name: String, changed: @escaping (BrowserWindowController) -> Void = { $0.sayTabsChanged() }) -> (title: String, run: () -> Void)? {
+        let undo = sidebarUndo, step = undo.newest
+        guard undo.newestName == name else { return nil }
+        return (String(localized: "Undo", comment: "Button in a toast: takes back what was just done."), { [weak self] in
+            guard let self else { return }
+            if undo.canUndo, undo.step(redo: false) == step {
+                undo.undo()
+            } else if undo.step(redo: true) != step {
+                // Not one ⌘Z took back already.
+                changed(self)
+            }
+        })
     }
 
     // MARK: Split view
@@ -164,11 +190,17 @@ extension BrowserWindowController {
     /// (`TabManager.middleDrop`): the two side by side, or the page joins the split there. One ⌘Z.
     func dropOnMiddle(_ page: TabManager.RowPage, onto target: TabManager.RowPage, at spot: TabManager.DropSpot, aside before: Bool = false) {
         guard tabManager.middleDrop(page, onto: target, at: spot) != nil else { return }
-        askCrossing(tabManager.liveTab(of: page).map { [$0] } ?? [], to: tabManager.space(of: target)) { [weak self] in
+        askCrossing(loadedAlone(page, asTab: tabManager.resolved(target).isTab), to: tabManager.space(of: target)) { [weak self] in
             self?.pageChange(String(localized: "Split View", comment: "Undo action name, shown in the Edit menu as Undo Split View.")) {
                 self?.tabManager.dropOnMiddle(page, onto: target, at: spot, aside: before)
             }
         }
+    }
+
+    /// The loaded pages that move with the page without the rest of its split (`TabManager.loadedKept`).
+    private func loadedAlone(_ page: TabManager.RowPage, asTab: Bool) -> [Tab] {
+        if case .pinned(let id) = tabManager.resolved(page) { return tabManager.loadedKept([id], asTab: asTab) }
+        return tabManager.liveTab(of: page).map { [$0] } ?? []
     }
 
     /// Asks before loaded pages go to a space on another profile (`confirmProfileCrossing`), then runs `change`. Every
@@ -216,6 +248,14 @@ extension BrowserWindowController {
         registerRearrangeUndo(from: after, to: before, name: Self.orientationTitle(vertical: before.vertical))
     }
 
+    /// The two pages of `tab`'s split trade places; one ⌘Z puts them back, and the steps before it still find the split.
+    func swapSplitWithUndo(_ tab: Tab) {
+        guard let before = tabManager.split(for: tab) else { return }
+        tabManager.swapSplit(for: tab)
+        guard let after = tabManager.split(for: tab), after != before else { return }
+        registerRearrangeUndo(from: after, to: before, name: PaneHeaderView.swapTitle(vertical: before.vertical))
+    }
+
     /// What turning a split of two does next: the menu bar's item, and the change's name in Edit › Undo.
     static func orientationTitle(vertical: Bool) -> String {
         vertical ? String(localized: "Side by Side", comment: "Menu bar item: lays the split view's two pages side by side.")
@@ -233,7 +273,7 @@ extension BrowserWindowController {
         sidebarUndo.registerUndo(withTarget: self) { controller in
             // The group changed since (a pane closed, another came in): nothing to put back.
             guard controller.tabManager.rearrange(now, to: target) else {
-                Toast.show(String(localized: "Can’t undo: tabs have changed since then", comment: "Toast when ⌘Z can't take back a change because the tabs changed since."), symbol: "arrow.uturn.backward", duration: 2.5, in: controller)
+                controller.sayTabsChanged()
                 return
             }
             controller.registerRearrangeUndo(from: target, to: now, name: name)
@@ -248,10 +288,11 @@ extension BrowserWindowController {
     /// to that window as a tab moved there does (#167), whose ⌘Z sends it back; ⌘Z here then puts it back in the group.
     /// A pinned page or favorite leaves its kept split and lands as its own row would: pinned there, or a tab among
     /// the tabs.
-    func movePaneToList(_ tab: Tab, of target: BrowserWindowController, at place: (section: SidebarListView.Section, index: Int, folder: UUID?)) {
+    func movePaneToList(_ tab: Tab, of target: BrowserWindowController, at place: (section: SidebarListView.Section, index: Int, folder: UUID?),
+                        joining group: UUID? = nil) {
         guard canMovePane(tab, toListOf: target) else { return }
         guard target !== self else {
-            pullOut(.tab(tab.id), toListAt: place)
+            pullOut(.tab(tab.id), toListAt: place, joining: group)
             return
         }
         guard !tabManager.isPrivate, !target.tabManager.isPrivate else { return }
@@ -259,7 +300,7 @@ extension BrowserWindowController {
         target.confirmProfileCrossing([tab], to: target.tabManager.currentSpaceID) { [weak self, weak target] in
             guard let self, let target else { return }
             self.leaveSplit(.tab(tab.id))
-            self.move([tab], to: target, at: place.index)
+            self.move([tab], to: target, at: place.index, joining: group)
         }
     }
 
@@ -272,16 +313,16 @@ extension BrowserWindowController {
     }
 
     /// One page pulled out of its split or group: the rest close up as Remove from Split View leaves them, and
-    /// `land` puts the page, an item on its own now, where it was let go, in `space`. One ⌘Z.
-    func pullOut(_ page: TabManager.RowPage, to space: UUID?, then land: @escaping (TabManager.RowPage) -> Void) {
+    /// `land` puts the page, an item on its own now, where it was let go, in `space`. `asTab`: a favorite is a tab
+    /// there. One ⌘Z.
+    func pullOut(_ page: TabManager.RowPage, to space: UUID?, asTab: Bool = false, then land: @escaping (TabManager.RowPage) -> Void) {
         let page = tabManager.resolved(page)
         guard canPullOut(page) else { return }
-        askCrossing(tabManager.liveTab(of: page).map { [$0] } ?? [], to: space) { [weak self] in
+        askCrossing(loadedAlone(page, asTab: asTab), to: space) { [weak self] in
             self?.pageChange(Self.moveTabName) {
                 guard let tabManager = self?.tabManager else { return }
                 // Pulled off the screen, the rest of its group stays there.
-                let shown = tabManager.selectedTab.map(tabManager.panes(of:)) ?? []
-                let onScreen = tabManager.liveTab(of: page).map { live in shown.contains { $0 === live } } ?? false
+                let onScreen = tabManager.isOnScreen(page)
                 if let rest = tabManager.leaveSplit(page), onScreen { tabManager.select(rest) }
                 land(page)
             }
@@ -289,12 +330,13 @@ extension BrowserWindowController {
     }
 
     /// A page pulled out and let go on this window's list, at a place counted with the page still where it was: a
-    /// row of its own there, pinned among the pinned pages or a tab among the tabs.
-    func pullOut(_ page: TabManager.RowPage, toListAt place: (section: SidebarListView.Section, index: Int, folder: UUID?)) {
+    /// row of its own there, pinned among the pinned pages or a tab among the tabs, in the `group` the line was set in to.
+    func pullOut(_ page: TabManager.RowPage, toListAt place: (section: SidebarListView.Section, index: Int, folder: UUID?),
+                 joining group: UUID? = nil) {
         let space = tabManager.currentSpaceID
         // The list counted a pinned page where it sat in its split; once out, the place after it is one less.
         let was: Int? = if case .pinned(let id) = tabManager.resolved(page) { Library.shared.bookmarks(in: space).firstIndex { $0.id == id } } else { nil }
-        pullOut(page, to: space) { [self] page in
+        pullOut(page, to: space, asTab: place.section == .tabs) { [self] page in
             switch place.section {
             case .bookmarks:
                 let index = was.map { place.index > $0 ? place.index - 1 : place.index } ?? place.index
@@ -304,7 +346,7 @@ extension BrowserWindowController {
                 // A tab's place was counted with it still in the list; a move counts without.
                 if case .tab(let id) = page, let tab = tabManager.tab(with: id), tab.spaceID == space,
                    let at = tabManager.tabs(in: space).firstIndex(where: { $0 === tab }), at < index { index -= 1 }
-                move(page, to: .tabs, at: TabManager.ItemLanding(space: space, index: index))
+                move(page, to: .tabs, at: TabManager.ItemLanding(space: space, index: index, grouping: group.map { .into($0) } ?? .fit))
             }
         }
     }
@@ -316,7 +358,21 @@ extension BrowserWindowController {
         openInNewWindow(.tab(tab.id), alone: true, at: screenPoint)
     }
 
-    // MARK: Icons
+    // MARK: Names and icons
+
+    /// A tab's own name (nil: its page's title again). ⌘Z finds the tab by its id, closed and reopened since or not.
+    func renameWithUndo(_ tab: Tab, to name: String?) {
+        let before = tab.customTitle
+        // Closed while its name was typed: a step here would sit on top of the one that brings it back.
+        guard before != name, !tab.isClosed else { return }
+        tab.customTitle = name
+        let id = tab.id
+        sidebarUndo.registerUndo(withTarget: self) { controller in
+            guard let tab = controller.tabManager.tabNow(id) else { return }
+            controller.renameWithUndo(tab, to: before)
+        }
+        sidebarUndo.setActionName(String(localized: "Rename Tab", comment: "Undo action name, shown in the Edit menu as Undo Rename Tab."))
+    }
 
     /// A tab's own icon (nil: its site's again). ⌘Z finds the tab by its id, so a tab closed since is left alone.
     func setIconWithUndo(_ icon: String?, for tab: Tab) {
@@ -346,14 +402,19 @@ extension BrowserWindowController {
     /// An item, its split or group whole, to a place (`folder`: which one, for `.folder`) or to another spot in the
     /// place it's in. The one move behind the menus, the keys and every drop: `landing` is where a drop put it, nil
     /// for a menu's item. One ⌘Z.
-    func move(_ page: TabManager.RowPage, to place: TabManager.ItemPlace, folder: UUID? = nil, at landing: TabManager.ItemLanding? = nil) {
+    /// `done` runs once it has moved, not when the question was turned down.
+    func move(_ page: TabManager.RowPage, to place: TabManager.ItemPlace, folder: UUID? = nil, at landing: TabManager.ItemLanding? = nil,
+              then done: (() -> Void)? = nil) {
         guard let from = tabManager.place(of: page), from != place || place == .folder || landing != nil else { return }
         // Kept pages are every window's: a private one only moves its tabs among themselves.
         guard !tabManager.isPrivate || (from == .tabs && place == .tabs) else { return }
         let at = landing ?? TabManager.ItemLanding()
         // Favorites are the profile's you're in; anything else stays in the item's own space unless it's let go in another.
         let space = at.space ?? (place == .favorites || from == .favorites ? tabManager.currentSpaceID : tabManager.space(of: page))
-        askCrossing(tabManager.loadedPages(of: page, alone: at.alone), to: space) { [weak self] in self?.moveNow(page, from: from, to: place, folder: folder, at) }
+        askCrossing(tabManager.loadedPages(of: page, alone: at.alone, asTab: place == .tabs), to: space) { [weak self] in
+            self?.moveNow(page, from: from, to: place, folder: folder, at)
+            done?()
+        }
     }
 
     private func moveNow(_ page: TabManager.RowPage, from: TabManager.ItemPlace, to place: TabManager.ItemPlace, folder: UUID?, _ at: TabManager.ItemLanding) {
@@ -466,12 +527,14 @@ extension BrowserWindowController {
 
     // MARK: One item, by its page
 
-    /// One page out of its split or group; the rest stay together where they are, and a tab's stay on screen.
+    /// One page out of its split or group; the rest stay together where they are, and a tab's stay on screen if they
+    /// were there.
     func leaveSplit(_ page: TabManager.RowPage) {
         let page = tabManager.resolved(page)
         guard page.isTab || !tabManager.isPrivate else { return }
         pageChange(String(localized: "Separate Tabs", comment: "Undo action name, shown in the Edit menu as Undo Separate Tabs.")) { [tabManager] in
-            if let rest = tabManager.leaveSplit(page), page.isTab { tabManager.select(rest) }
+            let onScreen = page.isTab && tabManager.isOnScreen(page)
+            if let rest = tabManager.leaveSplit(page), onScreen { tabManager.select(rest) }
         }
     }
 
@@ -502,7 +565,11 @@ extension BrowserWindowController {
         if picked.count > 1 { movePickedSidebarSet(picked, to: spaceID); return }
         switch tabManager.resolved(page) {
         case .tab(let id): if let tab = tabManager.tab(with: id) { moveToSpaceWithToast(tab, spaceID: spaceID) }
-        case .pinned: move(page, to: .pinned, at: TabManager.ItemLanding(space: spaceID))
+        case .pinned(let id):
+            let name = Library.shared.space(spaceID)?.name ?? ""
+            move(page, to: .pinned, at: TabManager.ItemLanding(space: spaceID)) { [weak self] in
+                self?.toastMoved([.bookmark(id)], to: spaceID, name: name)
+            }
         }
     }
 
@@ -611,23 +678,38 @@ extension BrowserWindowController {
 
     // MARK: Spaces
 
-    /// Deletes a space; ⌘Z brings back the space, its bookmarks and its tabs, history and all.
-    func removeSpaceWithUndo(_ id: UUID) {
+    /// Deletes a space; ⌘Z brings back the space, its bookmarks and its tabs, history and all. Pages in it with changes
+    /// they may lose ask first, in every window, unless `asking` is false (they already did); Stay on one keeps the
+    /// space. `done` runs once it's gone.
+    func removeSpaceWithUndo(_ id: UUID, asking: Bool = true, then done: (() -> Void)? = nil) {
+        // Asked for twice while a page decided, it went the first time.
         guard Library.shared.yourSpaces.count > 1, let index = Library.shared.index(of: id), let space = Library.shared.space(id) else { return }
+        /// The space's pages open in a window: pinned ones, then its tabs.
+        func open(in window: BrowserWindowController) -> [Tab] {
+            space.bookmarks.compactMap { window.tabManager.bookmarkTab(for: $0.id) } + window.tabManager.tabs(in: id)
+        }
+        let windows = WindowManager.shared.controllers.contains { $0 === self } ? WindowManager.shared.controllers : [self] + WindowManager.shared.controllers
+        if asking {
+            // Windows sharing tabs show the same ones: each asks once.
+            var asked = Set<ObjectIdentifier>()
+            let pages = windows.flatMap(open).filter { asked.insert(ObjectIdentifier($0)).inserted }
+            askToLeave(pages) { [weak self] in self?.removeSpaceWithUndo(id, asking: false, then: done) }
+            return
+        }
         struct Closed {
             weak var window: BrowserWindowController?
             let isPrivate: Bool
-            let selected: UUID?
-            let tabs: [(id: UUID, url: URL?, title: String)]
+            let tabs: [(id: UUID, url: URL?, title: String, isPinned: Bool)]
         }
-        // The space's tabs in every window close first, as closed tabs, so ⌘Z can reopen each where it was.
-        let closed = WindowManager.shared.controllers.map { window in
-            let list = window.tabManager.tabs(in: id)
-            let info = Dictionary(uniqueKeysWithValues: list.map { ($0.id, (url: $0.url, title: $0.displayTitle)) })
-            let selected = window.tabManager.selectedTab(in: id)?.id
+        // Read before any closes: with shared tabs, the first window's closing takes them from the others too.
+        let selected = tabManager.selectedTab(in: id)?.id
+        // The space's pages in every window close first, as closed tabs, so ⌘Z can reopen each where it was.
+        let closed = windows.map { window in
+            let list = open(in: window)
+            let info = Dictionary(list.map { ($0.id, (url: $0.url, title: $0.displayTitle, isPinned: $0.bookmarkID != nil)) }, uniquingKeysWith: { first, _ in first })
             let order = window.tabManager.close(list)
-            return Closed(window: window, isPrivate: window.tabManager.isPrivate, selected: selected,
-                          tabs: order.compactMap { tabID in info[tabID].map { (id: tabID, url: $0.url, title: $0.title) } })
+            return Closed(window: window, isPrivate: window.tabManager.isPrivate,
+                          tabs: order.compactMap { tabID in info[tabID].map { (id: tabID, url: $0.url, title: $0.title, isPinned: $0.isPinned) } })
         }
         let routes = Library.shared.siteRoutes.enumerated().filter { $0.element.spaceID == id }
         Library.shared.removeSpace(id)
@@ -645,11 +727,14 @@ extension BrowserWindowController {
                 } else {
                     continue
                 }
-                for tab in entry.tabs.reversed() {
-                    // Too long ago to still be among the closed tabs: back as a fresh one.
-                    let reopened = target.tabManager.reopenClosedTab(tab.id, select: false)
-                        ?? target.tabManager.newTab(url: tab.url, spaceID: id, select: false, title: tab.title)
-                    if target === controller, tab.id == entry.selected { shown = reopened }
+                target.tabManager.together {
+                    for tab in entry.tabs.reversed() {
+                        // Too long ago to still be among the closed tabs: back as a fresh one. A pinned page is there
+                        // with the space, closed.
+                        let reopened = target.tabManager.reopenClosedTab(tab.id, select: false)
+                            ?? (tab.isPinned ? nil : target.tabManager.newTab(url: tab.url, spaceID: id, select: false, title: tab.title))
+                        if tab.id == selected { shown = reopened.flatMap { controller.tabManager.tab(with: $0.id) } }
+                    }
                 }
             }
             if let shown { controller.tabManager.select(shown) } else { controller.tabManager.switchToSpace(id) }
@@ -657,6 +742,39 @@ extension BrowserWindowController {
             controller.sidebarUndo.setActionName(String(localized: "Delete Space", comment: "Undo action name, shown in the Edit menu as Undo Delete Space."))
         }
         sidebarUndo.setActionName(String(localized: "Delete Space", comment: "Undo action name, shown in the Edit menu as Undo Delete Space."))
+        done?()
+    }
+}
+
+/// A space just made with New Space, still being named: Esc calls it off.
+@MainActor
+final class NewSpace {
+    let space: SpaceInfo
+    /// The profile made with it, when Settings › Spaces gives new spaces one of their own (#291).
+    let ownProfile: UUID?
+    private weak var window: BrowserWindowController?
+
+    /// On `profile`, or its own. `window`: whose ⌘Z takes it away.
+    init(on profile: UUID, undoneIn window: BrowserWindowController?) {
+        let before = Library.shared.snapshot, own = Library.newSpacesGetOwnProfile
+        space = Library.shared.addSpace(profile: profile, ownProfile: own)
+        ownProfile = own ? Library.shared.profileID(ofSpace: space.id) : nil
+        self.window = window
+        window?.recordLibraryUndo(String(localized: "New Space", comment: "Undo action name, shown in the Edit menu as Undo New Space."), before: before, of: self)
+    }
+
+    /// Takes the space away, with its ⌘Z step and the profile made for it; the guide still asks for one. `goingBack`
+    /// runs while it's still there.
+    func callOff(goingBack: () -> Void = {}) {
+        guard Library.shared.space(space.id) != nil else { return }
+        Tutorial.undo("space")
+        goingBack()
+        window?.sidebarUndo.removeAllActions(withTarget: self)
+        Library.shared.takeBackSpace(space.id)
+        // Remove the profile made for it too, unless another space uses it.
+        if let ownProfile, ownProfile != Profile.defaultID, Library.shared.spaces(in: ownProfile).isEmpty {
+            Task { await Profiles.shared.remove(ownProfile) }
+        }
     }
 }
 
@@ -664,11 +782,11 @@ extension BrowserWindowController {
 @MainActor
 extension BrowserWindowController {
     /// Takes pages out of History (`HistoryStore.remove`); ⌘Z puts back everything it took, ⇧⌘Z takes it out again.
-    /// Open History pages show each undo and redo; a History page making the change itself has already shown it,
-    /// so only a change from elsewhere (`refresh`) redraws them.
-    func historyChange(_ name: String, refresh: Bool = true, _ take: @escaping () -> HistoryRemoval) {
+    /// Open History pages show it, and each undo and redo; the one making the change itself (`page`) has shown it
+    /// already.
+    func historyChange(_ name: String, shownBy page: WKWebView? = nil, _ take: @escaping () -> HistoryRemoval) {
         let removal = take()
-        if refresh { HistoryPage.refreshOpenPages() }
+        HistoryPage.refreshOpenPages(except: page)
         guard !removal.isEmpty else { return }
         sidebarUndo.registerUndo(withTarget: self) { controller in
             // Back into the profile it came from; one removed since has nowhere to put it.
@@ -687,34 +805,98 @@ extension BrowserWindowController {
     }
 }
 
-enum UndoClock {
-    static var lastSidebarEdit = Date.distantPast
-    /// Set by typing into a page or clicking in one (see BrowserWindow.sendEvent).
-    static var lastPageEdit = Date.distantPast
-    private static var token: NSObjectProtocol?
+/// A page in a window, or the view that holds it. What you type there has undo steps of its own: ⌘Z never reaches typing
+/// in a page you can't see, and a page's own undo never reaches the sidebar's steps.
+@MainActor protocol PageUndo: NSView {
+    var typingUndo: WindowUndoManager { get }
+}
 
-    static func start() {
-        guard token == nil else { return }
-        token = NotificationCenter.default.addObserver(forName: .NSUndoManagerDidCloseUndoGroup, object: nil, queue: .main) { note in
-            let source = (note.object as AnyObject?).map(ObjectIdentifier.init)
-            MainActor.assumeIsolated {
-                if WindowManager.shared.controllers.contains(where: { ObjectIdentifier($0.sidebarUndo) == source }) { lastSidebarEdit = Date() }
-            }
+extension PageUndo {
+    /// Where Undo or Redo is taken from here: the page's typing or the window's own steps, whichever came last.
+    func undoSteps(redo: Bool) -> UndoManager {
+        guard let window = window?.undoManager, window !== typingUndo else { return typingUndo }
+        guard redo ? typingUndo.canRedo : typingUndo.canUndo else {
+            // Typing since leaves nothing of the window's to redo, as in one list.
+            guard redo, let steps = window as? WindowUndoManager, steps.turn(redo: true) < typingUndo.newest else { return window }
+            return typingUndo
         }
+        guard redo ? window.canRedo : window.canUndo, let steps = window as? WindowUndoManager else { return typingUndo }
+        return typingUndo.turn(redo: redo) > steps.turn(redo: redo) ? typingUndo : window
+    }
+
+    func takeUndoStep(redo: Bool) {
+        let steps = undoSteps(redo: redo)
+        redo ? steps.redo() : steps.undo()
+    }
+
+    /// Edit › Undo and Redo, named after the step they take. Nil for any other item.
+    func offersUndo(_ item: any NSValidatedUserInterfaceItem) -> Bool? {
+        let redo = item.action == #selector(BrowserWebView.redo(_:))
+        guard redo || item.action == #selector(BrowserWebView.undo(_:)) else { return nil }
+        let steps = undoSteps(redo: redo)
+        (item as? NSMenuItem)?.title = redo ? steps.redoMenuItemTitle : steps.undoMenuItemTitle
+        return redo ? steps.canRedo : steps.canUndo
     }
 }
 
-/// The window's undo manager, shared with page text editing, and each field's own. Undo or redo while a group is still
-/// open inside another raises in AppKit, which quit Zigzag on ⌘Z; then the step is skipped and noted instead.
+/// The undo manager of a window, a page's typing and a field. Undo or redo while a group is still open inside another
+/// raises in AppKit, which quit Zigzag on ⌘Z; then the step is skipped and noted instead.
 final class WindowUndoManager: UndoManager {
+    private static var turns = 0
+    private static let turnKey = UserInfoKey(rawValue: "turn")
+    private static let stepKey = UserInfoKey(rawValue: "step")
+    /// The turn of the last new step, not one undone or redone, and its name.
+    private(set) var newest = 0
+    private(set) var newestName = ""
+    /// The step being undone or redone: the one that takes its place is still the same change.
+    private var replayed: Int?
+
+    /// Every step is named as it's made: then it gets its turn among all steps (`PageUndo`).
+    override func setActionName(_ name: String) {
+        super.setActionName(name)
+        Self.turns += 1
+        setActionUserInfoValue(Self.turns, forKey: Self.turnKey)
+        let isNew = !isUndoing && !isRedoing
+        setActionUserInfoValue(isNew ? Self.turns : replayed ?? Self.turns, forKey: Self.stepKey)
+        if isNew { (newest, newestName) = (Self.turns, name) }
+    }
+
+    /// The turn of the step Undo or Redo takes next; 0 if none.
+    func turn(redo: Bool) -> Int { value(of: Self.turnKey, redo: redo) }
+
+    /// The turn the step Undo or Redo takes next was first made at, however often it was undone and redone since; 0 if none.
+    func step(redo: Bool) -> Int { value(of: Self.stepKey, redo: redo) }
+
+    private func value(of key: UserInfoKey, redo: Bool) -> Int {
+        (redo ? redoActionUserInfoValue(forKey: key) : undoActionUserInfoValue(forKey: key)) as? Int ?? 0
+    }
+
+    private var keepsSteps = false
+
+    /// WebKit drops a page's steps as its view changes windows, as when you leave its tab, taking them for the
+    /// window's. Here they're the page's own, so a view's move keeps them.
+    func keepingSteps(_ move: () -> Void) {
+        keepsSteps = true
+        move()
+        keepsSteps = false
+    }
+
+    override func removeAllActions(withTarget target: Any) {
+        if !keepsSteps { super.removeAllActions(withTarget: target) }
+    }
+
     override func undo() {
         guard groupingLevel <= 1 else { skipped("Undo"); return }
+        replayed = step(redo: false)
+        defer { replayed = nil }
         guarded("Undo") { super.undo() }
     }
 
     override func redo() {
         guard groupingLevel == 0 || (groupingLevel == 1 && groupsByEvent) else { skipped("Redo"); return }
         if groupingLevel == 1 { endUndoGrouping() }
+        replayed = step(redo: true)
+        defer { replayed = nil }
         guarded("Redo") { super.redo() }
     }
 

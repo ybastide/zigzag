@@ -92,6 +92,10 @@ final class PagePicture {
         layout(size: layer.bounds.size)
     }
 
+    /// Holds no page's picture, until it's next shown one.
+    func clear() { Tokens.Motion.withoutAnimation { images.forEach { $0.contents = nil } } }
+    var holdsPictures: Bool { images.contains { $0.contents != nil } }
+
     /// Sizes the picture and places the pages in it.
     func layout(size: CGSize) {
         Tokens.Motion.withoutAnimation {
@@ -601,8 +605,8 @@ final class TabThumbnailView: InteractiveView {
         let total = iconSize + Tokens.Space.x2 + ink + speaker
         let x = area.minX + max(Tokens.Space.x1, (area.width - total) / 2)
         icon.frame = NSRect(x: x, y: area.minY + (area.height - iconSize) / 2, width: iconSize, height: iconSize)
-        let h = title.lineHeight, textX = icon.frame.maxX + Tokens.Space.x2
-        title.frame = NSRect(x: textX - Label.inset, y: area.minY + (area.height - h) / 2, width: ink + Label.inset * 2, height: h)
+        let textX = icon.frame.maxX + Tokens.Space.x2
+        title.frame = NSRect(x: textX - Label.inset, y: area.minY + title.centeredY(in: area.height), width: ink + Label.inset * 2, height: title.lineHeight)
         if audio {
             let size = Tokens.Metric.compactIconButton
             audioButton.frame = NSRect(x: textX + ink + Tokens.Space.x1, y: area.minY + (area.height - size) / 2, width: size, height: size)
@@ -691,7 +695,17 @@ final class TabSwitcher {
 
     /// Settings › Tabs › ⌃Tab switches to: recent tabs (Arc's default, this switcher), the recent tabs of the space
     /// in front only (#746), or the next row in the sidebar.
-    enum Order: String, CaseIterable { case recent, recentInSpace, sidebar }
+    enum Order: String, CaseIterable {
+        case recent, recentInSpace, sidebar
+
+        var title: String {
+            switch self {
+            case .recent: String(localized: "Recent Tabs", comment: "A choice for “⌃Tab switches to” in Settings › Tabs: Control-Tab shows the tabs you used last, most recent first.")
+            case .recentInSpace: String(localized: "Recent Tabs in This Space", comment: "A choice for “⌃Tab switches to” in Settings › Tabs: Control-Tab shows the tabs you used last in the space in front, most recent first.")
+            case .sidebar: String(localized: "Next Tab in the Sidebar", comment: "A choice for “⌃Tab switches to” in Settings › Tabs: Control-Tab goes to the tab below in the sidebar, as in Chrome.")
+            }
+        }
+    }
     static let orderKey = "ControlTabOrder"
     static var order: Order {
         get { UserDefaults.standard.string(forKey: orderKey).flatMap(Order.init(rawValue:)) ?? .recent }
@@ -772,10 +786,14 @@ final class TabSwitcher {
             }
         }.prefix(9))
         guard tabs.count > 1 else { return }
+        // One at a time: the space list goes, and an open command bar, the keyboard back with the page.
+        controller.spaceSwitcher.close()
+        if controller.commandBar.isVisible { controller.commandBar.dismiss() }
         controller.tabManager.selectedTab?.captureSnapshot()
         isActive = true
         SystemKeys.holdBack(true)
-        index = backwards ? tabs.count - 1 : 1
+        // In an empty space the first card is the tab you were on last.
+        index = backwards ? tabs.count - 1 : controller.tabManager.selectedTab == nil ? 0 : 1
         // A quick Control+Tab switches without flashing any UI, like Command+Tab.
         let work = DispatchWorkItem { [weak self] in MainActor.assumeIsolated { self?.show() } }
         showWork = work
@@ -785,6 +803,8 @@ final class TabSwitcher {
     private func show() {
         guard isActive, let controller else { return }
         shown = true
+        // A window of its own, it would cover the cards.
+        controller.linkPreview?.dismiss()
         thumbs.forEach { $0.removeFromSuperview() }
         let card = controller.root.cardFrame
         let aspect = min(max(card.height / max(card.width, 1), 0.5), 0.8)
@@ -838,6 +858,8 @@ final class TabSwitcher {
 
     private func updateSelection() {
         for (i, thumb) in thumbs.enumerated() { thumb.isSelected = i == index }
+        // The keyboard stays with the page, so VoiceOver has to be told.
+        if shown, thumbs.indices.contains(index) { Announcement.post(thumbs[index].accessibilityLabel() ?? "", priority: .high) }
     }
 
     private func commit() {
@@ -845,7 +867,10 @@ final class TabSwitcher {
         let target = tabs.indices.contains(index) ? tabs[index] : nil
         finish()
         // Closed while the switcher was up: nothing to switch to.
-        if let target, let manager = controller?.tabManager, manager.tab(with: target.id) === target { manager.select(target) }
+        if let target, let controller, controller.tabManager.tab(with: target.id) === target {
+            controller.tabManager.select(target)
+            controller.leaveOverview()
+        }
     }
 
     private func cancel() { finish() }

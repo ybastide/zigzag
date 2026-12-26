@@ -102,7 +102,7 @@ ospito sono il feed degli aggiornamenti e una breve lista di correzioni per il b
 | **Download** | Invia i file di un certo tipo in una cartella dedicata, oppure apri quelli sicuri come i PDF una volta salvati. Le regole trasferiscono un link o un download a un’app, a uno script o a un gestore di download come aria2, chiedendo prima a te. Vedi [docs/download-rules.md](../../../docs/download-rules.md). |
 | **Automazione** | AppleScript, Comandi rapidi e `osascript` possono elencare e aprire pannelli e leggere pagine, scritti nel modo in cui li accettano Safari e Chrome. Vedi [docs/automation.md](../../../docs/automation.md). |
 | **App IA** | Disattivato finché non lo attivi: le app IA sul tuo Mac possono usare i tuoi pannelli tramite MCP, mai le finestre private né le password. Vedi [docs/automation.md](../../../docs/automation.md#ai-apps-mcp). |
-| **I tuoi dati** | File › Esporta i tuoi dati… salva i tuoi segnalibri come file HTML standard che qualsiasi browser importa, e un backup completo di Zigzag che puoi ripristinare su un altro Mac. |
+| **I tuoi dati** | File › Esporta i tuoi dati… salva i pannelli fissati e i preferiti come file HTML standard che qualsiasi browser importa, e un backup completo di Zigzag, segnalibri inclusi, che puoi ripristinare su un altro Mac. |
 | **Lingue** | Inglese, cinese semplificato, cinese tradizionale, giapponese, coreano, tedesco, francese, italiano, spagnolo, portoghese brasiliano, russo, olandese, polacco e turco. |
 | **E inoltre** | Lettore, visualizzatore PDF, Handoff verso iPhone, iPad o un altro Mac, Cattura di un’area, di una parte della pagina o dell’intera pagina (⇧⌘2), traduzione sul dispositivo, ricerca nella pagina che segna ogni corrispondenza, un menu Cronologia con Chiusi di recente e gli ultimi sette giorni, uno zoom predefinito delle pagine, una barra degli indirizzi sopra la pagina se la preferisci, Picture in Picture, finestre private, Web Inspector. |
 
@@ -114,6 +114,7 @@ ospito sono il feed degli aggiornamenti e una breve lista di correzioni per il b
 - Le icone degli spazi non arrivano da Arc; scegliile di nuovo in Zigzag. I colori degli spazi arrivano come il colore Zigzag più vicino.
 - Niente Easel né Note, e i Boost sono solo CSS (Nascondi elemento e Modifica stile, nessuno script per sito). Nessuna IA integrata nel browser: le app IA possono usare Zigzag tramite MCP solo se lo attivi.
 - Mancano ancora alcune API delle estensioni di Chrome: l’API dei gruppi di pannelli, le impostazioni del debugger, l’accesso con l’account Google di Chrome (`identity.getAuthToken`) e il vecchio webRequest che blocca le richieste. Le estensioni proxy possono impostare un proxy HTTP, HTTPS o SOCKS5 fisso ma non uno script PAC, quindi la modalità Proxy by Patterns di FoxyProxy non funziona.
+- I siti possono inviarti notifiche solo mentre sono aperti in un pannello. Web Push, per riceverle da un sito chiuso, non è ancora supportato.
 - EasyList e le altre liste di blocco integrate si aggiornano con Zigzag, non da sole; solo le liste di uBlock Origin lo fanno.
 - Solo macOS 15.4 o versioni successive.
 
@@ -162,8 +163,7 @@ connessioni che Zigzag stabilisce da solo, oltre alle pagine che apri:
   Le richieste non portano cookie, né nulla su di te o sulla tua navigazione.
 - **Estensioni.** Installarne una la scarica dal Chrome Web Store. All’avvio, al massimo una volta al giorno, Zigzag
   chiede allo store se le tue estensioni hanno aggiornamenti, e questo invia a Google i loro ID e le loro versioni.
-- **Configurazione.** Le schermate di benvenuto mostrano alcune icone di siti dal servizio di icone di Google e caricano la pagina iniziale di Wikipedia
-  come anteprima.
+- **Configurazione.** Le schermate di benvenuto mostrano alcune icone di siti dal servizio di icone di Google.
 
 La traduzione avviene sul tuo Mac, con la Traduzione sul dispositivo di Apple. Gli avvisi sui siti web fraudolenti sono quelli di WebKit,
 gli stessi di Safari. Le password restano nel Portachiavi del tuo Mac e si sincronizzano solo tramite il tuo Portachiavi di iCloud.

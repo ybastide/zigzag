@@ -27,6 +27,48 @@ struct SpaceDefaultColorsTests {
         #expect(third.name.hasPrefix("Space "))
     }
 
+    /// A palette color picked for a space counts as taken, though the space keeps the one it was made with (#1057).
+    @MainActor @Test func aNewSpaceDoesntRepeatAColorYouPicked() throws {
+        for color in SpaceColor.palette {
+            #expect(color.look?.space.shownColor == color)
+            #expect(color.defaultLook?.space.shownColor == color)
+        }
+        let library = Library.shared
+        let before = library.snapshot
+        defer { library.restore(before) }
+        let first = library.addSpace()
+        let picked = SpaceColor.next(unused: library.spaces.map(\.shownColor))
+        var look = first
+        try #require(picked.look).apply(to: &look)
+        library.setLook(look)
+        #expect(library.space(first.id)?.color == first.color)
+        #expect(library.space(first.id)?.shownColor == picked)
+        #expect(library.addSpace().color != picked)
+    }
+
+    /// New Profile takes the color its space shows, not the one it was made with (#1057).
+    @MainActor @Test func aSpacesOwnProfileTakesTheColorItShows() throws {
+        let library = Library.shared
+        let before = library.snapshot
+        defer { library.restore(before) }
+        let space = library.addSpace(name: "Work", color: .slate)
+        let used = library.profiles.map { library.color(of: $0) }
+        let next = ProfileDirectory.ownColor(for: .slate, used: used)
+        // A color no profile has yet. With every one taken (profiles other suites made), the next is the same for all.
+        guard let shown = SpaceColor.palette.first(where: { $0.look != nil && ![next, .slate].contains(ProfileDirectory.ownColor(for: $0, used: used)) }) else {
+            #expect(Set(SpaceColor.palette.map { ProfileDirectory.ownColor(for: $0, used: used) }) == [next])
+            return
+        }
+        var look = space
+        try #require(shown.look).apply(to: &look)
+        library.setLook(look)
+        let own = ProfileDirectory.ownColor(for: shown, used: used)
+        let made = try #require(library.addProfile(forSpace: space.id))
+        #expect(made.color == own)
+        #expect(library.removeProfile(made.id))
+        library.finishedRemovingProfile(made.id)
+    }
+
     @Test func defaultIsTheColorTheSpaceWasMadeWith() {
         let spaces = made(9)
         #expect(Library.defaultColors(of: spaces) == spaces.map(\.color))
@@ -571,10 +613,388 @@ struct SpaceEditorPlacementTests {
         #expect(SpaceEditorPanel.clampedTop(50, height: 900, in: 820) == top)
     }
 
+    /// In the smallest window, and in a short Settings one, the name and Profile stay put and the rest scrolls.
+    @Test(arguments: [400.0, 460, 640, 900]) func everythingCanBeReachedInAShortWindow(height: Double) throws {
+        let space = try #require(Library.shared.spaces.first).id
+        let host = FlippedView(frame: NSRect(x: 0, y: 0, width: 700, height: height))
+        let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.close() }
+        let anchor = NSView(frame: NSRect(x: 500, y: 60, width: 20, height: 20))
+        host.addSubview(anchor)
+        let panel = SpaceEditorPanel(spaceID: space, controller: nil)
+        panel.show(in: host, below: anchor)
+        defer { panel.close() }
+        panel.layoutSubtreeIfNeeded()
+        #expect(panel.frame.minY >= SpaceEditorPanel.topMargin && panel.frame.maxY <= height - SpaceEditorPanel.bottomMargin + 0.5)
+        let profile = try #require(panel.selfAndDescendants(of: DropdownButton.self).first)
+        #expect(abs(panel.bounds.maxY - profile.frame.maxY - Tokens.Space.x3) < 0.5)
+        let scroll = try #require(panel.selfAndDescendants(of: NSScrollView.self).first)
+        #expect(scroll.frame.maxY < profile.frame.minY)
+        let content = try #require(scroll.documentView), editor = try #require(content.subviews.first { $0 is SpaceLookEditor })
+        #expect(scroll.hasVerticalScroller == (panel.contentHeight > panel.frame.height + 0.5))
+        // Its last control, scrolled to.
+        let last = try #require(editor.subviews.filter { !$0.isHidden }.max { $0.frame.maxY < $1.frame.maxY })
+        last.scrollToVisible(last.bounds)
+        #expect(scroll.contentView.bounds.contains(last.convert(last.bounds, to: content).intersection(content.bounds)))
+        // A window made taller again gives it its room back.
+        host.setFrameSize(NSSize(width: 700, height: 1000))
+        panel.layoutSubtreeIfNeeded()
+        #expect(abs(panel.frame.height - panel.contentHeight) < 0.5 && !scroll.hasVerticalScroller)
+    }
+
     @Test func theWheelShrinksInAShortWindow() {
         #expect(SpaceEditorPanel.wheelHeight(overflow: -50) == ColorWheel.fullHeight)
         #expect(SpaceEditorPanel.wheelHeight(overflow: 30) == ColorWheel.fullHeight - 30)
         #expect(SpaceEditorPanel.wheelHeight(overflow: 500) == ColorWheel.minimumHeight)
+    }
+}
+
+/// The space editor open in a window: what closes it, the name typed in it, and what ⌘Z takes back.
+@MainActor
+struct SpaceEditorTests {
+    /// A window on a space of its own called Work, off screen and out of the pointer's way.
+    private func inWindow(_ body: (BrowserWindowController, UUID) async throws -> Void) async throws {
+        let before = Library.shared.snapshot
+        let space = Library.shared.addSpace(name: "Work", color: .slate).id
+        let manager = TabManager(spaceID: space)
+        let controller = BrowserWindowController(tabManager: manager, frame: NSRect(x: -6000, y: 200, width: 1000, height: 780))
+        defer {
+            SpaceEditorPanel.current?.close()
+            controller.window?.close()
+            manager.invalidate()
+            Library.shared.restore(before)
+        }
+        let window = try #require(controller.window)
+        window.orderBack(nil)
+        window.setFrameOrigin(NSPoint(x: -6000, y: 200))
+        try #require(await until { controller.sidebar.dot(for: space) != nil })
+        window.layoutIfNeeded()
+        try await body(controller, space)
+    }
+
+    private func until(_ condition: () -> Bool) async -> Bool {
+        let end = Date().addingTimeInterval(8)
+        while Date() < end {
+            if condition() { return true }
+            try? await Task.sleep(for: .milliseconds(30))
+        }
+        return condition()
+    }
+
+    /// A click in the middle of `view`: the open editor hears the press first, as its monitor does, then the window.
+    static func click(_ view: NSView, count: Int = 1) throws {
+        let window = try #require(view.window)
+        let point = view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            let event = try #require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                        windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: count, pressure: 1))
+            if type == .leftMouseDown { _ = SpaceEditorPanel.current?.handle(event) }
+            window.sendEvent(event)
+        }
+    }
+
+    /// A window made narrower or wider: the editor stays beside the sidebar, on either side, and inside the window.
+    @Test(arguments: [false, true]) func itStaysBesideTheSidebarAsTheWindowResizes(onRight: Bool) async throws {
+        try await inWindow { controller, space in
+            let root = controller.root, window = try #require(controller.window)
+            root.setSidebarOnRight(onRight, animated: false)
+            root.layoutSubtreeIfNeeded()
+            SpaceEditorPanel.toggle(spaceID: space, in: controller)
+            let editor = try #require(SpaceEditorPanel.current)
+            for width in [1400.0, 720, 1000] {
+                window.setFrame(NSRect(x: -6000, y: 200, width: width, height: 780), display: false)
+                window.layoutIfNeeded()
+                let sidebar = root.sidebarContainer.frame, gap = onRight ? sidebar.minX - editor.frame.maxX : editor.frame.minX - sidebar.maxX
+                #expect(abs(gap - Tokens.Space.x2) < 0.5, "\(gap) at \(width)")
+                #expect(root.overlay.bounds.contains(editor.frame))
+            }
+        }
+    }
+
+    /// A second click on the dot puts the editor away, and a double-click leaves it open (#1057).
+    @Test func itsSpacesDotClosesIt() async throws {
+        try await inWindow { controller, space in
+            let dot = try #require(controller.sidebar.dot(for: space))
+            try Self.click(dot)
+            #expect(SpaceEditorPanel.current?.spaceID == space)
+            try Self.click(dot)
+            #expect(SpaceEditorPanel.current == nil)
+            for _ in 0..<2 {
+                try Self.click(dot)
+                try Self.click(dot, count: 2)
+                #expect(SpaceEditorPanel.current?.spaceID == space)
+            }
+        }
+    }
+
+    /// A finger held on `view` with the editor open: its landing leaves the editor, its menu closes it, and Edit Space…
+    /// opens it again.
+    private func holdFinger(on view: InteractiveView, editing space: UUID) throws {
+        let window = try #require(view.window)
+        let point = view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
+        let landing = try #require(TouchPress.mouseDown(at: point, in: window))
+        _ = SpaceEditorPanel.current?.handle(landing)
+        #expect(SpaceEditorPanel.current?.spaceID == space)
+        let held = try #require(TouchGestures.rightMouseDown(at: point, in: window))
+        let menu = try #require(view.onRightClick?(held))
+        #expect(SpaceEditorPanel.current == nil)
+        let edit = try #require(menu.items.firstIndex { $0.title == "Edit Space…" })
+        menu.performActionForItem(at: edit)
+        #expect(SpaceEditorPanel.current?.spaceID == space)
+    }
+
+    /// A finger held on the space's dot, or on its row in Settings, has the menu a right-click has there (#1057).
+    @Test func aFingersMenuClosesItToo() async throws {
+        try await inWindow { controller, space in
+            let dot = try #require(controller.sidebar.dot(for: space) as? SpaceDotView)
+            try Self.click(dot)
+            try holdFinger(on: dot, editing: space)
+        }
+        try inSettings { row in
+            try Self.click(row)
+            try holdFinger(on: row, editing: row.spaceID)
+        }
+    }
+
+    /// Only the dot of the space you're in: another's closes the editor and goes there, and carrying a dot closes it.
+    @Test func anotherSpacesDotClosesItAndGoesThere() async throws {
+        try await inWindow { controller, space in
+            let other = Library.shared.addSpace(name: "Play").id, sidebar = controller.sidebar
+            try #require(await until { sidebar.dot(for: other) != nil })
+            controller.window?.layoutIfNeeded()
+            try Self.click(try #require(sidebar.dot(for: space)))
+            #expect(SpaceEditorPanel.current != nil)
+            let place = try #require(Library.shared.yourSpaces.firstIndex { $0.id == space })
+            sidebar.debugSpaceDrag("begin \(place)")
+            #expect(SpaceEditorPanel.current == nil)
+            sidebar.debugSpaceDrag("cancel")
+            try Self.click(try #require(sidebar.dot(for: space)))
+            #expect(SpaceEditorPanel.current != nil)
+            try Self.click(try #require(sidebar.dot(for: other)))
+            #expect(SpaceEditorPanel.current == nil)
+            #expect(controller.tabManager.currentSpaceID == other)
+        }
+    }
+
+    /// The row in Settings › Spaces of a space called Work, in a window off screen.
+    private func inSettings(_ body: (SpaceSettingsRow) throws -> Void) throws {
+        let before = Library.shared.snapshot
+        let space = Library.shared.addSpace(name: "Work")
+        let window = NSWindow(contentRect: NSRect(x: -6000, y: 0, width: 500, height: 900), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer {
+            SpaceEditorPanel.current?.close()
+            window.close()
+            Library.shared.restore(before)
+        }
+        let row = SpaceSettingsRow(space: space)
+        row.frame = NSRect(x: 40, y: 800, width: 420, height: 56)
+        window.contentView?.addSubview(row)
+        window.orderBack(nil)
+        window.layoutIfNeeded()
+        try body(row)
+    }
+
+    /// The row in Settings › Spaces that opened it closes it (#1057).
+    @Test func itsRowInSettingsClosesIt() throws {
+        try inSettings { row in
+            try Self.click(row)
+            #expect(SpaceEditorPanel.current?.spaceID == row.spaceID)
+            try Self.click(row)
+            #expect(SpaceEditorPanel.current == nil)
+            try Self.click(row)
+            try Self.click(row, count: 2)
+            #expect(SpaceEditorPanel.current?.spaceID == row.spaceID)
+        }
+    }
+
+    /// The editor open on `space`, laid out.
+    private func open(_ space: UUID, in controller: BrowserWindowController) throws -> SpaceEditorPanel {
+        SpaceEditorPanel.toggle(spaceID: space, in: controller)
+        let editor = try #require(SpaceEditorPanel.current)
+        editor.layoutSubtreeIfNeeded()
+        return editor
+    }
+
+    /// Deleted letter by letter, the name isn't left at its first one, nor is the profile made for the space (#1057).
+    @Test func anEmptiedNameIsTheOneItHad() async throws {
+        try await inWindow { controller, space in
+            let library = Library.shared
+            var editor = try open(space, in: controller)
+            for typed in ["Wor", "Wo", "W", ""] { editor.debugType(typed) }
+            editor.close()
+            #expect(library.space(space)?.name == "Work")
+            #expect(!controller.sidebarUndo.canUndo)
+
+            editor = try open(space, in: controller)
+            editor.debugNewProfile()
+            let made = library.profileID(ofSpace: space)
+            defer {
+                _ = library.removeProfile(made)
+                library.finishedRemovingProfile(made)
+            }
+            #expect(library.directory.profile(made)?.name == "Work")
+            for typed in ["W", ""] { editor.debugType(typed) }
+            editor.close()
+            #expect(library.space(space)?.name == "Work" && library.directory.profile(made)?.name == "Work")
+        }
+    }
+
+    /// Renamed on another Mac or in another window meanwhile: the open editor shows it, and closing keeps it (#1057).
+    @Test func aNameGivenElsewhereShowsAndStays() async throws {
+        try await inWindow { controller, space in
+            let library = Library.shared
+            var editor = try open(space, in: controller)
+            let field = try #require(editor.selfAndDescendants(of: PlainTextField.self).first)
+            library.renameSpace(space, to: "Studio")
+            #expect(field.stringValue == "Studio")
+            editor.close()
+            #expect(library.space(space)?.name == "Studio")
+            #expect(!controller.sidebarUndo.canUndo)
+
+            // Emptied to type another, the field is left to it.
+            editor = try open(space, in: controller)
+            editor.debugType("")
+            library.renameSpace(space, to: "Loft")
+            #expect(editor.selfAndDescendants(of: PlainTextField.self).first?.stringValue == "")
+            editor.close()
+            #expect(library.space(space)?.name == "Loft" && !controller.sidebarUndo.canUndo)
+
+            // After typing here too: the last name given is the one kept, and ⌘Z goes back to it.
+            editor = try open(space, in: controller)
+            editor.debugType("Den")
+            library.renameSpace(space, to: "Attic")
+            editor.debugType("Attic 2")
+            editor.close()
+            #expect(library.space(space)?.name == "Attic 2")
+            controller.sidebarUndo.undo()
+            #expect(library.space(space)?.name == "Attic")
+        }
+    }
+
+    /// Esc doesn't take away a space just made once it's been named on another Mac or in another window (#1057).
+    @Test func escKeepsANewSpaceNamedElsewhere() async throws {
+        try await inWindow { controller, space in
+            let library = Library.shared
+            let names: [(typed: String?, given: String)] = [("Den", "Attic"), (nil, "Loft")]
+            for name in names {
+                let editor = try open(space, in: controller)
+                var takenAway = false
+                editor.onCancel = { takenAway = true }
+                if let typed = name.typed { editor.debugType(typed) }
+                library.renameSpace(space, to: name.given)
+                editor.cancel()
+                #expect(!takenAway && SpaceEditorPanel.current == nil)
+                #expect(library.space(space)?.name == name.given)
+            }
+            // Untouched, it still goes.
+            let editor = try open(space, in: controller)
+            var takenAway = false
+            editor.onCancel = { takenAway = true }
+            editor.cancel()
+            #expect(takenAway)
+        }
+    }
+
+    /// The AI Apps space shows its own profile, which isn't one to change: on another, it would turn up among yours (#1057).
+    @Test func theAIAppsSpaceStaysOnItsProfile() throws {
+        let library = Library.shared
+        let before = library.snapshot
+        let theirs = library.headlessSpace().id
+        let profile = try #require(library.directory.headless)
+        defer {
+            _ = library.removeProfile(profile.id)
+            library.finishedRemovingProfile(profile.id)
+            library.restore(before)
+        }
+        func menu(_ space: UUID) throws -> DropdownButton {
+            try #require(SpaceEditorPanel(spaceID: space, controller: nil).selfAndDescendants(of: DropdownButton.self).first)
+        }
+        let locked = try menu(theirs)
+        #expect(!locked.isEnabled && locked.options[locked.selectedIndex].title == profile.displayName)
+        let yours = library.yourSpaces[0].id, open = try menu(yours)
+        #expect(open.isEnabled && !open.options.contains { $0.title == profile.displayName })
+        #expect(open.options[open.selectedIndex].title == library.directory.profile(library.profileID(ofSpace: yours))?.displayName)
+    }
+
+    /// What another window, a live folder or iCloud did while the editor was open stays (#1057).
+    @Test func undoTakesBackOnlyWhatWasDoneInTheEditor() async throws {
+        try await inWindow { controller, space in
+            let library = Library.shared, old = try #require(library.space(space))
+            let editor = try open(space, in: controller)
+            let pin = try #require(library.addBookmark(url: URL(string: "https://example.com/pin")!, title: "Pin", to: space)).id
+            editor.debugDrag(0, to: ColorWheel.Spot(hue: 0.9, amount: 1))
+            let arrived = library.addSpace(name: "Arrived").id
+            editor.debugType("Play")
+            let edited = try #require(library.space(space))
+            #expect(edited.hue != old.hue && edited.name == "Play")
+            editor.close()
+            controller.sidebarUndo.undo()
+            let back = try #require(library.space(space))
+            #expect(back.name == "Work" && back.withDefaultColors(.slate) == back)
+            #expect(library.bookmark(pin) != nil && library.space(arrived) != nil)
+            controller.sidebarUndo.redo()
+            #expect(library.space(space) == edited)
+            #expect(library.bookmark(pin) != nil && library.space(arrived) != nil)
+        }
+    }
+
+    /// A pinned split resized in another window meanwhile, which is only saved, keeps its new size (#1057).
+    @Test func undoLeavesASplitResizedElsewhere() async throws {
+        try await inWindow { controller, space in
+            let library = Library.shared, old = try #require(library.space(space))
+            let left = try #require(library.addBookmark(url: URL(string: "https://example.com/left")!, title: "Left", to: space)).id
+            let right = try #require(library.addBookmark(url: URL(string: "https://example.com/right")!, title: "Right", to: space)).id
+            var split = PinnedSplit(left: left, right: right)
+            library.addPinnedSplits([split], in: space)
+            let editor = try open(space, in: controller)
+            editor.debugDrag(0, to: ColorWheel.Spot(hue: 0.9, amount: 1))
+            split.layout.ratio = 0.7
+            library.setPinnedSplitLayout(split)
+            editor.close()
+            controller.sidebarUndo.undo()
+            #expect(library.space(space)?.hue == old.hue)
+            #expect(library.pinnedSplits(in: space).map(\.layout.ratio) == [0.7])
+        }
+    }
+
+    /// Deleted on another Mac or in another window while its editor is open: ⌘Z doesn't bring it back (#1057).
+    @Test func aSpaceDeletedElsewhereStaysDeleted() async throws {
+        // Whether the window or the editor hears of it first is up to chance.
+        for _ in 0..<6 {
+            try await inWindow { controller, space in
+                let editor = try open(space, in: controller)
+                editor.debugDrag(0, to: ColorWheel.Spot(hue: 0.9, amount: 1))
+                Library.shared.removeSpace(space)
+                try #require(Library.shared.space(space) == nil)
+                #expect(SpaceEditorPanel.current == nil)
+                #expect(!controller.sidebarUndo.canUndo)
+            }
+        }
+    }
+
+    /// Each part of a space goes back by itself, its icon, its picture and its profile too.
+    @Test func eachEditIsTakenBackByItself() throws {
+        let library = Library.shared
+        let start = library.snapshot
+        defer { library.restore(start) }
+        let space = library.addSpace(name: "Work").id
+        let before = library.snapshot
+        library.setIcon("star", forSpace: space)
+        library.setBackgroundImage("work.jpg", forSpace: space)
+        let made = try #require(library.addProfile(forSpace: space)).id
+        let after = library.snapshot
+        library.restore(after.takingBack(.picture, of: space, to: before))
+        #expect(library.space(space)?.backgroundImage == nil && library.space(space)?.icon == "star")
+        #expect(library.profileID(ofSpace: space) == made)
+        library.restore(after.takingBack(.profile, of: space, to: before))
+        #expect(library.space(space)?.backgroundImage == "work.jpg" && library.profileID(ofSpace: space) != made)
+        library.restore(after.takingBack([.icon, .picture, .profile], of: space, to: before))
+        #expect(library.snapshot == before)
+        #expect(library.removeProfile(made))
+        library.finishedRemovingProfile(made)
     }
 }
 

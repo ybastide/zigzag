@@ -266,6 +266,22 @@ struct GivenTabsTests {
         }
     }
 
+    /// The AI Apps profile isn't deleted under a tab an app opened in your window; taken back or closed, it can be.
+    @Test func theirProfileStaysWhileAnAppsTabIsOpen() async throws {
+        try await withWindow { controller, manager in
+            #expect(!(await MCPBrowser.run(.openTab(URL(string: "http://127.0.0.1:9/")!, background: true), client: app)).isError)
+            let opened = try #require(manager.allTabs.first { AgentControl.shared.isOpenedByApps($0.id) })
+            let theirs = opened.profile.id
+            #expect(Profiles.shared.removalBlock(theirs) == .inUse)
+            AgentControl.shared.takeBack(opened.id)
+            #expect(Profiles.shared.removalBlock(theirs) == nil)
+            AgentControl.shared.noteOpened(opened)
+            #expect(Profiles.shared.removalBlock(theirs) == .inUse)
+            manager.close(opened)
+            #expect(Profiles.shared.removalBlock(theirs) == nil)
+        }
+    }
+
     /// A page with a link and a button that each open a new tab, the button's in a window of its own size.
     private func linksServer() throws -> LocalPageServer {
         try LocalPageServer { _, path in
@@ -580,12 +596,177 @@ struct GivenTabsTests {
     @Test func takeBackStopsAnInFlightTool() {
         let control = AgentControl()
         let tab = Tab(url: URL(string: "https://given.example/"), spaceID: Library.shared.spaces[0].id)
+        let other = Tab(url: URL(string: "https://other.example/"), spaceID: Library.shared.spaces[0].id)
         control.give(tab, isPrivate: false)
+        control.give(other, isPrivate: false)
         control.touch(tab, by: app)
-        let generation = control.generation
+        let began = control.generation(of: tab.id), elsewhere = control.generation(of: other.id)
         control.takeBack(tab.id)
-        #expect(control.stopped(since: generation))
+        #expect(control.stopped(since: began, on: tab.id))
         #expect(!control.isGiven(tab.id) && !control.isUsing(tab.id))
+        // Given again, what ran before the tab was taken back is still stopped.
+        control.give(tab, isPrivate: false)
+        #expect(control.stopped(since: began, on: tab.id))
+        #expect(!control.stopped(since: elsewhere, on: other.id))
+        control.takeBackAll()
+        #expect(control.stopped(since: elsewhere, on: other.id))
+    }
+
+    /// The page's own question blocks it while an app clicks, types, scrolls or presses a key there, and the tab is taken
+    /// back before it's answered: nothing is done in the page after, not even the focus moved for the key.
+    @Test func takenBackWhileThePageIsBlockedDoesNothing() async throws {
+        let server = try LocalPageServer { _, _ in
+            .html("""
+            <title>Order</title><button id="buy" onclick="document.title = 'Bought'">Buy</button>
+            <input id="name"><div style="height: 3000px"></div>
+            """)
+        }
+        let base = try await server.start()
+        defer { server.stop() }
+        try await withWindow { controller, manager in
+            let tab = manager.newTab(url: base, select: false)
+            let page = tab.ensureWebView()
+            try #require(await until { !page.isLoading && page.title == "Order" })
+            defer { PageDialogSheet.debugConfirm() }
+            let commands: [MCPCommand] = [
+                .click(id(tab), .selector("#buy")), .click(id(tab), .text("Buy")),
+                .type(id(tab), .selector("#name"), text: "x", clear: true, submit: false), .scroll(id(tab), dy: 500, nil),
+                .pressKey(id(tab), try MCPKeyPress.parse("Enter", modifiers: []).get(), .selector("#name")),
+            ]
+            for command in commands {
+                AgentControl.shared.give(tab, isPrivate: false)
+                page.evaluateJavaScript("confirm('Go on?')", completionHandler: nil)
+                try #require(await until { PageDialogSheet.isUp(on: page) }, "\(command)")
+                let call = Task { await MCPBrowser.run(command, client: app) }
+                try #require(await until { AgentControl.shared.isWorking(tab.id) }, "\(command)")
+                // What it sends the page is on its way.
+                try await Task.sleep(for: .milliseconds(150))
+                AgentControl.shared.takeBack(tab.id)
+                PageDialogSheet.debugConfirm()
+                let result = await call.value
+                #expect(result.isError && result.content.first?["text"]?.string == MCPSafety.message(.notGiven), "\(command)")
+                let state = try await page.evaluateJavaScript("[document.title, document.querySelector('#name').value, window.scrollY, document.activeElement.tagName].join('|')") as? String
+                #expect(state == "Order||0|BODY", "\(command)")
+            }
+            // Not taken back, the same click goes through once the page is free.
+            AgentControl.shared.give(tab, isPrivate: false)
+            page.evaluateJavaScript("confirm('Go on?')", completionHandler: nil)
+            try #require(await until { PageDialogSheet.isUp(on: page) })
+            let call = Task { await MCPBrowser.run(.click(id(tab), .text("Buy")), client: app) }
+            try #require(await until { AgentControl.shared.isWorking(tab.id) })
+            PageDialogSheet.debugConfirm()
+            let clicked = await call.value
+            #expect(!clicked.isError && page.title == "Bought")
+        }
+    }
+
+    /// A call given up on after its time does nothing in the page later, so an app that tries again doesn't act twice.
+    @Test func aToolGivenUpNeverActsLater() async throws {
+        let server = try LocalPageServer { _, _ in
+            .html("<title>Order</title><button id=\"buy\" onclick=\"document.title = 'Bought'\">Buy</button>")
+        }
+        let base = try await server.start()
+        defer { server.stop() }
+        try await withWindow { controller, manager in
+            let tab = manager.newTab(url: base, select: false)
+            AgentControl.shared.give(tab, isPrivate: false)
+            let page = tab.ensureWebView()
+            try #require(await until { !page.isLoading && page.title == "Order" })
+            defer { PageDialogSheet.debugConfirm() }
+            page.evaluateJavaScript("confirm('Go on?')", completionHandler: nil)
+            try #require(await until { PageDialogSheet.isUp(on: page) })
+            let click = MCPCommand.click(id(tab), .selector("#buy")), client = app
+            let result = await MCPEndpoint.withTimeout(0.3) { await MCPBrowser.run(click, client: client) }
+            #expect(result == nil)
+            PageDialogSheet.debugConfirm()
+            try #require(await until { AgentControl.shared.activity[tab.id]?.running == 0 })
+            #expect(try await page.evaluateJavaScript("document.title") as? String == "Order")
+        }
+    }
+
+    /// A tab on Zigzag's error page: nothing on it can be used, and it can be sent to another address, as the refusal says.
+    @Test func anErrorPageCanBeLeftForAnotherAddress() async throws {
+        let server = try LocalPageServer { _, _ in .html("<title>Works</title>") }
+        let base = try await server.start()
+        defer { server.stop() }
+        let closed = try NWListenerPort.free()
+        try await withWindow { controller, manager in
+            let tab = manager.newTab(url: URL(string: "http://127.0.0.1:\(closed)/"), select: false)
+            AgentControl.shared.give(tab, isPrivate: false)
+            let page = tab.ensureWebView()
+            try #require(await until { tab.showsErrorPage && !page.isLoading })
+            for command: MCPCommand in [.click(id(tab), .text("Try Again")), .read(id(tab), maxChars: 500)] {
+                let refused = await MCPBrowser.run(command, client: app)
+                #expect(refused.content.first?["text"]?.string == MCPSafety.message(.errorPage), "\(command)")
+            }
+            let gone = await MCPBrowser.run(.navigate(id(tab), base), client: app)
+            #expect(!gone.isError && !tab.showsErrorPage)
+            #expect(await until { page.title == "Works" })
+        }
+    }
+
+    /// go_back and go_forward on a tab that sleeps, or one restored and not opened yet: woken, it goes there.
+    @Test func goingBackWakesASleepingTab() async throws {
+        let server = try LocalPageServer { _, path in .html("<title>\(path)</title>") }
+        let base = try await server.start()
+        defer { server.stop() }
+        try await withWindow { controller, manager in
+            let tab = manager.newTab(url: base.appendingPathComponent("a"), select: false)
+            AgentControl.shared.give(tab, isPrivate: false)
+            try #require(await until { tab.webView?.title == "/a" && !tab.isLoading })
+            tab.load(base.appendingPathComponent("b"))
+            try #require(await until { tab.webView?.title == "/b" && !tab.isLoading })
+            tab.debugSleepNow()
+            let kept = try #require(tab.interactionStateForSaving)
+            let back = await MCPBrowser.run(.goBack(id(tab)), client: app)
+            #expect(!back.isError && tab.webView?.url?.path == "/a")
+            tab.debugSleepNow()
+            let forward = await MCPBrowser.run(.goForward(id(tab)), client: app)
+            #expect(!forward.isError && tab.webView?.url?.path == "/b")
+
+            let space = manager.currentSpaceID
+            let restored = Tab(url: base.appendingPathComponent("b"), spaceID: space, interactionState: kept)
+            let fresh = Tab(url: base.appendingPathComponent("c"), spaceID: space)
+            manager.adopt([restored, fresh], in: space)
+            AgentControl.shared.give(restored, isPrivate: false)
+            let gone = await MCPBrowser.run(.goBack(id(restored)), client: app)
+            #expect(!gone.isError && restored.webView?.url?.path == "/a")
+
+            // One with nothing behind it is told so, and isn't woken for it.
+            AgentControl.shared.give(fresh, isPrivate: false)
+            let refused = await MCPBrowser.run(.goBack(id(fresh)), client: app)
+            #expect(refused.isError && fresh.webView == nil)
+        }
+    }
+
+    /// Take Back is for that tab only: a tool waiting in another one goes on.
+    @Test func takingOneTabBackLeavesTheOthers() async throws {
+        let server = try LocalPageServer { _, _ in .html("<title>Page</title><p>Not yet</p>") }
+        let base = try await server.start()
+        defer { server.stop() }
+        try await withWindow { controller, manager in
+            let first = manager.newTab(url: base, select: false), second = manager.newTab(url: base, select: false)
+            let page = second.ensureWebView()
+            try #require(await until { !page.isLoading && page.title == "Page" })
+            AgentControl.shared.give(first, isPrivate: false)
+            AgentControl.shared.give(second, isPrivate: false)
+            let wait = Task { await MCPBrowser.run(.waitFor(id(second), .text("Ready"), timeoutMs: 10_000), client: app) }
+            try #require(await until { MCPWait.count == 1 })
+            AgentControl.shared.takeBack(first.id)
+            // A wait looks a few times a second whether it may go on.
+            try await Task.sleep(for: .milliseconds(400))
+            #expect(MCPWait.count == 1)
+            page.evaluateJavaScript("document.querySelector('p').textContent = 'Ready'", completionHandler: nil)
+            let found = await wait.value
+            #expect(!found.isError && found.structured?["matched"]?.string == "text")
+            // Taken back itself, it ends, given again or not.
+            let ending = Task { await MCPBrowser.run(.waitFor(id(second), .text("Never"), timeoutMs: 10_000), client: app) }
+            try #require(await until { MCPWait.count == 1 })
+            AgentControl.shared.takeBack(second.id)
+            AgentControl.shared.give(second, isPrivate: false)
+            let ended = await ending.value
+            #expect(ended.isError && ended.content.first?["text"]?.string == MCPSafety.message(.stopped))
+        }
     }
 
     /// Grants end on closing the tab, Stop, another choice, Reset Key (`reset`) and quitting (never saved).
@@ -927,6 +1108,64 @@ struct SignInGrantTests {
         #expect(SignInGrants.signedIn(to: "github.com", aiProfile: UUID(), among: [onIt, elsewhere]).isEmpty)
     }
 
+    /// `check` with AI apps' own window open, then the window and its profile gone again.
+    private func withTheirWindow(_ check: (_ window: BrowserWindowController, _ profile: Profile, _ defaults: UserDefaults) async throws -> Void) async throws {
+        let name = "SignInGrantTests-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        let opened = Headless.openWindow()
+        let id = try #require(Library.shared.directory.headless?.id)
+        defer {
+            Headless.closeWindow()
+            if Library.shared.removeProfile(id) { Library.shared.finishedRemovingProfile(id) }
+            defaults.removeScratchSuite(name)
+        }
+        try await check(opened, Profiles.shared.profile(id), defaults)
+    }
+
+    private func shows(_ title: String, in page: WKWebView) async -> Bool {
+        for _ in 0..<200 where page.isLoading || page.title != title { try? await Task.sleep(for: .milliseconds(50)) }
+        return page.title == title
+    }
+
+    /// A tab not loaded that holds a sign-in in its sessionStorage.
+    private func sleepingTab(_ origin: String, in manager: TabManager) throws -> Tab {
+        let url = try #require(URL(string: origin + "/mail"))
+        let tab = Tab(url: url, spaceID: manager.currentSpaceID)
+        manager.adopt([tab], in: manager.currentSpaceID)
+        tab.takeSavedSession(PageState.Session(origin: origin, items: [["token", "yours"]]), from: url)
+        return tab
+    }
+
+    /// Take Back loads the site's page in the AI Apps window again too, so no app goes on reading it signed in.
+    @Test func takeBackReloadsTheirWindowsTabs() async throws {
+        let server = try LocalPageServer { _, _ in .html("<title>Signed out</title>") }
+        let base = try await server.start()
+        defer { server.stop() }
+        try await withTheirWindow { opened, profile, defaults in
+            let tab = opened.tabManager.newTab(url: base, select: true)
+            let page = tab.ensureWebView()
+            try #require(await shows("Signed out", in: page))
+            _ = try await page.evaluateJavaScript("document.title = 'Signed in'; 0")
+            try #require(await shows("Signed in", in: page))
+            await SignInGrants.takeBack(site: "127.0.0.1", in: profile.store, defaults: defaults, aiProfile: profile.id)
+            #expect(await shows("Signed out", in: page))
+        }
+    }
+
+    /// A sleeping tab's sessionStorage goes with Take Back (Microsoft 365 keeps your sign-in there); another site's stays.
+    @Test func takeBackForgetsWhatASleepingTabKept() async throws {
+        try await withTheirWindow { opened, profile, defaults in
+            // Made first: a tab holds what it kept for the store it will load in.
+            let store = profile.store
+            let taken = try sleepingTab("https://mail.example.com", in: opened.tabManager)
+            let other = try sleepingTab("https://example.org", in: opened.tabManager)
+            #expect(taken.pageState?.session != nil && other.pageState?.session != nil)
+            await SignInGrants.takeBack(site: "example.com", in: store, defaults: defaults, aiProfile: profile.id)
+            #expect(taken.webView == nil && taken.pageState?.session == nil)
+            #expect(other.pageState?.session != nil)
+        }
+    }
+
     /// Google's country sites carry the same account sign-in as google.com.
     @Test func googlesCountrySitesWarnToo() {
         for site in ["google.de", "google.co.uk", "google.com.au", "google.co.jp", "google.fr"] {
@@ -994,6 +1233,72 @@ struct SignInGrantTests {
         #expect(!card.acceptsAllow && !card.debugAllowEnabled)
         card.debugStartClock(Date().addingTimeInterval(-1.1))
         #expect(card.acceptsAllow)
+    }
+
+    /// A window off screen with the card up for `profiles`.
+    private func withCard(profiles: [Profile], _ body: (BrowserWindowController, SignInRequests.Pending, SignInCard) async throws -> Void) async throws {
+        let manager = TabManager(spaceID: Library.shared.spaces[0].id)
+        defer { manager.invalidate() }
+        let controller = BrowserWindowController(tabManager: manager, frame: NSRect(x: -6000, y: 200, width: 1000, height: 600))
+        defer { controller.window?.close() }
+        controller.window?.orderBack(nil)
+        controller.root.layoutSubtreeIfNeeded()
+        let request = SignInRequests.Pending(client: MCPClient(key: "k", name: "Test"), site: "github.com", reason: nil,
+                                             sources: profiles.map { (profile: $0, cookies: 2) })
+        SignInRequests.shared.debugAdd(request)
+        defer { SignInRequests.shared.debugReset() }
+        try await body(controller, request, try #require(SignInCard.show(request, in: controller)))
+    }
+
+    /// Escape in the command bar closes the bar and leaves the card alone; the next one is Don't Allow.
+    @Test func escapeGoesToTheCommandBarFirst() async throws {
+        try await withCard(profiles: [Profiles.shared.default]) { controller, request, card in
+            let window = try #require(controller.window)
+            let escape = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                                                       context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53))
+            controller.newTab(nil)
+            try #require(controller.commandBar.isVisible)
+            #expect(card.handle(escape) === escape)
+            #expect(card.isUp && request.answer == nil)
+            controller.commandBar.dismiss(restoringFocus: false)
+            #expect(card.handle(escape) == nil)
+            for _ in 0..<100 where request.answer == nil { try await Task.sleep(for: .milliseconds(20)) }
+            #expect(request.answer == .declined)
+        }
+    }
+
+    /// The card stays in the middle of the page and inside it as the sidebar and the window change, and grows with its
+    /// text when another profile's name takes a line more.
+    @Test func theCardStaysOnThePage() async throws {
+        let library = Library.shared, before = library.snapshot
+        defer { library.restore(before) }
+        let long = library.addProfile(name: String(repeating: "Long profile name ", count: 6))
+        try await withCard(profiles: [Profiles.shared.default, Profiles.shared.profile(long.id)]) { controller, _, card in
+            func check(_ what: String) {
+                controller.root.layoutSubtreeIfNeeded()
+                let area = controller.root.cardFrame
+                #expect(abs(card.frame.midX - area.midX) <= 1, "\(what)")
+                #expect(card.frame.minX >= area.minX && card.frame.maxX <= area.maxX, "\(what)")
+                #expect(card.frame.height == card.height(for: card.frame.width), "\(what)")
+            }
+            check("shown")
+            let short = card.frame.height
+            for visible in [false, true] {
+                controller.root.setSidebarVisible(visible, animated: false)
+                check("sidebar \(visible)")
+            }
+            let menu = try #require(card.selfAndDescendants(of: DropdownButton.self).first)
+            menu.selectedIndex = 1
+            menu.onSelect?(1)
+            check("long name")
+            #expect(card.frame.height > short)
+            card.layoutSubtreeIfNeeded()
+            for button in card.selfAndDescendants(of: PillButton.self) {
+                #expect(card.bounds.contains(button.convert(button.bounds, to: card)), "\(button.title)")
+            }
+            controller.window?.setFrame(NSRect(x: -6000, y: 200, width: 620, height: 600), display: true)
+            check("narrow window")
+        }
     }
 
     /// Reset Key cuts every app off: a card still up is answered Don't Allow.

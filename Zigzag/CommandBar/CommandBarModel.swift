@@ -189,7 +189,13 @@ enum CommandRanker {
         let url: URL
         /// Retried once over http (`Tab.load`).
         var httpFallback = false
+        /// It could be words too ("nas:5000", a link with a space in it): the search is the next row, and selected text
+        /// doesn't count.
+        var mayBeWords = false
     }
+
+    /// A server's short name, which without a port or a slash right after it is only a word.
+    private static let serverName = #"^(?=[0-9-]*[a-z])[a-z0-9]([a-z0-9-]*[a-z0-9])?(/|:[0-9]{1,5}([/?#].*)?)$"#
 
     /// A URL if the text looks like an address, otherwise nil.
     static func url(from text: String) -> URL? { destination(from: text)?.url }
@@ -197,7 +203,8 @@ enum CommandRanker {
     /// Nil unless the text looks like an address.
     static func destination(from text: String) -> Destination? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !trimmed.contains(" ") else { return nil }
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.contains(" ") { return destination(withSpaces: trimmed) }
         let lower = trimmed.lowercased()
         // An extension's page as Chrome names it opens as Zigzag's own (Tab.extensionPageAddress).
         if lower.hasPrefix("http://") || lower.hasPrefix("https://") || lower.hasPrefix("file://") || lower.hasPrefix("about:")
@@ -211,17 +218,33 @@ enum CommandRanker {
         // ("youtube.com/@name").
         if hostPart.contains("@") { return nil }
         let host = hostPart.split(separator: ":", omittingEmptySubsequences: false).first.map(String.init) ?? hostPart
-        if host == "localhost" || host.range(of: #"^\d{1,3}(\.\d{1,3}){3}$"#, options: .regularExpression) != nil {
+        if opensOverHTTP(host) {
             return URL(string: "http://" + trimmed).map { Destination(url: $0) }
+        }
+        if lower.range(of: serverName, options: .regularExpression) != nil, let url = URL(string: "http://" + trimmed),
+           url.port.map({ (1...65_535).contains($0) }) ?? true {
+            return Destination(url: url, mayBeWords: true)
         }
         let labels = host.split(separator: ".", omittingEmptySubsequences: false)
         guard labels.count >= 2, labels.allSatisfy({ !$0.isEmpty }), let tld = labels.last.map(String.init) else { return nil }
-        // Names only a local network knows go over plain http, the way a printer or router serves them.
-        if localTLDs.contains(tld) { return URL(string: "http://" + trimmed).map { Destination(url: $0) } }
         // A real top-level domain, so "node.js" and "readme.txt" are searched, not opened.
-        guard knownTLDs.contains(tld) || tld.hasPrefix("xn--") else { return nil }
+        guard isTopLevelDomain(tld) else { return nil }
         // https first, then http.
         return URL(string: "https://" + trimmed).map { Destination(url: $0, httpFallback: true) }
+    }
+
+    /// A full address with a space in it past its site, as file shares and chat apps leave them. Words after a site or a
+    /// slash, several links and several lines are a search.
+    private static func destination(withSpaces text: String) -> Destination? {
+        guard let site = text.range(of: #"^(https?://[^/?#\s]+|file://)(?=[/?#])"#, options: [.regularExpression, .caseInsensitive])?.upperBound,
+              text[site...].range(of: #"^\S+[^/?#\s] (?!.*://).*$"#, options: .regularExpression) != nil else { return nil }
+        // Encoded here: with anything left to encode, URL encodes the % of what's encoded already again.
+        let allowed = CharacterSet.urlQueryAllowed.union(CharacterSet(charactersIn: "%"))
+        let rest = text[site...].split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).map { part in
+            part.replacingOccurrences(of: "%(?![0-9A-Fa-f]{2})", with: "%25", options: .regularExpression)
+                .addingPercentEncoding(withAllowedCharacters: allowed) ?? ""
+        }
+        return URL(string: text[..<site] + rest.joined(separator: "#")).map { Destination(url: $0, mayBeWords: true) }
     }
 
     /// Strips surrounding quotes, brackets and punctuation. A parenthesis stays if its pair is inside
@@ -248,15 +271,26 @@ enum CommandRanker {
     static func destination(fromSelection text: String) -> Destination? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed.count <= 2048, !trimmed.contains(where: \.isNewline) else { return nil }
-        guard let destination = destination(from: withoutSurroundings(trimmed)), let scheme = destination.url.scheme?.lowercased(),
+        guard let destination = destination(from: withoutSurroundings(trimmed)), !destination.mayBeWords, let scheme = destination.url.scheme?.lowercased(),
               scheme == "http" || scheme == "https", destination.url.host?.isEmpty == false else { return nil }
         return destination
     }
 
-    private static let localTLDs: Set<String> = ["local", "lan", "internal", "test", "localhost", "home", "arpa", "corp", "intranet"]
+    /// Whether an address typed without its scheme goes over plain http: this Mac, a host of four numbers, or a name only
+    /// a local network knows, the way a printer or router serves them. `host`: lowercase, without a port.
+    nonisolated static func opensOverHTTP(_ host: String) -> Bool {
+        if host == "localhost" || host.range(of: #"^\d{1,3}(\.\d{1,3}){3}$"#, options: .regularExpression) != nil { return true }
+        let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+        return labels.count >= 2 && labels.allSatisfy({ !$0.isEmpty }) && localTLDs.contains(String(labels[labels.count - 1]))
+    }
+
+    /// Whether a host's last label, lowercase, is one the web has.
+    nonisolated static func isTopLevelDomain(_ label: String) -> Bool { knownTLDs.contains(label) || label.hasPrefix("xn--") }
+
+    nonisolated private static let localTLDs: Set<String> = ["local", "lan", "internal", "test", "localhost", "home", "arpa", "corp", "intranet"]
 
     /// Every top-level domain IANA lists, bundled with the app.
-    private static let knownTLDs: Set<String> = {
+    nonisolated private static let knownTLDs: Set<String> = {
         guard let url = Bundle.main.url(forResource: "tlds", withExtension: "txt"),
               let text = try? String(contentsOf: url, encoding: .utf8) else { return ["com", "org", "net", "io", "app", "dev"] }
         return Set(text.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty })
@@ -328,10 +362,11 @@ enum CommandRanker {
         return InlineCompletion.best(for: text, among: InlineCompletion.merge(sites))
     }
 
-    /// What History is asked for to complete the text: it lowercased and without "www.", or nil when it can't complete.
+    /// What History is asked for to complete the text: its host lowercased, without "www." or the port `best` checks,
+    /// or nil when it can't complete.
     static func completionPrefix(for text: String) -> String? {
         let lower = text.lowercased()
-        let bare = lower.withoutWWW
+        let bare = String(lower.withoutWWW.prefix { $0 != ":" })
         return !bare.isEmpty && InlineCompletion.looksLikeHost(lower) ? bare : nil
     }
 
@@ -368,7 +403,7 @@ enum CommandRanker {
 
     /// The Settings pane a word typed for Settings… names ("privacy", "engine"); nil for General.
     static func settingsPane(for query: String) -> SettingsPane? {
-        for word in query.lowercased().split(separator: " ").map(String.init) where word.count >= 3 {
+        for word in query.lowercased().split(whereSeparator: \.isWhitespace).map(String.init) where word.count >= 3 {
             if "engine".hasPrefix(word) { return .search }
             let named = SettingsPane.allCases.filter {
                 $0 != .general && $0 != .websiteData && ($0.rawValue.hasPrefix(word) || $0.title.lowercased().hasPrefix(word))
@@ -480,7 +515,7 @@ enum CommandRanker {
         if c.developerTools.contains(.sizeCustom) {
             list += c.pageSizes.enumerated().map { i, size in
                 Action(id: PageSizes.commandID(i), title: PageSizes.commandTitle(size),
-                       keywords: ["page", "size", "device", "responsive", "developer"] + size.name.lowercased().split(separator: " ").map(String.init),
+                       keywords: ["page", "size", "device", "responsive", "developer"] + size.name.lowercased().split(whereSeparator: \.isWhitespace).map(String.init),
                        symbol: DeveloperBarTools.symbol(forSize: size.size))
             }
         }
@@ -501,7 +536,7 @@ enum CommandRanker {
             list.append(Action(id: "show-headless", title: Headless.showTitle, keywords: ["show", "headless", "background", "ai", "agent", "window"], symbol: Headless.spaceSymbol))
         }
         for space in c.spaces where space.id != c.currentSpaceID {
-            let name = space.name.lowercased().split(separator: " ").map(String.init)
+            let name = space.name.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
             list.append(Action(id: "space:\(space.id.uuidString)", title: String(localized: "Switch to \(space.name)", comment: "A command in the command bar: goes to another space. The name is the space's."),
                                keywords: ["switch", "go", "space"] + name, symbol: "square.on.square"))
             if c.canMove {
@@ -526,7 +561,7 @@ enum CommandRanker {
     /// The commands every word you typed starts a keyword of. The ones about this page and window (Pin Tab, Close
     /// Other Tabs) wait for three letters, so a site's first letter and Return never pins or closes anything.
     static func commands(for query: String, context: Context) -> [Action] {
-        let words = query.lowercased().split(separator: " ").map(String.init)
+        let words = query.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
         guard !words.isEmpty else { return [] }
         let pageCommands = contextActions(context)
         let candidates = (isEnough(query, for: (pageCommands + actions).map(\.title)) ? pageCommands : []) + actions
@@ -573,10 +608,12 @@ enum CommandRanker {
         c.isGivenToAIApps = AIAppsSetting.isGivenOnly && AgentControl.shared.isGiven(tab.id)
         c.canGiveToAIApps = AIAppsSetting.isGivenOnly && !c.isGivenToAIApps && AgentControl.canGive(tab, isPrivate: manager.isPrivate)
         c.hasPage = tab.url != nil
-        c.canBookmark = !manager.isPrivate && BookmarkAddress.canBookmark(tab.url)
+        c.canBookmark = !manager.isPrivate && BookmarkAddress.bookmarked(tab.url) != nil
         c.isWebPage = BrowserWindowController.isWebPage(tab.url)
         c.canCapture = WindowManager.shared.controllers.first { $0.tabManager === manager }?.capture.canBegin ?? false
-        c.developerTools = DeveloperTool.allCases.filter { $0.isOffered(for: tab, isPrivate: manager.isPrivate, inSplit: manager.split(for: tab) != nil) }
+        c.developerTools = DeveloperTool.allCases.filter {
+            $0.isOffered(for: tab, isPrivate: manager.isPrivate, inSplit: manager.split(for: tab) != nil) && $0.applies(in: tab.developerInEffect)
+        }
         c.isDevelopmentSite = DevelopmentSites.covers(tab.url)
         c.pageSizes = PageSizes.all
         c.isFavorite = tab.isFavorite
@@ -609,10 +646,11 @@ enum CommandRanker {
     /// `manager`: the browser window whose tabs and commands are offered; with none (Zigzag Mini on its own), only
     /// pages to open and searches. `history`: the pages History has for the text, read off the main thread
     /// (`HistoryLookup`, asked for `historyLimit` of them; nil while it still is), so these results never wait on History.
-    /// `minis`: the pages of open standalone Zigzag Minis (`MiniWindowController.switchable`).
+    /// `minis`: the pages of open standalone Zigzag Minis (`MiniWindowController.switchable`). `severalLines`: the text
+    /// was pasted from several lines, so a space in it isn't an address's.
     static func results(for text: String, manager: TabManager?, profile: Profile, suggestions: [String], history: [HistoryEntry]?,
                         editingCurrent: Bool, historyOnly: Bool, leavingOutFailed: Bool = false,
-                        sources: CommandBarSources = .current, minis: [Tab] = []) -> [CommandResult] {
+                        sources: CommandBarSources = .current, minis: [Tab] = [], severalLines: Bool = false) -> [CommandResult] {
         let query = text.trimmingCharacters(in: .whitespacesAndNewlines)
         // Search history asks for history itself, so the History switch leaves it alone.
         let includesHistory = sources.history || historyOnly
@@ -653,7 +691,7 @@ enum CommandRanker {
             return results
         }
 
-        let words = query.lowercased().split(separator: " ").map(String.init)
+        let words = query.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
         let engine = Library.shared.searchEngine
 
         // What you typed always comes first, as a search or the address it names, so Return never does something
@@ -669,13 +707,15 @@ enum CommandRanker {
                                   symbol: action.symbol), key: "action:\(action.id)")
             }
         }
+        let destination = destination(from: query).flatMap { severalLines && $0.mayBeWords ? nil : $0 }
         if !historyOnly {
-            if let destination = destination(from: query) {
+            if let destination {
                 let url = destination.url
                 add(CommandResult(kind: .open(url, httpFallback: destination.httpFallback), title: displayURL(url), detail: "",
                                   icon: SiteIcons.shownIcon(for: url, privateStore: manager?.privateStore), symbol: "globe"),
                     key: TabManager.normalize(url))
-            } else {
+            }
+            if destination?.mayBeWords ?? true {
                 add(CommandResult(kind: .search(query), title: query, detail: engine.name, symbol: "magnifyingglass"), key: "search:\(query)")
             }
         }
@@ -741,7 +781,7 @@ enum CommandRanker {
                     guard let url = page.url else { continue }
                     let key = TabManager.normalize(url)
                     guard !seen.contains(key) else { continue }
-                    let title = page.title.isEmpty ? url.host().map { $0.withoutWWW } ?? displayURL(url) : page.title
+                    let title = page.shownName
                     add(CommandResult(kind: .savedBookmark(url), title: title, detail: detail(displayURL(url), under: title),
                                       icon: SiteIcons.shownIcon(for: url, privateStore: manager?.privateStore)), key: key)
                     savedCount += 1
@@ -783,7 +823,7 @@ enum CommandRanker {
             }
         }
 
-        if !historyOnly && url(from: query) == nil {
+        if !historyOnly && destination == nil {
             for suggestion in suggestions.prefix(4) where suggestion.lowercased() != query.lowercased() {
                 add(CommandResult(kind: .suggestion(suggestion), title: suggestion, detail: "", symbol: "magnifyingglass"), key: "search:\(suggestion)")
             }
@@ -812,25 +852,27 @@ final class SuggestionFetcher {
         set { UserDefaults.standard.set(newValue, forKey: "SearchSuggestions") }
     }
 
-    /// Where a query would be sent for suggestions, or nil when it stays on the Mac.
-    static func url(for query: String, engine: SearchEngine, isOn: Bool) -> URL? {
+    /// Where a query would be sent for suggestions, or nil when it stays on the Mac. `severalLines`: as in `CommandRanker.results`.
+    static func url(for query: String, engine: SearchEngine, isOn: Bool, severalLines: Bool = false) -> URL? {
         let trimmed = query.trimmingCharacters(in: .whitespaces)
-        guard isOn, trimmed.count >= 2, CommandRanker.url(from: trimmed) == nil else { return nil }
+        guard isOn, trimmed.count >= 2, severalLines || CommandRanker.url(from: trimmed) == nil else { return nil }
         return engine.suggestionsURL(trimmed)
     }
 
-    func fetch(_ query: String, completion: @escaping ([String]) -> Void) {
+    /// `completion` gets an empty list when the engine can't be reached, and isn't called after another fetch or `cancel`.
+    func fetch(_ query: String, severalLines: Bool = false, completion: @escaping ([String]) -> Void) {
         task?.cancel()
         #if DEBUG
         if let debugAnswer { debugAsked.append(query); completion(debugAnswer(query)); return }
         #endif
-        guard let url = Self.url(for: query, engine: Library.shared.searchEngine, isOn: Self.isOn) else { completion([]); return }
+        guard let url = Self.url(for: query, engine: Library.shared.searchEngine, isOn: Self.isOn, severalLines: severalLines) else { completion([]); return }
         let session = session()
         task = Task {
             try? await Task.sleep(for: .milliseconds(90))
             guard !Task.isCancelled else { return }
-            guard let (data, _) = try? await session.data(from: url), !Task.isCancelled else { return }
-            completion(Self.parse(data))
+            let answer = try? await session.data(from: url)
+            guard !Task.isCancelled else { return }
+            completion(answer.map { Self.parse($0.0) } ?? [])
         }
     }
 

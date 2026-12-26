@@ -61,24 +61,65 @@ import WebKit
         operation.view?.frame = webView.bounds
         operation.showsPrintPanel = true
         operation.showsProgressPanel = true
-        let done = Done {
+        run(operation, for: window) { _ in
             release(id)
             completion()
         }
-        operation.runModal(for: window, delegate: done, didRun: #selector(Done.printOperationDidRun(_:success:contextInfo:)),
-                           contextInfo: Unmanaged.passRetained(done).toOpaque())
+    }
+
+    /// Prints or saves for `window`, then says whether it worked.
+    static func run(_ operation: NSPrintOperation, for window: NSWindow, then done: @escaping (_ success: Bool) -> Void) {
+        let ended = Done(done)
+        operation.runModal(for: window, delegate: ended, didRun: #selector(Done.printOperationDidRun(_:success:contextInfo:)),
+                           contextInfo: Unmanaged.passRetained(ended).toOpaque())
     }
 
     /// File › Print… for the tab's page: a PDF prints as itself, page for page, from WebKit's copy underneath Zigzag's
     /// viewer (read in the page's sandboxed process, and paper is never dark); any other page as Print… lays it out.
     static func print(_ tab: Tab, in window: NSWindow?) {
-        guard let webView = tab.webView else { return }
+        guard canPrint(tab), let webView = tab.webView else { return }
+        if let viewer = tab.quickLookViewer {
+            if let web = viewer.printedView as? WKWebView { print(web, in: window, completion: {}); return }
+            guard let window = window ?? viewer.window, let operation = operation(for: tab, info: info()) else { return }
+            operation.showsPrintPanel = true
+            operation.showsProgressPanel = true
+            operation.runModal(for: window, delegate: nil, didRun: nil, contextInfo: nil)
+            return
+        }
         guard tab.showsPDF, let window = window ?? webView.window else { print(webView, in: window, completion: {}); return }
         let operation = webView.printOperation(with: NSPrintInfo.shared.copy() as! NSPrintInfo)
         operation.view?.frame = webView.bounds
         operation.showsPrintPanel = true
         operation.showsProgressPanel = true
         operation.runModal(for: window, delegate: nil, didRun: nil, contextInfo: nil)
+    }
+
+    /// Whether the tab shows something that prints: a page or a document. Settings has nothing to print, and nor does a
+    /// document Quick Look draws out of process (PowerPoint), which would come out empty.
+    static func canPrint(_ tab: Tab) -> Bool {
+        guard tab.webView != nil, tab.url != nil, tab.settingsView == nil else { return false }
+        return tab.quickLookViewer.map { $0.printedView != nil } ?? true
+    }
+
+    /// Export as PDF: paged like a printout (Letter or A4, whichever this Mac uses), not one endless strip.
+    static func savingInfo(to url: URL) -> NSPrintInfo {
+        let info = NSPrintInfo.shared.copy() as! NSPrintInfo
+        info.jobDisposition = .save
+        info.dictionary()[NSPrintInfo.AttributeKey.jobSavingURL] = url
+        info.horizontalPagination = .fit
+        info.verticalPagination = .automatic
+        info.isHorizontallyCentered = false
+        return info
+    }
+
+    /// What prints the tab: the document over the page where Quick Look draws one, else the page itself.
+    static func operation(for tab: Tab, info: NSPrintInfo) -> NSPrintOperation? {
+        guard canPrint(tab) else { return nil }
+        let shown = tab.quickLookViewer?.printedView ?? tab.webView
+        guard let web = shown as? WKWebView else { return shown.map { NSPrintOperation(view: $0, printInfo: info) } }
+        let operation = web.printOperation(with: info)
+        operation.view?.frame = web.bounds
+        return operation
     }
 
     /// Takes the window's one print place; false while its print sheet is already up.
@@ -94,13 +135,18 @@ import WebKit
         return webView.printOperation(with: info())
     }
 
-    /// Hears the print sheet close, then lets itself go (it was kept by `contextInfo` until then).
+    /// Hears the print sheet close, then lets itself go (it was kept by `contextInfo` until then). WebKit prints a page
+    /// on a thread of its own, and AppKit says it ended from there.
     private final class Done: NSObject {
-        let action: () -> Void
-        init(_ action: @escaping () -> Void) { self.action = action }
-        @objc func printOperationDidRun(_ operation: NSPrintOperation, success: Bool, contextInfo: UnsafeMutableRawPointer?) {
-            action()
-            if let contextInfo { Unmanaged<Done>.fromOpaque(contextInfo).release() }
+        let action: (Bool) -> Void
+        init(_ action: @escaping (Bool) -> Void) { self.action = action }
+        @objc nonisolated func printOperationDidRun(_ operation: NSPrintOperation, success: Bool, contextInfo: UnsafeMutableRawPointer?) {
+            nonisolated(unsafe) let kept = contextInfo
+            let end: @MainActor @Sendable () -> Void = { [self] in
+                action(success)
+                if let kept { Unmanaged<Done>.fromOpaque(kept).release() }
+            }
+            if Thread.isMainThread { MainActor.assumeIsolated(end) } else { DispatchQueue.main.async { MainActor.assumeIsolated(end) } }
         }
     }
 }

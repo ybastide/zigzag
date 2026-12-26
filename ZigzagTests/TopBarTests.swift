@@ -231,6 +231,34 @@ struct TopBarTests {
         #expect(bar.pill.isHidden)
     }
 
+    /// In a small window the extension buttons give way before the site does, and come back with the room.
+    @Test func extensionButtonsLeaveTheSiteItsRoom() throws {
+        let sidebar = SidebarView()
+        let root = BrowserRootView(sidebar: sidebar)
+        root.frame = NSRect(x: 0, y: 0, width: 1000, height: 600)
+        sidebar.holdsAddress = false
+        let bar = root.topBar, address = sidebar.address
+        bar.hold(buttons: sidebar.addressButtons, address: address)
+        root.showsTopBar = true
+        bar.showPage(url: URL(string: "https://fontsinuse.com"), notSecure: false)
+        address.setReader(available: true, active: false)
+        address.setSaved(false, canSave: true)
+        func pin(_ id: String) -> AddressView.Pin { AddressView.Pin(id: id, image: nil, label: id, action: { _ in }, menu: { nil }) }
+        address.setPins([pin("c"), pin("d"), pin("e")], hidden: [pin("a"), pin("b")], animated: false)
+        func showing() -> Int { ["c", "d", "e"].filter { address.pinButton(for: $0)?.isHidden == false }.count }
+        root.layoutSubtreeIfNeeded()
+        #expect(showing() == 3 && bar.pill.frame.width == bar.pill.fittingWidth)
+        for width in stride(from: 640.0, through: 560, by: -10) {
+            root.frame.size.width = width
+            root.layoutSubtreeIfNeeded()
+            #expect(!bar.pill.isHidden && bar.pill.frame.width >= Tokens.Pane.addressMinWidth, "\(width): \(bar.pill.frame.width)")
+            #expect(bar.pill.frame.maxX <= address.frame.minX && address.frame.width == address.buttonsWidth)
+        }
+        root.frame.size.width = 1000
+        root.layoutSubtreeIfNeeded()
+        #expect(showing() == 3)
+    }
+
     @Test func narrowBarNeverGivesTheAddressANegativeWidth() {
         let frames = TopBarView.frames(width: 40, buttons: 3, trafficLightsWidth: 52, trailingInset: 6)
         #expect(frames.address.width == 0)
@@ -259,6 +287,40 @@ struct TopBarTests {
         #expect(topBar.appearance?.name == .aqua)
         topBar.pageColor = nil
         #expect(topBar.appearance == nil)
+    }
+
+    /// A private window on a Mac in light mode: its address field is a dark window's, not its space's light one.
+    @Test func aPrivateWindowsAddressFieldIsDark() async throws {
+        func field(isPrivate: Bool, dark: Bool) async throws -> CGColor {
+            let (controller, done) = BookmarkStoreTests.window(isPrivate: isPrivate)
+            defer { done() }
+            if !isPrivate { controller.window?.appearance = NSAppearance(named: dark ? .darkAqua : .aqua) }
+            controller.root.layoutSubtreeIfNeeded()
+            try await Task.sleep(for: .milliseconds(100))
+            return try #require(controller.sidebar.address.layer?.backgroundColor)
+        }
+        let isPrivate = try await field(isPrivate: true, dark: true), dark = try await field(isPrivate: false, dark: true)
+        let light = try await field(isPrivate: false, dark: false)
+        #expect(CALayer.sameColor(isPrivate, dark), "\(isPrivate), a dark window's is \(dark)")
+        #expect(!CALayer.sameColor(dark, light))
+    }
+
+    /// A page not drawn yet has WebKit's blank under it, white or dark with its window: a private window's is dark on
+    /// a light Mac, and the address was black on it.
+    @Test(arguments: [false, true]) func anUndrawnPagesBarReadsInItsWindowsLook(isDark: Bool) throws {
+        let look = try #require(NSAppearance(named: isDark ? .darkAqua : .aqua))
+        let blank = NSColor(name: nil) { $0.isDark ? .black : .white }
+        let topBar = TopBarView(), bookmarks = BookmarksBarView()
+        topBar.look = look
+        bookmarks.look = look
+        topBar.pageColor = blank
+        bookmarks.ground = blank
+        #expect(topBar.effectiveAppearance.isDark == isDark && bookmarks.effectiveAppearance.isDark == isDark)
+        // And as the window changes under it.
+        let other = try #require(NSAppearance(named: isDark ? .aqua : .darkAqua))
+        topBar.look = other
+        bookmarks.look = other
+        #expect(topBar.effectiveAppearance.isDark == !isDark && bookmarks.effectiveAppearance.isDark == !isDark)
     }
 
     @Test func thePagesColorTakesTheNeutralFills() {
@@ -552,14 +614,14 @@ struct TopBarTests {
 
     /// Runs `body` with Borderless page set to `borderless` for this process only (the arguments domain, never saved),
     /// then as it was.
-    private func withBorderless(_ borderless: Bool, _ body: () -> Void) {
+    private func withBorderless(_ borderless: Bool, _ body: () throws -> Void) rethrows {
         let defaults = UserDefaults.standard
         let before = defaults.volatileDomain(forName: UserDefaults.argumentDomain)
         var arguments = before
         arguments["borderlessPage"] = borderless
         defaults.setVolatileDomain(arguments, forName: UserDefaults.argumentDomain)
         defer { defaults.setVolatileDomain(before, forName: UserDefaults.argumentDomain) }
-        body()
+        try body()
     }
 
     /// Framed, each pane whose strip is up in the bar is one card with it: the card reaches up to the bar's top, its
@@ -851,13 +913,16 @@ struct TopBarTests {
         manager.adopt([tab], in: space)
         manager.select(tab)
         let controller = BrowserWindowController(tabManager: manager, frame: NSRect(x: -6000, y: 200, width: 900, height: 600))
-        let root = controller.root
+        autohideBar(of: controller.root)
+        return (controller, manager, tab)
+    }
+
+    private func autohideBar(of root: BrowserRootView) {
         root.frame = NSRect(x: 0, y: 0, width: 900, height: 600)
         root.showsTopBar = true
         root.barHoldsAddress = true
         root.autohidesBar = true
         root.layoutSubtreeIfNeeded()
-        return (controller, manager, tab)
     }
 
     /// The bar's travel takes its part of the scroll: the page scrolls back by it, and that scroll back is not the
@@ -959,6 +1024,99 @@ struct TopBarTests {
         #expect(root.autohideOffset(at: 0) == travel)
     }
 
+    /// The trackpad's word that fingers started (1), moved (2), lifted (4) or rest on it before they move (128).
+    private func fingers(_ phase: Int64) throws -> NSEvent {
+        let cg = try #require(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: 0, wheel2: 0, wheel3: 0))
+        cg.setIntegerValueField(.scrollWheelEventScrollPhase, value: phase)
+        return try #require(NSEvent(cgEvent: cg))
+    }
+
+    /// Fingers put down to stop a gliding page, without moving, hold the bar as moving ones do (#1059).
+    @Test func fingersThatOnlyRestHoldTheBar() throws {
+        let before = Library.shared.snapshot
+        defer { Library.shared.restore(before) }
+        let (controller, manager, _) = autohideWindow("rest")
+        defer { controller.window?.close(); manager.invalidate() }
+        let root = controller.root
+        let part = root.autohideTravel(at: 0) * 3 / 4
+        controller.debugPointerInWindow = NSPoint(x: 450, y: 100)
+        for phase: Int64 in [1, 4] { controller.noteScrollGesture(try fingers(phase), inPane: 0) }
+        controller.pageScrolled(to: 0, trusted: true, editing: false)
+        controller.pageScrolled(to: part, trusted: true, editing: false)
+        controller.noteScrollGesture(try fingers(128), inPane: 0)
+        controller.settleAutohide()
+        #expect(root.autohideOffset(at: 0) == part, "they rest on the trackpad")
+        controller.noteScrollGesture(try fingers(8), inPane: 0)
+        controller.settleAutohide()
+        #expect(root.autohideOffset(at: 0) == root.autohideTravel(at: 0), "lifted without a scroll")
+    }
+
+    /// With the pointer resting near the window's top, the bar follows a scroll up as anywhere else, comes in under
+    /// the pointer, isn't taken from under it, and left part way there slides all the way in.
+    @Test func aPartShownBarUnderThePointerComesAllTheWayIn() throws {
+        let before = Library.shared.snapshot
+        defer { Library.shared.restore(before) }
+        let (controller, manager, _) = autohideWindow("pointer-band")
+        defer { controller.window?.close(); manager.invalidate() }
+        let root = controller.root
+        let travel = root.autohideTravel(at: 0), bottom = travel * 4
+        func point(_ y: CGFloat) -> NSPoint { root.convert(NSPoint(x: 450, y: y), to: nil) }
+        // Gone with the pointer lower down, which then goes to where the bar was.
+        controller.debugPointerInWindow = point(travel * 3)
+        controller.pageScrolled(to: 0, trusted: true, editing: false)
+        controller.pageScrolled(to: bottom, trusted: true, editing: false)
+        #expect(root.autohideOffset(at: 0) == travel)
+        controller.debugPointerInWindow = point(travel - 10)
+        controller.noteScrollGesture(try fingers(1), inPane: 0)
+        controller.pageScrolled(to: bottom - 4, trusted: true, editing: false)
+        controller.pageScrolled(to: bottom - 8, trusted: true, editing: false)
+        #expect(root.autohideOffset(at: 0) == travel - 8, "the pointer is on the page, not on the bar")
+        // Down to the pointer and past it.
+        controller.pageScrolled(to: bottom - travel + 6, trusted: true, editing: false)
+        controller.pageScrolled(to: bottom - travel + 4, trusted: true, editing: false)
+        #expect(root.autohideOffset(at: 0) == 4)
+        controller.pageScrolled(to: bottom, trusted: true, editing: false)
+        #expect(root.autohideOffset(at: 0) == 4, "a scroll down doesn't take it from under the pointer")
+
+        // Mostly out, with the pointer on the slice that shows.
+        root.setAutohideOffset(travel * 0.6, at: 0)
+        controller.debugPointerInWindow = point(travel / 4)
+        controller.settleAutohide()
+        #expect(root.autohideOffset(at: 0) == travel * 0.6, "fingers still down")
+        controller.noteScrollGesture(try fingers(4), inPane: 0)
+        controller.settleAutohide()
+        #expect(root.autohideOffset(at: 0) == 0)
+
+        // The page's very top brings it back under the pointer too.
+        root.setAutohideOffset(travel * 0.6, at: 0)
+        controller.pageScrolled(to: 0, trusted: true, editing: false)
+        #expect(root.autohideOffset(at: 0) == 0)
+    }
+
+    /// In a split the pointer is on a pane's bar only where that bar is drawn now.
+    @Test func thePointerIsOnWhatShowsOfAPanesBar() {
+        withBorderless(false) {
+            let (row, _) = splitRoot()
+            row.autohidesBar = true
+            row.barHoldsAddress = true
+            row.layoutSubtreeIfNeeded()
+            let half = row.autohideTravel(at: 0) / 2, places = row.tileFrames.map(\.midX)
+            row.setAutohideOffset(half, at: 0)
+            #expect(row.autohideBarContains(NSPoint(x: places[0], y: half - 4), at: 0))
+            #expect(!row.autohideBarContains(NSPoint(x: places[0], y: half + 4), at: 0))
+            #expect(row.autohideBarContains(NSPoint(x: places[1], y: half + 4), at: 1))
+            // Stacked, the lower pane's strip goes up past its card's top, out of sight.
+            let (stacked, _) = splitRoot(vertical: true)
+            stacked.autohidesBar = true
+            stacked.barHoldsAddress = true
+            stacked.layoutSubtreeIfNeeded()
+            stacked.setAutohideOffset(10, at: 1)
+            let top = stacked.secondCard.frame.minY, x = stacked.secondCard.frame.midX
+            #expect(stacked.autohideBarContains(NSPoint(x: x, y: top + 4), at: 1))
+            #expect(!stacked.autohideBarContains(NSPoint(x: x, y: top - 4), at: 1))
+        }
+    }
+
     /// A tall page of 10px rows in an Autohide window.
     private func loadRows(in tab: Tab) async throws -> WKWebView {
         let webView = try #require(tab.webView)
@@ -1010,6 +1168,265 @@ struct TopBarTests {
         #expect(root.autohideOffset(at: 0) == 0)
         now = try await pageY(at: point, in: webView)
         #expect(abs(now - was) <= 1, "⌘L: \(was) then \(now)")
+    }
+
+    /// At its end the page has just enough to scroll: the bar's room comes out of the scroll once, both ways (#1059).
+    @Test func theContentStaysPutAtThePagesEnd() async throws {
+        let before = Library.shared.snapshot
+        defer { Library.shared.restore(before) }
+        let (controller, manager, tab) = autohideWindow("page-end")
+        defer { controller.window?.close(); manager.invalidate() }
+        let root = controller.root
+        let webView = try await loadRows(in: tab)
+        let travel = root.autohideTravel(at: 0), step = (travel / 2).rounded()
+        let frame = webView.convert(webView.bounds, to: nil)
+        let point = NSPoint(x: frame.midX, y: frame.midY)
+        controller.debugPointerInWindow = point
+        // Read once the page has the size the bar left it.
+        func content() async throws -> CGFloat {
+            for _ in 0..<250 {
+                if let height = try await webView.evaluateJavaScript("innerHeight") as? Double, abs(height - webView.bounds.height) < 1 { break }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            return try await pageY(at: point, in: webView)
+        }
+        _ = try await webView.evaluateJavaScript("scrollTo(0, 99999)")
+        let end = try #require(try await webView.evaluateJavaScript("scrollY") as? Double)
+        controller.pageScrolled(to: end - step, trusted: false, editing: false, tab: tab)
+        controller.noteScrollGesture(try fingers(1), inPane: 0)
+        var was = try await content()
+        controller.pageScrolled(to: end, trusted: true, editing: false, tab: tab)
+        #expect(root.autohideOffset(at: 0) == step)
+        var now = try await content()
+        #expect(abs(now - was) <= 1, "going out: \(was) then \(now)")
+
+        root.setAutohideOffset(travel, at: 0)
+        _ = try await content()
+        _ = try await webView.evaluateJavaScript("scrollTo(0, 99999)")
+        controller.pageScrolled(to: try #require(try await webView.evaluateJavaScript("scrollY") as? Double), trusted: false, editing: false, tab: tab)
+        was = try await content()
+        controller.pointerMoved(to: NSPoint(x: 450, y: 2))
+        #expect(root.autohideOffset(at: 0) == 0)
+        now = try await content()
+        #expect(abs(now - was) <= 1, "coming in: \(was) then \(now)")
+    }
+
+    /// How far below its place, on screen, a view's slide has it start: 0 with none.
+    private func slideStart(_ view: NSView) -> CGFloat {
+        guard let layer = view.layer, let slide = layer.animation(forKey: "glide") as? CABasicAnimation,
+              let from = (slide.fromValue as? NSValue)?.caTransform3DValue else { return 0 }
+        return view.superview?.isFlipped == true ? from.m42 : -from.m42
+    }
+
+    /// The same for the page, which rides on a view of its card.
+    private func pageSlideStart(_ root: BrowserRootView, _ tab: Tab) -> CGFloat? {
+        guard let webView = tab.webView else { return nil }
+        return root.card.debugSurface.subviews.first { webView.isDescendant(of: $0) }.map { slideStart($0) }
+    }
+
+    /// With the page at its top the bar comes in over nothing: the page slides down from where it was, no lower first
+    /// (#1059).
+    @Test func thePageSlidesDownWithTheBarAtItsTop() throws {
+        let before = Library.shared.snapshot
+        defer { Library.shared.restore(before); Tokens.Motion.debugAnimationsOn = false }
+        let (controller, manager, tab) = autohideWindow("slide-down")
+        defer { controller.window?.close(); manager.invalidate() }
+        Tokens.Motion.debugAnimationsOn = true
+        let root = controller.root, travel = root.autohideTravel(at: 0)
+        root.paintTopBar(.systemRed)
+        controller.pageScrolled(to: 0, trusted: false, editing: false, tab: tab)
+        root.setAutohideOffset(travel, at: 0)
+        func top() -> CGFloat { root.card.frame.minY + root.card.band }
+        let was = top()
+        let cg = try #require(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: 4, wheel2: 0, wheel3: 0))
+        controller.noteScrollGesture(try #require(NSEvent(cgEvent: cg)), inPane: 0)
+        #expect(root.autohideOffset(at: 0) == 0 && top() > was)
+        #expect(pageSlideStart(root, tab) == was - top(), "it starts where it was")
+    }
+
+    /// A swipe that took the bar away and comes back to the very top slides it in with the page; a scroll up longer
+    /// than what's left of the bar just brings it with it (#1059).
+    @Test func theBarSlidesInAtTheVeryTop() {
+        withBorderless(true) {
+            let before = Library.shared.snapshot
+            defer { Library.shared.restore(before); Tokens.Motion.debugAnimationsOn = false }
+            let (controller, manager, tab) = autohideWindow("slides-in")
+            defer { controller.window?.close(); manager.invalidate() }
+            Tokens.Motion.debugAnimationsOn = true
+            controller.debugPointerInWindow = NSPoint(x: 450, y: 100)
+            let root = controller.root, travel = root.autohideTravel(at: 0)
+            root.paintTopBar(.systemRed)
+            root.setAutohideOffset(travel / 4, at: 0)
+            controller.pageScrolled(to: travel, trusted: false, editing: false)
+            controller.pageScrolled(to: 0, trusted: true, editing: false)
+            #expect(root.autohideOffset(at: 0) == 0)
+            #expect(slideStart(root.topBar) == 0, "the scroll was longer than what was left")
+
+            controller.pageScrolled(to: travel * 2, trusted: true, editing: false)
+            controller.pageScrolled(to: 4, trusted: true, editing: false)
+            #expect(root.autohideOffset(at: 0) == travel, "the same swipe leaves it away")
+            controller.pageScrolled(to: 0, trusted: true, editing: false)
+            #expect(root.autohideOffset(at: 0) == 0)
+            #expect(slideStart(root.topBar) == -travel)
+            #expect(pageSlideStart(root, tab) == -travel)
+        }
+    }
+
+    /// The bar slides as the page does, from where it was to its place: a scroll that catches it on the way moves its
+    /// place, and what's left of both slides stays the same (#1059).
+    @Test func aScrollThatCatchesASlidingBarKeepsItOnThePage() {
+        withBorderless(true) {
+            let before = Library.shared.snapshot
+            defer { Library.shared.restore(before); Tokens.Motion.debugAnimationsOn = false }
+            let (controller, manager, tab) = autohideWindow("caught")
+            defer { controller.window?.close(); manager.invalidate() }
+            Tokens.Motion.debugAnimationsOn = true
+            let root = controller.root, travel = root.autohideTravel(at: 0)
+            root.paintTopBar(.systemRed)
+            root.setAutohideOffset(travel, at: 0)
+            root.setBarOffset(0, animated: true)
+            #expect(slideStart(root.topBar) == -travel)
+            #expect(pageSlideStart(root, tab) == -travel)
+            // The fingers take both 10 points up while they slide.
+            root.setAutohideOffset(10, at: 0)
+            #expect(root.topBar.frame.minY == root.topBarFrame.minY - 10)
+            #expect(slideStart(root.topBar) == -travel)
+            #expect(pageSlideStart(root, tab) == -travel)
+        }
+    }
+
+    /// A page pulled past its top and springing back takes the bar along; the page isn't laid out for it, and a new
+    /// page, a split or Autohide turned off finds the bar in its place (#1059).
+    @Test func theBarBouncesWithThePage() throws {
+        let before = Library.shared.snapshot
+        defer { Library.shared.restore(before) }
+        let (controller, manager, tab) = autohideWindow("bounce")
+        defer { controller.window?.close(); manager.invalidate() }
+        let root = controller.root, webView = try #require(tab.webView)
+        let page = webView.convert(webView.bounds, to: nil), place = root.topBarFrame.minY
+        controller.pageBounced(by: 12)
+        #expect(root.topBar.frame.minY == place + 12 && root.barTop == place + 12)
+        #expect(root.topBar.rowTop == 0, "its buttons go with it")
+        #expect(webView.convert(webView.bounds, to: nil) == page && root.autohideOffset(at: 0) == 0)
+        root.needsLayout = true
+        root.layoutSubtreeIfNeeded()
+        #expect(root.topBar.frame.minY == place + 12, "a layout on the way leaves it there")
+        controller.pageBounced(by: 0)
+        #expect(root.topBar.frame.minY == place)
+        root.setAutohideOffset(root.autohideTravel(at: 0), at: 0)
+        controller.pageBounced(by: 12)
+        #expect(root.barBounce == 0, "a bar that's away stays away")
+        root.setAutohideOffset(0, at: 0)
+
+        controller.pageBounced(by: 12)
+        tab.changed.send(.document)
+        #expect(root.topBar.frame.minY == place, "a new page")
+        controller.pageBounced(by: 12)
+        root.autohidesBar = false
+        #expect(root.topBar.frame.minY == place, "Autohide turned off")
+        controller.pageBounced(by: 12)
+        #expect(root.topBar.frame.minY == place, "a bar that's always there stays")
+        root.autohidesBar = true
+        controller.pageBounced(by: 12)
+        let other = Tab(url: URL(string: "https://example.com/bounce/other")!, title: "B", spaceID: tab.spaceID)
+        manager.adopt([other], in: tab.spaceID)
+        manager.makeSplit(tab, with: other)
+        manager.select(tab)
+        root.setTiles(manager.split(for: tab)?.shape, animated: false)
+        #expect(root.barBounce == 0, "a split")
+        controller.pageBounced(by: 12)
+        #expect(root.barBounce == 0)
+    }
+
+    /// The Bookmarks Bar's row, between the bar and the page, slides with them (#1059).
+    @Test func theBookmarksBarSlidesWithTheBar() {
+        withBorderless(true) {
+            let before = Library.shared.snapshot
+            defer { Library.shared.restore(before); Tokens.Motion.debugAnimationsOn = false }
+            let (controller, manager, tab) = autohideWindow("row")
+            defer { controller.window?.close(); manager.invalidate() }
+            let root = controller.root, travel = root.autohideTravel(at: 0)
+            root.showsBookmarksBar = true
+            root.paintTopBar(.systemRed)
+            root.layoutSubtreeIfNeeded()
+            let row = root.bookmarksBar.frame
+            Tokens.Motion.debugAnimationsOn = true
+            root.setBarOffset(travel, animated: true)
+            #expect(root.bookmarksBar.frame == row.offsetBy(dx: 0, dy: -travel))
+            #expect(slideStart(root.bookmarksBar) == travel && slideStart(root.topBar) == travel)
+            #expect(pageSlideStart(root, tab) == travel)
+        }
+    }
+
+    /// A bar that slides on its own gives its page the new size once: every size is a layout of the website (#1059).
+    @Test func aSlidingBarSizesItsPageOnce() throws {
+        let before = Library.shared.snapshot
+        defer { Library.shared.restore(before); Tokens.Motion.debugAnimationsOn = false }
+        let (controller, manager, tab) = autohideWindow("sized-once")
+        defer { controller.window?.close(); manager.invalidate() }
+        Tokens.Motion.debugAnimationsOn = true
+        let root = controller.root, webView = try #require(tab.webView)
+        root.paintTopBar(.systemRed)
+        root.layoutSubtreeIfNeeded()
+        var heights: [CGFloat] = [], last = webView.frame.height
+        webView.postsFrameChangedNotifications = true
+        let watch = NotificationCenter.default.addObserver(forName: NSView.frameDidChangeNotification, object: webView, queue: nil) { _ in
+            MainActor.assumeIsolated {
+                if webView.frame.height != last { last = webView.frame.height; heights.append(last) }
+            }
+        }
+        defer { NotificationCenter.default.removeObserver(watch) }
+        root.setBarOffset(root.autohideTravel(at: 0), animated: true)
+        #expect(heights.count == 1, "\(heights)")
+        root.setBarOffset(0, animated: true)
+        #expect(heights.count == 2, "\(heights)")
+    }
+
+    /// Framed, the bar goes further than the page: up out of the window, past the card's top. The page scrolls back by
+    /// its own move, not the bar's, so the content follows the fingers to the bar's last point too (#1059).
+    @Test(arguments: [false, true]) func thePageScrollsBackByItsOwnMove(split: Bool) throws {
+        try withBorderless(false) {
+            let before = Library.shared.snapshot
+            defer { Library.shared.restore(before) }
+            let (controller, manager, tab) = autohideWindow("own-move")
+            defer { controller.window?.close(); manager.invalidate() }
+            let root = controller.root
+            if split {
+                let other = Tab(url: URL(string: "https://example.com/own-move/other")!, title: "B", spaceID: tab.spaceID)
+                manager.adopt([other], in: tab.spaceID)
+                manager.makeSplit(tab, with: other)
+                manager.select(tab)
+                root.setTiles(manager.split(for: tab)?.shape, animated: false)
+                root.showsTopBar = true
+                root.barHoldsAddress = true
+                root.autohidesBar = true
+                root.layoutSubtreeIfNeeded()
+            }
+            #expect((root.tiles != nil) == split && tab.webView != nil)
+            let travel = root.autohideTravel(at: 0)
+            #expect(travel == TopBarView.height + inset)
+            func top() -> CGFloat { root.card.frame.minY + root.card.band }
+            controller.pageScrolled(to: 300, trusted: false, editing: false, tab: tab)
+            controller.debugPointerInWindow = NSPoint(x: 450, y: 100)
+            for way: CGFloat in [1, -1] {
+                controller.noteScrollGesture(try fingers(1), inPane: 0)
+                for step in 1...4 {
+                    let was = top()
+                    controller.debugScrollsBack.removeAll()
+                    controller.pageScrolled(to: 300, by: way * travel / 4, trusted: true, editing: false, tab: tab)
+                    #expect(controller.debugScrollsBack.reduce(0, +) == top() - was, "\(way) \(step): the content moves once")
+                }
+                #expect(root.autohideOffset(at: 0) == (way > 0 ? travel : 0))
+            }
+            // Sliding on its own.
+            controller.noteScrollGesture(try fingers(4), inPane: 0)
+            root.setAutohideOffset(travel * 3 / 4, at: 0)
+            let was = top()
+            controller.debugScrollsBack.removeAll()
+            controller.settleAutohide()
+            #expect(root.autohideOffset(at: 0) == travel)
+            #expect(controller.debugScrollsBack.reduce(0, +) == top() - was)
+        }
     }
 
     /// At the page's top the bar's move takes the content with it; the page is given a move where the pointer is.
@@ -1136,6 +1553,10 @@ struct TopBarTests {
         #expect(context.evaluateScript("posted[0].dy").toInt32() == 0, "turned on, the first report is a starting place")
         context.evaluateScript("window.scrollY = 75; handlers.scroll({ target: document }); flush();")
         #expect(context.evaluateScript("posted[1].dy").toInt32() == 15)
+        // Pulled past its top, the page is at its top for the bar's travel, and says how far past it is.
+        context.evaluateScript("window.scrollY = -9; handlers.scroll({ target: document }); flush();")
+        #expect(context.evaluateScript("posted[2].over").toInt32() == 9 && context.evaluateScript("posted[2].y").toInt32() == 0)
+        #expect(context.evaluateScript("posted[1].over").toInt32() == 0)
         context.evaluateScript("window.__zigzagAutohide = false")
         #expect(context.evaluateScript("Object.keys(handlers).length").toInt32() == 0, "off again, the listeners go")
 
@@ -1180,6 +1601,33 @@ struct TopBarTests {
         controller.commandBar.dismiss()
         controller.pageScrolled(to: travel * 3 + 10, trusted: true, editing: false)
         #expect(root.autohideOffset(at: 0) == 10)
+    }
+
+    /// From Passwords or Import, ⌘L goes to the browser window and brings its bar back too. Again, the address being
+    /// edited there stays.
+    @Test func openLocationFromAnotherWindowBringsTheBarBack() throws {
+        let windows = WindowManager.shared
+        let controller = windows.newWindow(url: URL(string: "http://127.0.0.1:9/"), showCommandBar: false, placement: .behind)
+        windows.debugTarget = controller
+        // Away from the pointer, which holds the bar out.
+        controller.window?.setFrameOrigin(NSPoint(x: -6000, y: 200))
+        defer {
+            controller.commandBar.dismiss()
+            windows.debugTarget = nil
+            controller.window?.close()
+            windows.forgetClosedForTesting()
+        }
+        let root = controller.root, app = try #require(NSApp.delegate as? AppDelegate)
+        autohideBar(of: root)
+        let travel = root.autohideTravel(at: 0)
+        controller.pageScrolled(to: 0, trusted: true, editing: false)
+        controller.pageScrolled(to: travel * 2, trusted: true, editing: false)
+        #expect(root.autohideOffset(at: 0) == travel)
+        app.openLocation(nil)
+        #expect(root.autohideOffset(at: 0) == 0)
+        #expect(controller.commandBar.isVisible && controller.commandBar.mode == .editCurrent)
+        app.openLocation(nil)
+        #expect(controller.commandBar.isVisible)
     }
 
     /// With the page already at its top, a scroll up has nothing to report: the wheel itself brings the bar back.
@@ -1302,6 +1750,39 @@ struct TopBarTests {
         #expect(root.autohideOffset(at: 0) == travel, "a navigation change is not a new page")
         tab.changed.send(.document)
         #expect(root.autohideOffset(at: 0) == 0, "a new document starts with the bar down")
+    }
+
+    /// In a split, a page that loads in the pane you aren't in has its bar back; the page you're in keeps its own as
+    /// it was.
+    @Test func aNewDocumentInTheOtherPaneBringsItsBarBack() {
+        let before = Library.shared.snapshot
+        let place = BrowserRootView.addressBarPlace
+        defer { Library.shared.restore(before); BrowserRootView.addressBarPlace = place }
+        BrowserRootView.addressBarPlace = .autohide
+        let space = Library.shared.spaces[0].id
+        let manager = TabManager(spaceID: space)
+        defer { manager.invalidate() }
+        let tabs = (0..<2).map { Tab(url: URL(string: "https://example.com/other-pane/\($0)")!, title: "\($0)", spaceID: space) }
+        manager.adopt(tabs, in: space)
+        manager.makeSplit(tabs[0], with: tabs[1])
+        manager.select(tabs[0])
+        let controller = BrowserWindowController(tabManager: manager, frame: NSRect(x: -6000, y: 200, width: 900, height: 600))
+        defer { controller.window?.close() }
+        let root = controller.root
+        controller.placeAddress()
+        controller.debugPointerInWindow = NSPoint(x: 450, y: 100)
+        #expect(root.tiles != nil && root.autohidesBar)
+        for i in 0..<2 {
+            controller.pageScrolled(to: 0, trusted: true, editing: false, inPane: i, tab: tabs[i])
+            controller.pageScrolled(to: 500, trusted: true, editing: false, inPane: i, tab: tabs[i])
+            #expect(root.autohideOffset(at: i) > 0)
+        }
+        let own = root.autohideOffset(at: 0)
+        tabs[1].changed.send(.navigation)
+        #expect(root.autohideOffset(at: 1) > 0, "a navigation change is not a new page")
+        tabs[1].changed.send(.document)
+        #expect(root.autohideOffset(at: 1) == 0, "the page that loaded has its bar back")
+        #expect(root.autohideOffset(at: 0) == own, "the page you're in keeps its own")
     }
 
     /// A trackpad scroll can close the bar and lock it, but the next key scroll is a new gesture: an arrow or space
@@ -1482,6 +1963,13 @@ struct TopBarTests {
             let shown = root.card.debugSurface.layer?.backgroundColor
             #expect((shown?.alpha ?? 0) > 0.99, "the bar's band must not be see-through")
             #expect(root.topBar.pageColor?.alphaComponent ?? 0 > 0.99)
+            // From light to dark it's another color, so what's drawn on the bar changes with it.
+            let looks = [false, true].map { dark -> NSColor? in
+                controller.window?.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+                return root.topBar.pageColor
+            }
+            controller.window?.appearance = nil
+            #expect(looks[0] != nil && looks[0] != looks[1])
         }
         withBorderless(true) {
             root.setSidebarVisible(false, animated: false)

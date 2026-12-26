@@ -14,8 +14,11 @@ final class PageDialogSheet: NSView {
 
     enum Result {
         case confirmed([String])
+        /// Answered another way (`answer(tag:with:)`), with these values.
+        case given([String])
         case cancelled
-        /// Nobody answered: the page it was about went, or the load it was about was stopped.
+        /// Nobody answered: the page or window it was about went, the load it was about was stopped, or it was settled
+        /// elsewhere.
         case left
         /// Don't show this page's dialogs any more (until it loads something new).
         case blocked
@@ -50,6 +53,9 @@ final class PageDialogSheet: NSView {
     private let panel = FloatingPanelView()
     private let header: DialogHeader
     private let body: NSTextField
+    /// The message again, never shown, for measuring it cut to a number of lines.
+    private let bodyRuler: NSTextField
+    private let bodyScroll = OverlayScrollView()
     private var inputs: [FilledField] = []
     private let buttons = DialogButtons()
     private let confirm: PillButton
@@ -82,18 +88,23 @@ final class PageDialogSheet: NSView {
     private init(title: String, message: String, fields: [Field], confirmTitle: String, cancelTitle: String?, showsCancel: Bool, offersBlock: Bool,
                  savedLogins: SavedLogins?, choices: [Choice], remember: String?, completion: @escaping (Result) -> Void) {
         header = DialogHeader(title: title)
-        body = NSTextField(wrappingLabelWithString: message)
+        let shown = message.prefix(Self.longestMessage), text = shown.endIndex < message.endIndex ? String(shown) + "…" : message
+        body = NSTextField(wrappingLabelWithString: text)
+        bodyRuler = NSTextField(wrappingLabelWithString: text)
         confirm = PillButton(title: confirmTitle, style: .prominent)
         self.completion = completion
         super.init(frame: .zero)
         if let cancelTitle { cancel.title = cancelTitle }
         wantsLayer = true
-        body.font = Tokens.Font.body()
+        [body, bodyRuler].forEach { $0.font = Tokens.Font.body() }
         body.textColor = Tokens.Color.textPrimary
         body.isSelectable = true
-        body.maximumNumberOfLines = 12
+        bodyScroll.drawsBackground = false
+        bodyScroll.borderType = .noBorder
+        bodyScroll.useSlimScroller()
+        bodyScroll.documentView = body
         addSubview(panel)
-        [header, body, buttons].forEach { panel.addSubview($0) }
+        [header, bodyScroll, buttons].forEach { panel.addSubview($0) }
         for field in fields {
             let input = FilledField(placeholder: field.placeholder, secure: field.secure)
             input.stringValue = field.value
@@ -111,7 +122,7 @@ final class PageDialogSheet: NSView {
                 row.onClick = { [weak self] _ in self?.chosen = index }
                 row.onDoubleClick = { [weak self] in
                     self?.chosen = index
-                    self?.finishChoosing()
+                    self?.accept()
                 }
                 choiceList.addSubview(row)
                 choiceRows.append(row)
@@ -135,7 +146,7 @@ final class PageDialogSheet: NSView {
             buttons.leading = [saved]
             saved.onClick = { [weak self] _ in self?.toggleSavedMenu() }
         }
-        confirm.onClick = { [weak self] _ in self?.finishChoosing() }
+        confirm.onClick = { [weak self] _ in self?.accept() }
         cancel.onClick = { [weak self] _ in self?.finish(.cancelled) }
         block.onClick = { [weak self] _ in self?.finish(.blocked) }
         panel.onLayout = { [weak self] in self?.layoutPanel() }
@@ -144,7 +155,14 @@ final class PageDialogSheet: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
+
+    /// Return, the main button or a double-click on a choice. A choice takes none in its first half second on screen:
+    /// one meant for the page would send a certificate unread.
+    private func accept() {
+        guard choiceRows.isEmpty || Toast.acceptsAction(shownAt: shownAt) else { return }
+        finishChoosing()
+    }
 
     /// The selected choice if there's a list, else the fields' contents.
     private func finishChoosing() {
@@ -167,7 +185,7 @@ final class PageDialogSheet: NSView {
         guard let host = page ?? window.contentView else { return .cancelled }
         // One at a time on a page: a second question (two sign-ins at once) waits for the first, never stacks on it.
         let key = ObjectIdentifier(host)
-        let turn = Turn(subject: subject, tag: tag)
+        let turn = Turn(subject: subject, tag: tag, page: page.map(ObjectIdentifier.init))
         queue[key, default: []].append(turn)
         defer { end(turn, on: key) }
         if queue[key]?.first !== turn { await withCheckedContinuation { turn.start = $0 } }
@@ -182,12 +200,14 @@ final class PageDialogSheet: NSView {
     private final class Turn {
         let subject: Subject
         let tag: String?
+        let page: ObjectIdentifier?
         /// Set while it waits.
         var start: CheckedContinuation<Void, Never>?
         var isOver = false
-        init(subject: Subject, tag: String?) {
+        init(subject: Subject, tag: String?, page: ObjectIdentifier?) {
             self.subject = subject
             self.tag = tag
+            self.page = page
         }
         func begin() {
             start?.resume()
@@ -232,45 +252,77 @@ final class PageDialogSheet: NSView {
             sheet.subject = subject
             sheet.homeWindow = window
             open = open.filter { $0.sheet != nil } + [WeakBox(sheet: sheet)]
-            // Closing the window doesn't take its views down with it: the page hears "cancel", not silence. Its tab
+            // Closing the window doesn't take its views down with it: its question goes unanswered, not on waiting. Its tab
             // may be out of sight, or have moved to another window, so it's the window it's on now, else where it asked.
             sheet.closeObserver = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: nil, queue: .main) { [weak sheet] note in
                 let closing = ObjectIdentifier(note.object as AnyObject)
                 MainActor.assumeIsolated {
                     guard let sheet, let window = sheet.window ?? sheet.homeWindow, ObjectIdentifier(window) == closing else { return }
-                    sheet.finish(.cancelled)
+                    sheet.finish(.left)
                 }
             }
             sheet.layer?.backgroundColor = sheet.cgColor(Tokens.Color.scrim)
-            // Return answers (the page asked, and is waiting); Escape cancels. Only while it's on screen, and only when
-            // the keyboard is on its page: typing in the sidebar's address, or another pane, stays there.
             sheet.monitor = EventMonitors.add(matching: .keyDown) { [weak sheet] event in
-                guard let sheet, let window = sheet.window, event.window === window, sheet.ownsKeyboard else { return event }
-                // Return that commits a word being composed (Chinese, Japanese) belongs to the field.
-                if (window.firstResponder as? NSTextView)?.hasMarkedText() == true { return event }
-                // While the saved passwords are listed, the keys choose among them.
-                if let menu = sheet.savedMenu {
-                    switch event.keyCode {
-                    case 125: menu.move(1); return nil
-                    case 126: menu.move(-1); return nil
-                    case 36, 76: if case .login(let login)? = menu.selected { sheet.pickSaved(login) }; return nil
-                    case 53: sheet.closeSavedMenu(); return nil
-                    default: break
-                    }
-                }
-                switch event.keyCode {
-                case 36, 76: sheet.finishChoosing(); return nil
-                case 125 where !sheet.choiceRows.isEmpty: sheet.moveChoice(1); return nil
-                case 126 where !sheet.choiceRows.isEmpty: sheet.moveChoice(-1); return nil
-                case 53: sheet.finish(sheet.cancel.superview == nil ? .confirmed([]) : .cancelled); return nil
-                default: return event
-                }
+                guard let sheet, let window = sheet.window, event.window === window else { return event }
+                return sheet.handle(event, in: window)
             }
             // A background tab's sheet waits until the tab is in front (`viewDidMoveToWindow` shows it). In front,
             // What's New makes way for it.
             WhatsNewSheet.makeRoom(in: host.window)
             sheet.place(over: host)
         }
+    }
+
+    /// Every key while it's on screen. Return answers (the page asked, and is waiting), or presses the button Tab
+    /// reached; Escape cancels. Only when the keyboard is on its page: typing in the sidebar's address, or another pane,
+    /// stays there.
+    func handle(_ event: NSEvent, in window: NSWindow) -> NSEvent? {
+        // A menu open in the window has the keys.
+        guard ownsKeyboard, !MenuPanel.isOpen(in: window) else { return event }
+        // Return that commits a word being composed (Chinese, Japanese) belongs to the field.
+        if (window.firstResponder as? NSTextView)?.hasMarkedText() == true { return event }
+        // While the saved passwords are listed, the keys choose among them.
+        if let menu = savedMenu {
+            switch event.keyCode {
+            case 125: menu.move(1); return nil
+            case 126: menu.move(-1); return nil
+            case 36, 76: if case .login(let login)? = menu.selected { pickSaved(login) }; return nil
+            case 53: closeSavedMenu(); return nil
+            default: break
+            }
+        }
+        let plain = event.modifierFlags.intersection([.command, .option, .control]).isEmpty
+        switch event.keyCode {
+        case 36, 76:
+            // A button Tab reached takes Return itself.
+            if plain, buttons.focused != nil { return event }
+            // Held down since the page had it, Return never makes a choice.
+            if choiceRows.isEmpty || !event.isARepeat { accept() }
+            return nil
+        case 125 where !choiceRows.isEmpty: moveChoice(1); return nil
+        case 126 where !choiceRows.isEmpty: moveChoice(-1); return nil
+        case 53: finish(cancel.superview == nil ? .confirmed([]) : .cancelled); return nil
+        // The list of Zigzag Minis and Capture, over the page too, take keys of their own.
+        case _ where MiniListPanel.isOpen(in: window) || (window.windowController as? BrowserWindowController)?.capture.isActive == true: return event
+        case 48 where plain:
+            window.moveFocus(among: inputs.map(\.field) + [rememberPill].compactMap { $0 } + buttons.onScreenOrder, backward: event.modifierFlags.contains(.shift))
+            return nil
+        default:
+            guard page != nil, !Self.isShortcut(event) else { return event }
+            // Typing stops here rather than go on to the page underneath, as it would from a button too. Only the
+            // dialog's text and Space on a button take it.
+            let focused = hasKeyboard ? window.firstResponder : nil
+            return focused is NSTextView || (focused is InteractiveView && plain && event.keyCode == 49) ? event : nil
+        }
+    }
+
+    /// Not typing: ⌘ or ⌃ with a key, a function key (F12), or keys a menu item or an extension answers to, as ⌥ alone
+    /// also types characters (@ on a German keyboard).
+    private static func isShortcut(_ event: NSEvent) -> Bool {
+        if !event.modifierFlags.isDisjoint(with: [.command, .control]) { return true }
+        guard let combo = Shortcuts.combo(from: event), let key = combo.key.unicodeScalars.first else { return false }
+        return (NSF1FunctionKey...NSF35FunctionKey).contains(Int(key.value)) || BrowserWindow.menuItem(for: event, in: NSApp.mainMenu) != nil
+            || ExtensionShortcuts.extensionUsing(combo) != nil
     }
 
     /// Into `host`, or where it's seen while `host` isn't: in what covers the page (`Tab.pageCover`), or over a page not
@@ -311,20 +363,23 @@ final class PageDialogSheet: NSView {
     /// Whether the keyboard is with this dialog: in one of its fields, or on the page or viewer it covers.
     private var ownsKeyboard: Bool {
         guard let responder = window?.firstResponder as? NSView else { return page == nil }
-        if responder.isDescendant(of: self) { return true }
+        if hasKeyboard { return true }
         guard let page else { return true }
         return responder.isDescendant(of: page) || pageTab?.pageCover.map { responder.isDescendant(of: $0) } == true
     }
 
+    /// In one of its own fields or buttons.
+    private var hasKeyboard: Bool { (window?.firstResponder as? NSView)?.isDescendant(of: self) == true }
+
     /// Where typing goes once it's answered: the page, which hands it on to a viewer over it, or Reader's article.
     private var typingPlace: NSView? { pageTab?.readerWebView ?? page }
 
-    /// Answered another way (an extension gave the sign-in it asks for): the sheet tagged so goes, with these values.
-    /// Whether one was up to answer.
+    /// Answered another way (an extension gave the sign-in it asks for, or another page's sheet did): the sheets tagged
+    /// so go, with these values. Whether one was up to answer.
     @discardableResult
     static func answer(tag: String, with values: [String]) -> Bool {
         let tagged = open.compactMap(\.sheet).filter { $0.answers == tag && $0.isUp }
-        tagged.forEach { $0.finish(.confirmed(values)) }
+        tagged.forEach { $0.finish(.given(values)) }
         open = open.filter { $0.sheet?.isUp == true }
         return !tagged.isEmpty
     }
@@ -333,6 +388,14 @@ final class PageDialogSheet: NSView {
     static func cancel(tag: String) {
         for turns in queue.values { drop(turns) { $0.tag == tag } }
         for box in open where box.sheet?.answers == tag && box.sheet?.isUp == true { box.sheet?.finish(.left) }
+        open = open.filter { $0.sheet?.isUp == true }
+    }
+
+    /// The same for the one asked on `page` (nil: over a window); another page's stays.
+    static func cancel(tag: String, on page: WKWebView?) {
+        let asker = page.map(ObjectIdentifier.init)
+        for turns in queue.values { drop(turns) { $0.tag == tag && $0.page == asker } }
+        for box in open where box.sheet?.answers == tag && box.sheet?.isUp == true && box.sheet?.page === page { box.sheet?.finish(.left) }
         open = open.filter { $0.sheet?.isUp == true }
     }
 
@@ -460,6 +523,8 @@ final class PageDialogSheet: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { isLeaving ? nil : super.hitTest(point) }
     /// Reappears without animation when its tab comes back.
     private var hasShown = false
+    /// When it last came on screen.
+    var shownAt = Date.distantFuture
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
@@ -470,8 +535,11 @@ final class PageDialogSheet: NSView {
             if page == nil { finish(.cancelled) }
             return
         }
+        shownAt = Date()
         needsLayout = true
         layoutSubtreeIfNeeded()
+        // In the window only to be pictured: it arrives, and takes the keyboard, once its tab is shown.
+        guard pageTab?.isHeldOutOfSight != true else { return }
         // First appearance: dimming fades in as the sheet grows from just below center.
         if hasShown {
             panel.present(arrival: .instant)
@@ -481,7 +549,9 @@ final class PageDialogSheet: NSView {
             Tokens.Motion.fadeBackdrop(self, entering: true)
             panel.growsFrom = Tokens.Motion.sheetOrigin
             panel.present(arrival: .pop)
+            Announcement.post(Words.sentences(header.title.stringValue, body.stringValue), priority: .high)
         }
+        if bodyScrolls { bodyScroll.flashScrollers() }
         // The card puts the keyboard on the page as the tab comes in front; the dialog's field takes it after that.
         DispatchQueue.main.async { [weak self] in
             guard let self, self.window === window else { return }
@@ -500,9 +570,18 @@ final class PageDialogSheet: NSView {
     override func rightMouseDown(with event: NSEvent) {}
     override func scrollWheel(with event: NSEvent) {}
 
-    private var bodyHeight: CGFloat { ceil(body.sizeThatFits(NSSize(width: width - pad * 2 + Label.inset * 2, height: 600)).height) }
-    /// The message's height as shown: whole, or cut to the lines that leave the buttons in view in a short pane.
+    /// A page can send any amount of text: past this many characters it ends in "…".
+    private static let longestMessage = 10_000
+    /// The message's height cut to `lines`, or whole for 0.
+    private func bodyHeight(lines: Int) -> CGFloat {
+        bodyRuler.maximumNumberOfLines = lines
+        return ceil(bodyRuler.sizeThatFits(NSSize(width: width - pad * 2 + Label.inset * 2, height: 1_000_000)).height)
+    }
+    /// The message's height, and as shown: up to 12 lines, fewer in a short pane so the buttons stay in view. The rest
+    /// scrolls, and what shows ends partway through a line, so it's seen to go on.
+    private var bodyHeight: CGFloat = 0
     private var shownBodyHeight: CGFloat = 0
+    private var bodyScrolls: Bool { bodyHeight > shownBodyHeight }
     private let fieldHeight = Tokens.Metric.controlHeight
     /// Up to four visible; more scroll.
     private var choicesHeight: CGFloat {
@@ -516,11 +595,10 @@ final class PageDialogSheet: NSView {
         let inner = width - pad * 2
         let rest = pad - header.topSlack(for: inner) + header.height(for: inner) + Tokens.Space.x2 + Tokens.Dialog.gap + fields
             + choicesHeight + rememberHeight + (inputs.isEmpty ? 0 : Tokens.Space.x2) + buttons.height(for: inner) + pad
-        // Too tall for the pane: the message gives up whole lines, keeping one, so the buttons stay on screen.
         let line = ceil(NSLayoutManager().defaultLineHeight(for: body.font ?? Tokens.Font.body()))
-        let room = bounds.height - Tokens.Space.x2 * 2 - rest
-        shownBodyHeight = bodyHeight <= room ? bodyHeight : max(line, floor(room / line) * line)
-        body.cell?.truncatesLastVisibleLine = shownBodyHeight < bodyHeight
+        let room = min(bounds.height - Tokens.Space.x2 * 2 - rest, bodyHeight(lines: 12))
+        bodyHeight = bodyHeight(lines: 0)
+        shownBodyHeight = bodyHeight <= room ? bodyHeight : max(line, (floor(room / line - 0.5) + 0.5) * line)
         let height = rest + shownBodyHeight
         panel.frame = NSRect(x: round((bounds.width - width) / 2), y: max(0, round((bounds.height - height) / 2.4)), width: width, height: height)
     }
@@ -529,9 +607,11 @@ final class PageDialogSheet: NSView {
         let inner = panel.bounds.width - pad * 2
         // The title's caps as far from the top as the buttons are from the foot.
         header.frame = NSRect(x: pad, y: pad - header.topSlack(for: inner), width: inner, height: header.height(for: inner))
-        // Set out by the label inset, so its first letter lines up with the title's.
-        body.frame = NSRect(x: pad - Label.inset, y: header.frame.maxY + Tokens.Space.x2, width: inner + Label.inset * 2, height: shownBodyHeight)
-        var y = body.frame.maxY + Tokens.Dialog.gap
+        // Set out by the label inset, so its first letter lines up with the title's; the scroller is in the padding.
+        bodyScroll.frame = NSRect(x: pad - Label.inset, y: header.frame.maxY + Tokens.Space.x2, width: inner + Label.inset + CardRow.inset, height: shownBodyHeight)
+        bodyScroll.verticalScrollElasticity = bodyScrolls ? .allowed : .none
+        body.frame = NSRect(x: 0, y: 0, width: inner + Label.inset * 2, height: bodyHeight)
+        var y = bodyScroll.frame.maxY + Tokens.Dialog.gap
         for input in inputs {
             input.frame = NSRect(x: pad, y: y, width: inner, height: fieldHeight)
             y += fieldHeight + Tokens.Space.x2
@@ -581,7 +661,7 @@ private final class ChoiceRow: InteractiveView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
     override func accessibilityValue() -> Any? { isSelected ? 1 : 0 }
 
     override func layout() {

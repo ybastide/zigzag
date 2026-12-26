@@ -14,6 +14,35 @@ struct SettingsPageTests {
         }
     }
 
+    /// Its space's color changed while Settings is open: switches that are on and the chosen section take the new accent
+    /// at once, not when the pointer next passes over them.
+    @Test func switchesTakeTheSpacesNewColorAtOnce() async throws {
+        let before = Library.shared.snapshot
+        defer { Library.shared.restore(before) }
+        let space = Library.shared.addSpace(name: "Changing", color: .sky)
+        let manager = TabManager(spaceID: space.id)
+        defer { manager.invalidate() }
+        let controller = BrowserWindowController(tabManager: manager, frame: NSRect(x: -6000, y: 200, width: 1100, height: 760))
+        defer { controller.window?.close() }
+        let settings = SettingsView(pane: .sidebar)
+        settings.frame = controller.root.bounds
+        controller.root.addSubview(settings)
+        defer { settings.removeFromSuperview() }
+        settings.layoutSubtreeIfNeeded()
+        let toggle = settings.debugEdgeSidebarToggle
+        toggle.isOn = true
+        let section = try #require(settings.selfAndDescendants(of: SelectionGlide.self).first)
+        func accent() -> CGColor { settings.cgColor(Brand.Theme.for(settings).accent) }
+        let old = accent()
+        #expect(toggle.layer?.backgroundColor == old)
+
+        Library.shared.setLook(space.withDefaultColors(.coral))
+        for _ in 0..<100 where toggle.layer?.backgroundColor == old { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(accent() != old)
+        #expect(toggle.layer?.backgroundColor == accent())
+        #expect(section.tint.map { settings.cgColor($0) } == accent())
+    }
+
     @Test func readsTheAddressAPageLeaves() {
         // What history.replaceState leaves for General, and an address typed by hand.
         #expect(SettingsPage.pane(for: URL(string: "zigzag://settings/")) == .general)
@@ -201,6 +230,284 @@ struct SettingsPageTests {
         #expect(settings.debugFound.contains("Proxy"))
     }
 
+    /// What's chosen in another window's Settings, or on another Mac, shows once this window is in front again (#1057).
+    @Test func choicesMadeElsewhereShowOnceTheWindowIsBack() throws {
+        let suite = "SettingsPageTests-\(UUID().uuidString)"
+        let launch = LaunchChoice.defaults, permissions = SitePermissions.defaults, standard = UserDefaults.standard
+        LaunchChoice.defaults = try #require(UserDefaults(suiteName: suite))
+        SitePermissions.defaults = LaunchChoice.defaults
+        let switches: [(pane: SettingsPane, row: String, key: String)] = [
+            (.general, "Install updates automatically", "SUAutomaticallyUpdate"), (.general, "Beta updates", "BetaUpdates"),
+            (.privacy, "Show Favorites and pinned tabs in private windows", SidebarView.privatePinsKey),
+            (.passwords, "Fill forms from My Card", "FormsAutofill")
+        ]
+        let kept = (switches.map(\.key) + ["TranslateInto"]).map { ($0, standard.object(forKey: $0)) }
+        defer {
+            for (key, value) in kept { standard.set(value, forKey: key) }
+            LaunchChoice.defaults.removeScratchSuite(suite)
+            LaunchChoice.defaults = launch
+            SitePermissions.defaults = permissions
+        }
+        standard.removeObject(forKey: "TranslateInto")
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1040, height: 776), styleMask: [.borderless], backing: .buffered, defer: false)
+        let settings = SettingsView(pane: .general)
+        settings.frame = NSRect(x: 0, y: 0, width: 1040, height: 776)
+        window.contentView?.addSubview(settings)
+        func control<Control: NSView>(_ title: String, in pane: SettingsPane) throws -> Control {
+            func all(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(all) }
+            settings.show(pane)
+            settings.layoutSubtreeIfNeeded()
+            settings.debugReadNow()
+            return try #require(all(settings).lazy.compactMap { $0 as? FormRow }.first { $0.debugTitle == title }?.control as? Control)
+        }
+        let toggles: [Toggle] = try switches.map { try control($0.row, in: $0.pane) }
+        let onLaunch: DropdownButton = try control("On launch", in: .general)
+        let into: DropdownButton = try control("Translate pages into", in: .translation)
+        let asks: Toggle = try control("Ask before a site downloads files", in: .privacy)
+        settings.debugShowLanguages([("de", "German"), ("fr", "French")])
+        #expect(onLaunch.selectedIndex == 0 && into.selectedIndex == 0 && !asks.isOn)
+
+        let flipped = toggles.map { !$0.isOn }
+        for (index, item) in switches.enumerated() { standard.set(flipped[index], forKey: item.key) }
+        LaunchChoice.choice = .fresh
+        PageTranslator.chosenLanguage = "fr"
+        SitePermissions.asksBeforeDownloads = true
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
+        #expect(toggles.map(\.isOn) == flipped)
+        #expect(onLaunch.selectedIndex == 1 && into.selectedIndex == 2 && asks.isOn)
+    }
+
+    /// A space's tabs are counted in every window but a private one, so one open elsewhere never reads Empty (#1057).
+    @Test func aSpacesOpenTabsAreCountedInEveryWindow() throws {
+        let before = Library.shared.snapshot
+        let space = Library.shared.addSpace(name: "Counted", color: .fern)
+        func open(isPrivate: Bool = false) -> BrowserWindowController {
+            WindowManager.shared.newWindow(spaceID: space.id, showCommandBar: false, isPrivate: isPrivate, placement: .behind)
+        }
+        let front = open(), other = open(), hidden = open(isPrivate: true)
+        WindowManager.shared.debugTarget = front
+        defer {
+            WindowManager.shared.debugTarget = nil
+            [hidden, other, front].forEach { $0.window?.close() }
+            Library.shared.restore(before)
+        }
+        func count() -> Int { Set([front, other].flatMap { $0.tabManager.tabs(in: space.id).map(\.id) }).count }
+        let started = count()
+        let row = SpaceSettingsRow(space: space)
+        for window in [front, other, other, hidden] { window.tabManager.newTab(url: URL(string: "about:blank"), spaceID: space.id) }
+        #expect(count() == started + 3)
+        row.refreshSummary()
+        #expect(row.detail.stringValue.contains("\(count()) open tabs"))
+        #expect(SpaceSettingsRow(space: space).detail.stringValue == row.detail.stringValue)
+    }
+
+    /// An address typed for a custom search engine is kept when its field is left, as with Return; one Zigzag can't use
+    /// is marked and not kept. Emptied, it's cleared with Return alone. One changed in another window's Settings shows
+    /// here, and an unedited field left puts nothing back over it. A refused one is said once, and again only for Return
+    /// (#1057).
+    @Test func aCustomSearchAddressIsKeptWhenItsFieldIsLeft() throws {
+        let library = Library.shared
+        let engine = library.searchEngine, template = UserDefaults.standard.object(forKey: "CustomSearchTemplate")
+        defer {
+            library.searchEngine = engine
+            UserDefaults.standard.set(template, forKey: "CustomSearchTemplate")
+        }
+        SearchEngine.customTemplate = ""
+        library.searchEngine = .custom
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1040, height: 776), styleMask: [.borderless], backing: .buffered, defer: false)
+        let settings = SettingsView(pane: .search)
+        settings.frame = NSRect(x: 0, y: 0, width: 1040, height: 776)
+        window.contentView?.addSubview(settings)
+        settings.layoutSubtreeIfNeeded()
+        func all(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(all) }
+        let field = try #require(all(settings).lazy.compactMap { $0 as? FormRow }.first { $0.debugTitle == "Search address" }?.control as? FilledField)
+        func enter(_ text: String) throws {
+            #expect(window.makeFirstResponder(field.field))
+            let editor = try #require(field.field.currentEditor() as? NSTextView)
+            editor.insertText(text, replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+        }
+        let first = "http://127.0.0.1/first?q=%s", second = "http://127.0.0.1/second?q=%s"
+        try enter(first)
+        #expect(window.makeFirstResponder(nil))
+        #expect(SearchEngine.customTemplate == first && !field.isInvalid)
+        try enter("no words here")
+        #expect(window.makeFirstResponder(nil))
+        #expect(SearchEngine.customTemplate == first && field.isInvalid && field.stringValue == "no words here")
+        #expect(Toast.showsAnother(over: settings))
+        Toast.hide(over: settings)
+        #expect(window.makeFirstResponder(field.field))
+        #expect(window.makeFirstResponder(nil))
+        #expect(!Toast.showsAnother(over: settings) && field.isInvalid)
+        #expect(window.makeFirstResponder(field.field))
+        try #require(field.field.currentEditor() as? NSTextView).insertNewline(nil)
+        #expect(Toast.showsAnother(over: settings))
+        Toast.hide(over: settings)
+        #expect(window.makeFirstResponder(nil))
+        #expect(!Toast.showsAnother(over: settings) && field.isInvalid)
+        try enter("")
+        #expect(window.makeFirstResponder(nil))
+        #expect(SearchEngine.customTemplate == first && !field.isInvalid && field.stringValue == first)
+        try enter("")
+        try #require(field.field.currentEditor() as? NSTextView).insertNewline(nil)
+        #expect(window.makeFirstResponder(nil))
+        #expect(SearchEngine.customTemplate.isEmpty && field.stringValue.isEmpty)
+
+        SearchEngine.customTemplate = second
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
+        #expect(field.stringValue == second && !field.isInvalid)
+        #expect(window.makeFirstResponder(field.field))
+        SearchEngine.customTemplate = first
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: window)
+        #expect(field.stringValue == second)
+        #expect(window.makeFirstResponder(nil))
+        #expect(SearchEngine.customTemplate == first && field.stringValue == first)
+    }
+
+    /// Proxy and Secure DNS changed in another window's Settings show here at once, so a change made here never puts the
+    /// old ones back. What's being typed stays, and so does an address that was refused (#1057).
+    @Test func aProxyChangedInAnotherWindowShowsHereAtOnce() throws {
+        let suite = "SettingsPageTests-\(UUID().uuidString)"
+        let saved = ProxySettings.defaults
+        ProxySettings.defaults = try #require(UserDefaults(suiteName: suite))
+        let library = Library.shared
+        let work = library.addProfile(name: "Network test work")
+        defer {
+            if library.removeProfile(work.id) { library.finishedRemovingProfile(work.id) }
+            ProxySettings.defaults.removeScratchSuite(suite)
+            ProxySettings.defaults = saved
+        }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1040, height: 776), styleMask: [.borderless], backing: .buffered, defer: false)
+        let settings = SettingsView(pane: .network)
+        settings.frame = NSRect(x: 0, y: 0, width: 1040, height: 776)
+        window.contentView?.addSubview(settings)
+        settings.choose(profile: work.id)
+        let rows = settings.debugProxyRows, other = ProxySettingsRows()
+        other.show(profile: work.id)
+        other.debugMode.selectedIndex = 2
+        other.debugHost.stringValue = "proxy.example"
+        other.debugPort.stringValue = "1080"
+        other.debugBypass.stringValue = "localhost"
+        other.debugCommitServer()
+        other.debugChooseDNS(.quad9)
+        #expect(rows.debugMode.selectedIndex == 2 && rows.debugDNS.selectedIndex == 3)
+        #expect([rows.debugHost, rows.debugPort, rows.debugBypass].map { $0.stringValue } == ["proxy.example", "1080", "localhost"])
+
+        settings.layoutSubtreeIfNeeded()
+        #expect(window.makeFirstResponder(rows.debugHost.field))
+        let editor = try #require(rows.debugHost.field.currentEditor() as? NSTextView)
+        // Nothing typed in it yet, the field being edited follows too.
+        other.debugHost.stringValue = "second.example"
+        other.debugCommitServer()
+        #expect(rows.debugHost.stringValue == "second.example")
+        editor.insertText("typed.example", replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+        other.debugHost.stringValue = "third.example"
+        other.debugPort.stringValue = "8080"
+        other.debugCommitServer()
+        #expect(rows.debugHost.stringValue == "typed.example" && rows.debugPort.stringValue == "8080")
+        #expect(window.makeFirstResponder(nil))
+        #expect(ProxySettings.setting(for: work.id) == ProxySetting(mode: .manual, host: "typed.example", port: 8080, bypass: ["localhost"]))
+
+        rows.debugHost.stringValue = "not a host"
+        rows.debugCommitServer()
+        other.debugChooseDNS(.google)
+        #expect(rows.debugDNS.selectedIndex == 2 && rows.debugHost.isInvalid && rows.debugHost.stringValue == "not a host")
+    }
+
+    /// A proxy's rows over a profile of their own, in a window, with `body` told the profile.
+    private func withProxyRows(_ body: (ProxySettingsRows, UUID, UUID) throws -> Void) throws {
+        let suite = "zigzag-tests-proxy-rows"
+        let saved = ProxySettings.defaults
+        ProxySettings.defaults = try #require(UserDefaults(suiteName: suite))
+        let work = UUID(), other = UUID()
+        defer {
+            [work, other].forEach { ProxySignIns.set(nil, for: $0) }
+            ProxySettings.defaults.removeScratchSuite(suite)
+            ProxySettings.defaults = saved
+        }
+        ProxySettings.set(ProxySetting(mode: .manual, host: "proxy.example", port: 8080), for: work)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 600), styleMask: [.borderless], backing: .buffered, defer: false)
+        let rows = ProxySettingsRows()
+        rows.group.frame = NSRect(x: 0, y: 0, width: 720, height: 600)
+        window.contentView?.addSubview(rows.group)
+        rows.show(profile: work)
+        rows.group.layoutSubtreeIfNeeded()
+        try body(rows, work, other)
+    }
+
+    @Test func whatsBeingTypedIsKeptForItsOwnProfile() throws {
+        try withProxyRows { rows, work, other in
+            let window = try #require(rows.group.window)
+            #expect(window.makeFirstResponder(rows.debugPort.field))
+            let editor = try #require(rows.debugPort.field.currentEditor() as? NSTextView)
+            editor.insertText("1080", replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+            rows.show(profile: other)
+            #expect(rows.debugPort.stringValue.isEmpty)
+            #expect(ProxySettings.setting(for: work).port == 1080)
+            #expect(ProxySettings.setting(for: other) == ProxySetting())
+            rows.show(profile: work)
+            #expect(rows.debugPort.stringValue == "1080")
+        }
+    }
+
+    @Test func aRangeOnTheBypassListIsNamedAsNotUsed() throws {
+        try withProxyRows { rows, work, other in
+            let usual = rows.bypassRow.detailText
+            rows.debugBypass.stringValue = "192.168.0.0/16, 10.0.0.1, *.example.com, 10.*"
+            rows.debugCommitServer()
+            #expect(rows.debugBypass.isInvalid)
+            #expect(rows.bypassRow.detailText.contains("192.168.0.0/16") && rows.bypassRow.detailText.contains("10.*"))
+            #expect(!rows.bypassRow.detailText.contains("10.0.0.1"))
+            // Kept as typed, and said again the next time it shows.
+            #expect(ProxySettings.setting(for: work).bypass.count == 4)
+            rows.show(profile: other)
+            #expect(!rows.debugBypass.isInvalid && rows.bypassRow.detailText == usual)
+            rows.show(profile: work)
+            #expect(rows.debugBypass.isInvalid && rows.bypassRow.detailText != usual)
+            rows.debugBypass.stringValue = "10.0.0.1, *.example.com"
+            rows.debugCommitServer()
+            #expect(!rows.debugBypass.isInvalid && rows.bypassRow.detailText == usual)
+        }
+    }
+
+    @Test func eachProxyFieldSaysWhichItIs() throws {
+        try withProxyRows { rows, _, _ in
+            let labels = [rows.debugHost, rows.debugPort, rows.debugUsername, rows.debugPassword, rows.debugBypass, rows.debugDNSAddress]
+                .map { $0.field.accessibilityLabel() ?? "" }
+            #expect(Set(labels).count == labels.count && !labels.contains(""), "\(labels)")
+        }
+    }
+
+    /// The profile chosen in the column is deleted: Proxy goes to the profile then shown, and a change there is
+    /// never kept for the one that's gone (#1057).
+    @Test func aDeletedProfilesProxyRowsGoToTheProfileShown() throws {
+        let suite = "SettingsPageTests-\(UUID().uuidString)"
+        let saved = ProxySettings.defaults
+        ProxySettings.defaults = try #require(UserDefaults(suiteName: suite))
+        let library = Library.shared
+        let work = library.addProfile(name: "Network test work")
+        defer {
+            if library.removeProfile(work.id) { library.finishedRemovingProfile(work.id) }
+            ProxySettings.defaults.removeScratchSuite(suite)
+            ProxySettings.defaults = saved
+        }
+        ProxySettings.set(ProxySetting(mode: .direct), for: work.id)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1040, height: 776), styleMask: [.borderless], backing: .buffered, defer: false)
+        let settings = SettingsView(pane: .network)
+        settings.frame = NSRect(x: 0, y: 0, width: 1040, height: 776)
+        window.contentView?.addSubview(settings)
+        settings.layoutSubtreeIfNeeded()
+        let rows = settings.debugProxyRows, before = rows.profile
+        settings.choose(profile: work.id)
+        #expect(rows.profile == work.id && rows.debugMode.selectedIndex == 1)
+        // Another change to the library leaves what's being typed alone.
+        rows.debugHost.stringValue = "half.typed"
+        library.changed.send()
+        #expect(rows.profile == work.id && rows.debugHost.stringValue == "half.typed")
+        #expect(library.removeProfile(work.id))
+        library.finishedRemovingProfile(work.id)
+        #expect(rows.profile == before && rows.debugMode.selectedIndex == 0 && rows.debugHost.stringValue.isEmpty)
+    }
+
     @Test func theNetworkPaneShowsSecureDNS() throws {
         let suite = "SettingsPageTests-\(UUID().uuidString)"
         let saved = ProxySettings.defaults
@@ -365,6 +672,22 @@ struct SettingsSearchTests {
         }
     }
 
+    /// A row a search hid stays hidden when it's told again that it's available, as iCloud's rows are (#1057).
+    @Test func aRowASearchHidStaysHiddenWhenReadAgain() {
+        let group = FormGroup()
+        let sync = FormRow(title: "Sync with iCloud", control: NSView()), tabs = FormRow(title: "Open tabs", control: NSView())
+        [sync, tabs].forEach(group.add)
+        #expect(group.filter(["icloud"]) == 1)
+        tabs.isAvailable = true
+        #expect(!sync.isHidden && tabs.isHidden)
+        // Off for now, then back, it shows again.
+        tabs.isAvailable = false
+        group.filter([])
+        #expect(tabs.isHidden)
+        tabs.isAvailable = true
+        #expect(!tabs.isHidden)
+    }
+
     /// Automation is found by the words people use for it, and its rows still are once they moved out of General.
     @Test func findsAutomation() {
         let settings = SettingsView(pane: .general)
@@ -378,6 +701,15 @@ struct SettingsSearchTests {
         #expect(settings.debugFound.contains("Allow JavaScript from Apple Events"))
         settings.debugFind("mcp guide")
         #expect(settings.debugFound.contains("How it works"))
+    }
+
+    /// The Mac's languages arriving during a search bring back no row it doesn't match (#1057).
+    @Test func languagesArrivingDuringASearchKeepToIt() {
+        let settings = SettingsView(pane: .general)
+        settings.debugFind("pages into")
+        settings.debugShowLanguages([("de", "German"), ("fr", "French")])
+        #expect(settings.debugFound.contains("Translate pages into"))
+        #expect(!settings.debugFound.contains("Offer to translate"))
     }
 
     /// Globe key shortcuts (Enter Full Screen) show the Globe first.
@@ -693,6 +1025,25 @@ struct FoldBoxTests {
         #expect(!box.showsOpen)
     }
 
+    /// Opened by a search, its header says so, and a click folds it over the rows found (#1057).
+    @Test func aBoxASearchOpensReadsAsOpenAndFolds() {
+        let box = box()
+        let folded = box.height(for: 600)
+        #expect(box.find(["camera"]))
+        #expect(box.header.isOpen && box.header.isAccessibilityExpanded())
+        #expect(box.header.accessibilityValue() as? Int == 1)
+        box.setOpen(false)
+        box.settle()
+        #expect(!box.header.isOpen && box.shownRows.isEmpty && box.height(for: 600) == folded)
+        // The page laid out again under the same search keeps it folded; other rows found open it.
+        #expect(box.find(["camera"]) && !box.showsOpen)
+        #expect(box.find(["zoom"]) && box.header.isOpen)
+        #expect(box.shownRows.map(\.debugTitle) == ["Zoom"])
+        // The search gone, it's as you left it.
+        #expect(box.find([]))
+        #expect(!box.isOpen && !box.header.isOpen)
+    }
+
     @Test func keysOpenFoldAndMoveBetweenBoxes() throws {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 400), styleMask: [.titled], backing: .buffered, defer: true)
         let group = FormGroup(frame: NSRect(x: 0, y: 0, width: 600, height: 300))
@@ -864,6 +1215,26 @@ struct SettingsFoldingTests {
         }
     }
 
+    /// A click on a box a search opened folds it, and the fold it had is back once the search is cleared (#1057).
+    @Test func aClickDuringASearchLeavesTheFoldAsItWas() throws {
+        try withSites(5) { sites in
+            let settings = privacy()
+            let first = try box(sites[0], in: settings), second = try box(sites[1], in: settings)
+            #expect(second.header.accessibilityPerformPress())
+            settings.debugFind("camera example")
+            #expect(first.header.isOpen && second.header.isOpen)
+            for box in [first, second] {
+                #expect(box.header.accessibilityPerformPress())
+                #expect(!box.showsOpen && !box.header.isOpen)
+            }
+            #expect(first.header.accessibilityPerformPress())
+            #expect(first.showsOpen && first.shownRows.map(\.debugTitle) == ["Camera"])
+            settings.debugFind("")
+            #expect(!first.showsOpen && !first.header.isOpen)
+            #expect(second.showsOpen && second.header.isOpen)
+        }
+    }
+
     @Test func manySitesGetASearchOfTheirOwn() throws {
         try withSites(FoldStyle.searchFrom) { sites in
             let settings = privacy()
@@ -873,6 +1244,72 @@ struct SettingsFoldingTests {
             #expect(shown == ["fold-3.example"])
             settings.debugSearchSites("")
             #expect(settings.debugSiteBoxes.filter { !$0.isHidden }.count >= sites.count)
+        }
+    }
+
+    /// The boxes Find a setting leaves showing.
+    private func shown(_ settings: SettingsView) -> [String] {
+        settings.debugSiteBoxes.filter { !$0.isHidden }.map(\.headerRow.debugTitle)
+    }
+
+    /// A list shows its first 30 sites; Find a setting looks through every one of them, by name and by choice.
+    @Test func findASettingFindsSitesPastTheFirstThirty() throws {
+        try withSites(40) { sites in
+            let settings = privacy()
+            #expect(shown(settings).count == 30)
+            // By name fold-9.example sorts last.
+            settings.debugFind(sites[9])
+            #expect(shown(settings) == [sites[9]])
+            settings.debugFind("camera fold-")
+            #expect(Set(shown(settings)).isSuperset(of: sites))
+            settings.debugFind("")
+            #expect(shown(settings).count == 30)
+        }
+    }
+
+    /// The list's own search stops counting once its field is gone, as when a site was forgotten and few are left.
+    @Test func aListTooShortForItsSearchShowsWhole() throws {
+        try withSites(FoldStyle.searchFrom) { sites in
+            let settings = privacy()
+            settings.debugSearchSites(sites[2])
+            #expect(shown(settings) == [sites[2]])
+            for site in sites[3...6] { SitePermissions.forgetEverything(origin: "https://\(site)", profile: Profile.defaultID) }
+            #expect(!settings.debugSitesSearchShows)
+            #expect(Set(shown(settings)).isSuperset(of: [sites[0], sites[1], sites[2], sites[7]]))
+        }
+    }
+
+    /// Found from another section, a change shows at once, as it does in Privacy.
+    @Test func aChangeShowsAmongWhatFindASettingFound() throws {
+        try withSites(5) { sites in
+            let settings = SettingsView(pane: .general)
+            settings.frame = NSRect(x: 0, y: 0, width: 1040, height: 776)
+            settings.debugFind("camera")
+            settings.debugReadNow()
+            #expect(shown(settings).contains(sites[1]))
+            SitePermissions.setChoice(.ask, for: .camera, origin: "https://\(sites[1])", profile: Profile.defaultID)
+            #expect(!settings.debugSiteBoxes.map(\.headerRow.debugTitle).contains(sites[1]))
+        }
+    }
+
+    /// A site that may reach apps on this Mac is listed with a switch, and turned off keeps its row to turn on again.
+    @Test func aSiteThatReachesAppsOnThisMacIsListed() throws {
+        try withSites(2) { sites in
+            let origin = "https://apps.example"
+            SitePermissions.setLocalReceivers(true, origin: origin, profile: Profile.defaultID)
+            let settings = privacy()
+            @MainActor func toggle() throws -> Toggle {
+                let site = try box("apps.example", in: settings)
+                #expect(site.rows.map { $0.debugTitle } == [SitePanel.localAppsTitle])
+                return try #require(site.rows.first?.control.selfAndDescendants(of: Toggle.self).first)
+            }
+            #expect(try toggle().isOn)
+            try toggle().onChange?(false)
+            #expect(!SitePermissions.localReceivers(origin: origin, profile: Profile.defaultID))
+            #expect(try !toggle().isOn)
+            let clear = try #require(box("apps.example", in: settings).rows.first?.control.selfAndDescendants(of: IconButton.self).first)
+            clear.onClick?(NSEvent())
+            #expect(!settings.debugSiteBoxes.map(\.headerRow.debugTitle).contains("apps.example"))
         }
     }
 
@@ -1199,6 +1636,24 @@ struct SettingsLazyBuildTests {
     }
 
     @Test func eachDownloadRuleIsABoxWithItsAnswersInside() throws {
+        let answered = DownloadRule(name: "Answered", pattern: "answered.example", action: DownloadRuleAction(kind: .openURL))
+        let plain = DownloadRule(name: "Plain", pattern: "plain.example", action: DownloadRuleAction(kind: .openURL))
+        try withRules([answered, plain]) {
+            SitePermissions.remember("handOff", subject: PermissionSubject.handoff(answered.id), origin: "https://answered.example", profile: Profile.defaultID)
+            let boxes = settings(.downloads).debugRuleBoxes
+            #expect(boxes.map(\.headerRow.debugTitle) == ["Answered", "Plain"])
+            // Its saved answer inside, under the rule's own row.
+            let answer = try #require(boxes.first?.rows.first)
+            #expect(answer.debugDetail.stringValue.contains("answered.example"))
+            // Nothing saved: a card with no chevron.
+            #expect(boxes.last?.header.isLeaf == true)
+            // Each is dragged by its header to change the order.
+            #expect(boxes.allSatisfy { $0.header.onDragStart != nil })
+        }
+    }
+
+    /// The download rules swapped for these, and answers kept apart, while `body` runs.
+    private func withRules(_ rules: [DownloadRule], _ body: () throws -> Void) throws {
         let name = "SettingsLazyBuildTests-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: name))
         let before = SitePermissions.defaults
@@ -1210,19 +1665,87 @@ struct SettingsLazyBuildTests {
             SitePermissions.defaults = before
             defaults.removeScratchSuite(name)
         }
+        store.replace(rules)
+        try body()
+    }
+
+    private func all(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(all) }
+
+    /// A rule's switch stays the same one as it's flipped, there or elsewhere, so the keyboard stays on it and its knob
+    /// slides (#1057). What's done from its row afterwards keeps the switch as it is now.
+    @Test func aRulesSwitchStaysPutWhenFlipped() throws {
+        var rule = DownloadRule(name: "Handed", pattern: "handed.example", action: DownloadRuleAction(kind: .openURL))
+        rule.handoffAnswer = "handOff"
+        let type = DownloadRule(name: "", match: .fileType, pattern: "pdf", action: DownloadRuleAction(kind: .saveToFolder))
+        try withRules([rule, type]) {
+            let store = DownloadRulesStore.shared
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1040, height: 776), styleMask: [.borderless], backing: .buffered, defer: false)
+            let settings = settings(.downloads)
+            window.contentView?.addSubview(settings)
+            settings.layoutSubtreeIfNeeded()
+            let toggles = try [rule, type].map { try #require(settings.debugRuleToggle($0.id)) }
+            for (index, toggle) in toggles.enumerated() {
+                #expect(toggle.accessibilityPerformPress())
+                #expect(!toggle.isOn && !store.rules[index].isEnabled)
+                #expect(toggle.window === window && settings.debugRuleToggle(store.rules[index].id) === toggle)
+            }
+            // Flipped elsewhere, the same switch follows.
+            store.setEnabled(true, for: type.id)
+            #expect(toggles[1].isOn && settings.debugRuleToggle(type.id) === toggles[1])
+            let row = try #require(settings.debugRuleBoxes.first?.rows.first)
+            #expect(try #require(all(row.control).compactMap { $0 as? IconButton }.first).accessibilityPerformPress())
+            #expect(store.rules[0].handoffAnswer == nil && !store.rules[0].isEnabled)
+            #expect(settings.debugRuleToggle(rule.id)?.isOn == false)
+        }
+    }
+
+    /// Another profile chosen in the column: the rules list its answers, and × forgets the one it lists (#1057).
+    @Test func theRulesListTheAnswersOfTheProfileChosen() throws {
+        let rule = DownloadRule(name: "Shared", pattern: "shared.example", action: DownloadRuleAction(kind: .openURL))
+        let library = Library.shared
+        let work = library.addProfile(name: "Download rules test work")
+        defer {
+            _ = library.removeProfile(work.id)
+            library.finishedRemovingProfile(work.id)
+        }
+        try withRules([rule]) {
+            let subject = PermissionSubject.handoff(rule.id)
+            SitePermissions.remember("handOff", subject: subject, origin: "https://home.example", profile: Profile.defaultID)
+            SitePermissions.remember("handOff", subject: subject, origin: "https://work.example", profile: work.id)
+            let settings = settings(.downloads)
+            let listed: @MainActor () -> [String] = { settings.debugRuleBoxes.flatMap { $0.rows }.map { $0.debugDetail.stringValue } }
+            #expect(listed().count == 1 && listed()[0].contains("home.example"))
+            settings.choose(profile: work.id)
+            #expect(listed().count == 1 && listed()[0].contains("work.example"))
+            let row = try #require(settings.debugRuleBoxes.first?.rows.first)
+            #expect(try #require(all(row.control).compactMap { $0 as? IconButton }.first).accessibilityPerformPress())
+            #expect(SitePermissions.decisions(prefix: subject, profile: work.id).isEmpty)
+            #expect(SitePermissions.decisions(prefix: subject, profile: Profile.defaultID).count == 1)
+        }
+    }
+
+    /// × on a rule's saved answer takes that answer, and the list keeps its room, its note and its clicks (#1057).
+    @Test func forgettingARulesAnswerKeepsTheListLaidOut() throws {
+        var everywhere = DownloadRule(name: "Everywhere", pattern: "everywhere.example", action: DownloadRuleAction(kind: .openURL))
+        everywhere.handoffAnswer = "handOff"
         let answered = DownloadRule(name: "Answered", pattern: "answered.example", action: DownloadRuleAction(kind: .openURL))
-        let plain = DownloadRule(name: "Plain", pattern: "plain.example", action: DownloadRuleAction(kind: .openURL))
-        store.replace([answered, plain])
-        SitePermissions.remember("handOff", subject: PermissionSubject.handoff(answered.id), origin: "https://answered.example", profile: Profile.defaultID)
-        let boxes = settings(.downloads).debugRuleBoxes
-        #expect(boxes.map(\.headerRow.debugTitle) == ["Answered", "Plain"])
-        // Its saved answer inside, under the rule's own row.
-        let answer = try #require(boxes.first?.rows.first)
-        #expect(answer.debugDetail.stringValue.contains("answered.example"))
-        // Nothing saved: a card with no chevron.
-        #expect(boxes.last?.header.isLeaf == true)
-        // Each is dragged by its header to change the order.
-        #expect(boxes.allSatisfy { $0.header.onDragStart != nil })
+        try withRules([everywhere, answered]) {
+            SitePermissions.remember("handOff", subject: PermissionSubject.handoff(answered.id), origin: "https://answered.example", profile: Profile.defaultID)
+            let settings = settings(.downloads)
+            for index in [0, 1] {
+                let row = try #require(settings.debugRuleBoxes[index].rows.first)
+                let forget = try #require(all(row.control).compactMap { $0 as? IconButton }.first)
+                #expect(forget.accessibilityPerformPress())
+                settings.layoutSubtreeIfNeeded()
+                let boxes = settings.debugRuleBoxes
+                #expect(boxes.count == 2 && boxes[index].header.isLeaf)
+                let group = try #require(boxes.first?.superview), last = try #require(boxes.last)
+                #expect(last.frame.height > 0 && group.frame.height >= last.frame.maxY)
+                #expect(all(settings).contains { ($0 as? NSTextField)?.stringValue == SettingsView.downloadRulesOrderNote })
+            }
+            #expect(DownloadRulesStore.shared.rules.first?.handoffAnswer == nil)
+            #expect(SitePermissions.decisions(prefix: PermissionSubject.handoff(answered.id), profile: Profile.defaultID).isEmpty)
+        }
     }
 
     @Test func shortcutsAreABoxForEachMenu() throws {
@@ -1497,5 +2020,231 @@ struct ProfileListSettingsTests {
         #expect(!note.isHidden)
         start.onSelect?(0)
         #expect(note.isHidden)
+    }
+}
+
+/// Rows carried in Settings' lists of spaces, profiles and rules.
+@MainActor
+struct SettingsListDragTests {
+    private func settings(_ pane: SettingsPane, height: CGFloat = 776) -> (SettingsView, NSWindow) {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1040, height: height), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let settings = SettingsView(pane: pane)
+        settings.frame = NSRect(x: 0, y: 0, width: 1040, height: height)
+        window.contentView?.addSubview(settings)
+        settings.layoutSubtreeIfNeeded()
+        settings.debugReadNow()
+        settings.layoutSubtreeIfNeeded()
+        return (settings, window)
+    }
+
+    /// Settings with only what `words` find shown.
+    private func find(_ words: String, in settings: SettingsView) {
+        settings.debugFind(words)
+        settings.layoutSubtreeIfNeeded()
+    }
+
+    private func middle(_ view: NSView) -> NSPoint { view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil) }
+
+    /// The finger carrying `row`, picked up by its middle; nil when the row doesn't come.
+    private func pickUp(_ row: InteractiveView, in window: NSWindow) throws -> TouchCarry? {
+        window.contentView?.layoutSubtreeIfNeeded()
+        let down = try #require(NSEvent.mouseEvent(with: .leftMouseDown, location: middle(row), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                   windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        let finger = TouchCarry()
+        TouchCarry.starting = finger
+        defer { TouchCarry.starting = nil }
+        return row.onDragStart?(down) == true ? finger : nil
+    }
+
+    /// Carries `row` to just under or just over the middle of `other` and lets go.
+    private func carry(_ row: InteractiveView, under: Bool, _ other: NSView, in window: NSWindow) throws {
+        let finger = try #require(try pickUp(row, in: window))
+        let place = middle(other)
+        finger.release(at: NSPoint(x: place.x, y: place.y + (under ? -4 : 4)))
+    }
+
+    @Test func aSpaceFoundByASearchLandsAmongTheRowsShown() throws {
+        let library = Library.shared
+        let before = library.snapshot
+        defer { library.restore(before) }
+        let made = Set(["Dragtest apple", "Between", "Dragtest mango", "Dragtest zebra", "After"].map { library.addSpace(name: $0).id })
+        let (settings, window) = settings(.spaces)
+        defer { window.close() }
+        func order() -> [String] { library.yourSpaces.filter { made.contains($0.id) }.map(\.name) }
+        func row(_ name: String) throws -> SpaceSettingsRow { try #require(settings.debugSpaceRows.first { $0.name.stringValue == name }) }
+
+        // The only one shown: a slip of the hand in a click picks nothing up.
+        find("zebra", in: settings)
+        #expect(settings.debugSpaceRows.filter { !$0.isHidden }.map(\.name.stringValue) == ["Dragtest zebra"])
+        let slipped = try pickUp(try row("Dragtest zebra"), in: window)
+        #expect(slipped == nil)
+
+        find("dragtest", in: settings)
+        #expect(settings.debugSpaceRows.filter { !$0.isHidden }.map(\.name.stringValue) == ["Dragtest apple", "Dragtest mango", "Dragtest zebra"])
+        // Last of those shown, right after the one before it: what the search hides keeps its place.
+        try carry(try row("Dragtest apple"), under: true, try row("Dragtest zebra"), in: window)
+        #expect(order() == ["Between", "Dragtest mango", "Dragtest zebra", "Dragtest apple", "After"])
+        try carry(try row("Dragtest zebra"), under: false, try row("Dragtest mango"), in: window)
+        #expect(order() == ["Between", "Dragtest zebra", "Dragtest mango", "Dragtest apple", "After"])
+    }
+
+    /// AI Apps' space has no row here. Yours still land where the line shows, and one dropped last stays before theirs
+    /// when that's the library's last.
+    @Test func aSpaceLandsWhereTheLineShowsWithAIAppsSpaceThere() throws {
+        let library = Library.shared
+        let before = library.snapshot
+        library.addSpace(name: "Dragtest apple")
+        let theirs = library.headlessSpace().id
+        let profile = try #require(library.directory.headless)
+        defer {
+            library.restore(before)
+            _ = library.removeProfile(profile.id)
+            library.finishedRemovingProfile(profile.id)
+        }
+        try #require(library.spaces.last?.id == theirs)
+
+        /// The first space listed dropped last, and the order the rows then have.
+        func firstGoesLast(_ settings: SettingsView, _ window: NSWindow) throws -> [UUID] {
+            let rows = settings.debugSpaceRows
+            try carry(try #require(rows.first), under: true, try #require(rows.last), in: window)
+            return rows.dropFirst().map(\.spaceID) + [rows[0].spaceID]
+        }
+        do {
+            let (settings, window) = settings(.spaces)
+            defer { window.close() }
+            for _ in library.yourSpaces {
+                let order = try firstGoesLast(settings, window)
+                #expect(library.spaces.map(\.id) == order + [theirs])
+            }
+        }
+        // One made after theirs: theirs is among yours now.
+        library.addSpace(name: "Dragtest mango")
+        let (settings, window) = settings(.spaces)
+        defer { window.close() }
+        let order = try firstGoesLast(settings, window)
+        #expect(library.yourSpaces.map(\.id) == order && library.space(theirs) != nil)
+    }
+
+    @Test func aProfileFoundByASearchLandsAmongTheRowsShown() throws {
+        let library = Library.shared
+        let made = ["Dragtest apple", "Between", "Dragtest mango", "After"].map { library.addProfile(name: $0).id }
+        defer {
+            for id in made {
+                library.removeProfile(id)
+                library.finishedRemovingProfile(id)
+            }
+        }
+        let (settings, window) = settings(.profiles)
+        defer { window.close() }
+        find("dragtest", in: settings)
+        let rows = settings.debugProfileRows.filter { !$0.isHidden }
+        try #require(rows.map(\.profileID) == [made[0], made[2]])
+        try carry(rows[0], under: true, rows[1], in: window)
+        #expect(library.profiles.map(\.id).filter(made.contains) == [made[1], made[2], made[0], made[3]])
+    }
+
+    @Test func aSpaceRuleFoundByASearchLandsAmongTheRowsShown() throws {
+        let library = Library.shared
+        let before = library.snapshot
+        defer { library.restore(before) }
+        // With one space there are no rules to show.
+        while library.yourSpaces.count < 2 { library.addSpace(name: "Rules") }
+        let made = ["dragtest-apple.example", "between.example", "dragtest-mango.example", "after.example"].map { SiteRoutes.Route(site: $0, spaceID: library.spaces[0].id) }
+        made.forEach(library.saveRoute)
+        let (settings, window) = settings(.spaces)
+        defer { window.close() }
+        // With its dash: a rule is found by its space's name too, and other tests' spaces are called Dragtest.
+        find("dragtest-", in: settings)
+        let rows = settings.debugRouteRows.filter { !$0.isHidden }
+        try #require(rows.count == 2)
+        try carry(rows[0], under: true, rows[1], in: window)
+        let order = library.siteRoutes.map(\.id).filter { id in made.contains { $0.id == id } }
+        #expect(order == [made[1].id, made[2].id, made[0].id, made[3].id])
+    }
+
+    /// Download rules named `names`, in place of the ones there, for `body`.
+    private func withRules(_ names: [String], _ body: (SettingsView, NSWindow) throws -> Void) throws {
+        let store = DownloadRulesStore.shared
+        let kept = store.rules
+        defer { store.replace(kept) }
+        store.replace(names.enumerated().map { DownloadRule(name: $1, pattern: "rule\($0).example", action: DownloadRuleAction(kind: .openURL)) })
+        let (settings, window) = settings(.downloads)
+        defer { window.close() }
+        try body(settings, window)
+    }
+
+    @Test func aDownloadRuleFoundByASearchLandsAmongTheRowsShown() throws {
+        try withRules(["Dragtest apple", "Between", "Dragtest mango", "After"]) { settings, window in
+            find("mango", in: settings)
+            let only = try #require(settings.debugRuleBoxes.first { !$0.isHidden })
+            let slipped = try pickUp(only.header, in: window)
+            #expect(slipped == nil)
+
+            find("dragtest", in: settings)
+            let boxes = settings.debugRuleBoxes.filter { !$0.isHidden }
+            try #require(boxes.map(\.headerRow.debugTitle) == ["Dragtest apple", "Dragtest mango"])
+            try carry(boxes[0].header, under: true, boxes[1], in: window)
+            #expect(DownloadRulesStore.shared.rules.map(\.name) == ["Between", "Dragtest mango", "Dragtest apple", "After"])
+        }
+    }
+
+    /// Rules that go while one is carried (another window, a restored backup) leave nothing to move.
+    @Test func rulesGoneWhileOneIsCarriedStayGone() throws {
+        try withRules(["Dragtest apple", "Dragtest mango"]) { settings, window in
+            let boxes = settings.debugRuleBoxes, first = middle(boxes[0])
+            let finger = try #require(try pickUp(boxes[1].header, in: window))
+            DownloadRulesStore.shared.replace([])
+            finger.release(at: first)
+            #expect(DownloadRulesStore.shared.rules.isEmpty && settings.debugRuleBoxes.isEmpty)
+        }
+    }
+
+    /// Lets the run loop go on with the pointer still, until `done` or a few seconds of looking.
+    private func hold(until done: () -> Bool) -> Bool {
+        for _ in 0..<150 {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+            if done() { return true }
+        }
+        return false
+    }
+
+    /// Held still near the page's edge, or past it, a carried row keeps the page scrolling, the line stays by the
+    /// pointer, and the row lands there. Away from the edge, or once it's let go, nothing scrolls.
+    @Test func aRowHeldAtTheEdgeKeepsThePageScrolling() throws {
+        let library = Library.shared
+        let before = library.snapshot
+        defer { library.restore(before) }
+        for index in 0..<14 { library.addSpace(name: "Dragtest \(index)") }
+        let (settings, window) = settings(.spaces, height: 420)
+        defer { window.close() }
+        window.orderFront(nil)
+        let clip = try #require(settings.debugScroll).contentView
+        let page = clip.convert(clip.bounds, to: nil)
+        let carried = try #require(settings.debugSpaceRows.first).spaceID
+        for (inset, drops) in [(6, false), (-60, true)] as [(CGFloat, Bool)] {
+            clip.scroll(to: .zero)
+            let row = try #require(settings.debugSpaceRows.first { $0.spaceID == carried })
+            let others = settings.debugSpaceRows.filter { $0 !== row }
+            let finger = try #require(try pickUp(row, in: window))
+            defer { finger.cancel() }
+            finger.move(to: NSPoint(x: page.midX, y: page.midY))
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+            #expect(clip.bounds.minY == 0, "in the middle of the page nothing scrolls")
+
+            let edge = NSPoint(x: page.midX, y: page.minY + inset)
+            finger.move(to: edge)
+            let scrolled = hold { clip.bounds.minY > 120 }
+            #expect(scrolled, "held \(inset) points in from the edge")
+            let line = try #require(row.superview?.subviews.first { $0 is InsertionLineView })
+            #expect(!line.isHidden && abs(middle(line).y - edge.y) <= row.frame.height, "line \(middle(line)) pointer \(edge)")
+
+            let place = others.filter { middle($0).y > edge.y }.count
+            if drops { finger.release(at: edge) } else { finger.cancel() }
+            #expect(library.yourSpaces.firstIndex { $0.id == carried } == (drops ? place : 0))
+            let left = clip.bounds.minY
+            RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+            #expect(clip.bounds.minY == left, "nothing scrolls after the drag")
+        }
     }
 }

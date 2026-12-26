@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import WebKit
 @testable import Zigzag
 
 /// Overlay manifest and background for extensions with shims or patches. Each test builds its own temp package.
@@ -254,6 +255,58 @@ struct ExtensionOverlayTests {
         #expect(page.components(separatedBy: "data-zigzag-prelude").count == 2)
     }
 
+    /// A folder's files, or a rebuilt .crx's, change under the same version: any of them makes a new copy, and nothing else does.
+    @Test func anyFileThatChangedMakesANewCopy() throws {
+        let fixture = try Self.fixture(
+            ["manifest_version": 3, "name": "Files", "version": "1.0", "background": ["service_worker": "background.js"]],
+            files: ["background.js": "work();", "js/content.js": "one();"])
+        defer { try? FileManager.default.removeItem(at: fixture.work) }
+        let fill = ExtensionStore.Fills(language: "language", webLocks: "locks", webLocksMark: "mark")
+        func signature(filesChange: Bool = true) -> String {
+            ExtensionStore.overlaySignature(prelude: Self.prelude, patches: [], fill: fill, package: fixture.package, filesChange: filesChange)
+        }
+        var last = signature()
+        let stores = signature(filesChange: false)
+        func changed() -> Bool {
+            defer { last = signature() }
+            return signature() != last
+        }
+        #expect(!changed())
+        let script = fixture.package.appendingPathComponent("js/content.js")
+        let day = [FileAttributeKey.modificationDate: Date(timeIntervalSince1970: 1_000_000_000)]
+        try "edited();".write(to: script, atomically: false, encoding: .utf8)
+        try FileManager.default.setAttributes(day, ofItemAtPath: script.path)
+        #expect(changed())
+        // Replaced by one of the same size and time, as a build tool can leave it.
+        try "EDITED();".write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes(day, ofItemAtPath: script.path)
+        #expect(changed())
+        try "two();".write(to: fixture.package.appendingPathComponent("js/added.js"), atomically: true, encoding: .utf8)
+        #expect(changed())
+        try FileManager.default.removeItem(at: script)
+        #expect(changed())
+        // More than its background section: a permission added.
+        try JSONSerialization.data(withJSONObject: ["manifest_version": 3, "name": "Files", "version": "1.0", "permissions": ["tabs"],
+                                                    "background": ["service_worker": "background.js"]] as [String: Any])
+            .write(to: fixture.package.appendingPathComponent("manifest.json"))
+        #expect(changed())
+        #expect(!changed())
+        // What Git and Finder write is no change, and a submodule's .git file hides none of the files after it.
+        for folder in [".git/objects", "sub"] {
+            try FileManager.default.createDirectory(at: fixture.package.appendingPathComponent(folder), withIntermediateDirectories: true)
+        }
+        for name in [".git/index", ".git/objects/one", ".DS_Store", "js/.DS_Store", "sub/.git"] {
+            try name.write(to: fixture.package.appendingPathComponent(name), atomically: true, encoding: .utf8)
+        }
+        #expect(!changed())
+        for name in ["sub/a.js", "sub/z.js"] {
+            try name.write(to: fixture.package.appendingPathComponent(name), atomically: true, encoding: .utf8)
+            #expect(changed())
+        }
+        // A store package's files stay as they came, so its copy isn't checked file by file.
+        #expect(signature(filesChange: false) == stores)
+    }
+
     /// Workers and persistent MV2 pages stay awake; MV2 event pages get the prelude without the keepalive port so they can suspend.
     @Test func anMV2EventPageMaySuspendWhileAWorkerStaysAwake() {
         let awake = ExtensionShims.backgroundPrelude(keepsAlive: true)
@@ -270,5 +323,198 @@ struct ExtensionOverlayTests {
         #expect(!ExtensionShims.keepsAlive(manifest: ["background": ["page": "background.html", "persistent": false]]))
         #expect(!ExtensionShims.keepsAlive(manifest: ["background": ["scripts": ["background.js"], "persistent": false]]))
         #expect(!ExtensionShims.keepsAlive(manifest: ["name": "No background"]))
+    }
+}
+
+/// An extension read from a folder, changed there and loaded again: Reload from Its Folder, or Install from File… on
+/// the same folder.
+@MainActor
+@Suite(.serialized)
+struct ExtensionFolderTests {
+    /// The extension's folder, packages in a folder of the test's own, and profiles on the list, which a reload reaches.
+    final class Workspace {
+        let package: URL
+        private let scratch: URL
+        private let before = Library.shared.snapshot
+        private var profiles: [Profile] = []
+        var id: String { ExtensionStore.unpackedID(for: package) }
+
+        init(_ manifest: [String: Any] = [:], files: [String: String] = [:]) throws {
+            scratch = try FileManager.default.scratchFolder("zigzag-folder-extension")
+            package = scratch.appendingPathComponent("Extension", isDirectory: true)
+            try FileManager.default.createDirectory(at: package, withIntermediateDirectories: true)
+            ExtensionStore.rootOverride = scratch.appendingPathComponent("Extensions", isDirectory: true)
+            ExtensionStore.forgetWhatWasRead()
+            try write(manifest, files: files)
+        }
+
+        /// Writes each file anew in the old one's place, as a build tool or git does.
+        func write(_ manifest: [String: Any], files: [String: String] = [:]) throws {
+            let fields = (["manifest_version": 3, "name": "Folder", "version": "1.0"] as [String: Any]).merging(manifest) { $1 }
+            try JSONSerialization.data(withJSONObject: fields).write(to: package.appendingPathComponent("manifest.json"), options: .atomic)
+            for (name, text) in files { try text.write(to: package.appendingPathComponent(name), atomically: true, encoding: .utf8) }
+        }
+
+        func addProfile() async -> Profile {
+            let profile = Profiles.shared.profile(Library.shared.addProfile(name: "Folder extension").id)
+            profiles.append(profile)
+            while !profile.extensions.finishedLoading { await Task.yield() }
+            return profile
+        }
+
+        func cleanUp() {
+            for profile in profiles { for id in profile.installs.installedIDs { profile.extensions.unload(id) } }
+            ExtensionStore.rootOverride = nil
+            ExtensionStore.forgetWhatWasRead()
+            for profile in profiles {
+                Library.shared.removeProfile(profile.id)
+                Library.shared.finishedRemovingProfile(profile.id)
+                try? FileManager.default.removeItem(at: profile.folder)
+            }
+            Library.shared.restore(before)
+            try? FileManager.default.removeItem(at: scratch)
+        }
+    }
+
+    @Test func reloadRunsTheFolderAsItIsNow() async throws {
+        let work = try Workspace(files: ["content.js": "old();"])
+        defer { work.cleanUp() }
+        let profile = await work.addProfile()
+        #expect(await ExtensionStore.loadUnpacked(work.package, in: profile) == "Folder")
+        let copy = try #require(profile.installs.overlayDirectory(for: work.id))
+        func text(_ name: String) -> String? { try? String(contentsOf: copy.appendingPathComponent(name), encoding: .utf8) }
+        #expect(text("content.js") == "old();")
+
+        try work.write(["name": "Rebuilt"], files: ["content.js": "new();", "added.js": "added();"])
+        await ExtensionStore.reloadUnpacked(work.id)
+        #expect(profile.extensions.context(for: work.id)?.webExtension.displayName == "Rebuilt")
+        #expect(text("content.js") == "new();")
+        #expect(text("added.js") == "added();")
+
+        // Nothing changed since: the same copy.
+        try "mark".write(to: copy.appendingPathComponent("mark.txt"), atomically: true, encoding: .utf8)
+        await ExtensionStore.reloadUnpacked(work.id)
+        #expect(profile.extensions.context(for: work.id) != nil)
+        #expect(text("mark.txt") == "mark")
+    }
+
+    /// Under the same version. The copy running keeps what it was allowed, as in Chrome, until it starts again.
+    @Test func whatItAsksForStandsUntilItStartsAgain() async throws {
+        let work = try Workspace(["permissions": ["storage", "history"]])
+        defer { work.cleanUp() }
+        let profile = await work.addProfile(), installs = profile.installs
+        #expect(await ExtensionStore.loadUnpacked(work.package, in: profile) != nil)
+        #expect(installs.approves("history", for: work.id))
+
+        try work.write(["permissions": ["storage"], "optional_permissions": ["bookmarks"]])
+        // As when Zigzag comes to the front.
+        ExtensionStore.forgetWhatWasRead()
+        #expect(installs.approves("history", for: work.id))
+        #expect(!installs.someEnabledExtensionDeclares("bookmarks"))
+
+        await ExtensionStore.reloadUnpacked(work.id)
+        #expect(!installs.approves("history", for: work.id))
+        #expect(installs.someEnabledExtensionDeclares("bookmarks"))
+        #expect(ExtensionStore.declaredPermissions(work.id).optional == ["bookmarks"])
+    }
+
+    @Test func addingTheFolderAgainKeepsItsChoicesAndRunsItsFiles() async throws {
+        let first: [String: Any] = ["permissions": ["storage"], "optional_permissions": ["nativeMessaging"], "host_permissions": ["https://a.example/*"]]
+        let work = try Workspace(first, files: ["content.js": "old();"])
+        defer { work.cleanUp() }
+        let profile = await work.addProfile(), installs = profile.installs
+        #expect(await ExtensionStore.loadUnpacked(work.package, in: profile) != nil)
+        // Chosen since: a site excluded, native messaging allowed.
+        installs.addExcludedSite(work.id, "bank.example")
+        installs.update(work.id) { $0.grantedPermissions = (($0.grantedPermissions ?? []) + ["nativeMessaging"]).sorted() }
+
+        // A folder that can't be read changes nothing.
+        try Data("broken".utf8).write(to: work.package.appendingPathComponent("manifest.json"))
+        #expect(await ExtensionStore.loadUnpacked(work.package, in: profile) == nil)
+        #expect(profile.extensions.context(for: work.id) != nil)
+        #expect(installs.excludedSites(work.id) == ["bank.example"])
+
+        try work.write(first.merging(["version": "2.0", "permissions": ["storage", "history"],
+                                      "host_permissions": ["https://a.example/*", "https://b.example/*"]]) { $1 }, files: ["content.js": "new();"])
+        installs.setEnabled(work.id, false)
+        #expect(await ExtensionStore.loadUnpacked(work.package, in: profile) == "Folder")
+        #expect(profile.extensions.context(for: work.id)?.webExtension.version == "2.0")
+        let copy = try #require(installs.overlayDirectory(for: work.id))
+        #expect(try String(contentsOf: copy.appendingPathComponent("content.js"), encoding: .utf8) == "new();")
+        let state = try #require(installs.state(work.id))
+        #expect(state.enabled)
+        #expect(state.excludedSites == ["bank.example"])
+        #expect(state.grantedPermissions == ["history", "nativeMessaging", "storage"])
+        #expect(state.grantedMatchPatterns == ["https://a.example/*", "https://b.example/*"])
+    }
+
+    @Test func addingTheFolderAgainReachesEveryProfileRunningIt() async throws {
+        let work = try Workspace()
+        defer { work.cleanUp() }
+        let profile = await work.addProfile(), other = await work.addProfile(), off = await work.addProfile()
+        for each in [profile, other, off] { #expect(await ExtensionStore.loadUnpacked(work.package, in: each) != nil) }
+        off.installs.setEnabled(work.id, false)
+        try work.write(["version": "2.0"])
+        #expect(await ExtensionStore.loadUnpacked(work.package, in: profile) != nil)
+        #expect(profile.extensions.context(for: work.id)?.webExtension.version == "2.0")
+        #expect(other.extensions.context(for: work.id)?.webExtension.version == "2.0")
+        #expect(off.extensions.context(for: work.id) == nil)
+        #expect(!off.installs.isEnabled(work.id))
+    }
+
+    /// Unzipped over the last one: it has the same ID, from the path. `elsewhere`: added in a profile that had neither.
+    @Test(arguments: [false, true]) func anotherExtensionInTheFolderIsNotTrustedAsTheLast(elsewhere: Bool) async throws {
+        let asks: [String: Any] = ["permissions": ["storage", "proxy"], "optional_permissions": ["nativeMessaging"],
+                                   "host_permissions": ["https://a.example/*"], "optional_host_permissions": ["https://b.example/*"]]
+        let work = try Workspace(asks)
+        defer { work.cleanUp() }
+        let had = [await work.addProfile(), await work.addProfile()]
+        let value: [String: Any] = ["mode": "fixed_servers", "rules": ["singleProxy": ["scheme": "http", "host": "127.0.0.1", "port": 9]]]
+        for profile in had {
+            #expect(await ExtensionStore.loadUnpacked(work.package, in: profile) != nil)
+            profile.installs.addExcludedSite(work.id, "bank.example")
+            profile.installs.update(work.id) {
+                $0.grantedPermissions = (($0.grantedPermissions ?? []) + ["nativeMessaging"]).sorted()
+                $0.requestedMatchPatterns = ["https://b.example/*"]
+                $0.localReceivers = true
+                $0.allowsPrivate = true
+            }
+        }
+        for profile in had {
+            _ = try await profile.extensions.bridge.proxy.call("settings.set", args: [["value": value]], extensionID: work.id)
+            #expect(profile.store.proxyConfigurations.count == 1)
+        }
+
+        try work.write(asks.merging(["name": "Another"]) { $1 })
+        let adding = elsewhere ? await work.addProfile() : had[0]
+        #expect(await ExtensionStore.loadUnpacked(work.package, in: adding) == "Another")
+        for profile in had {
+            let context = try #require(profile.extensions.context(for: work.id))
+            #expect(context.webExtension.displayName == "Another")
+            #expect(!context.hasAccessToPrivateData)
+            let state = try #require(profile.installs.state(work.id))
+            #expect(state.allowsPrivate == nil)
+            #expect(state.localReceivers == nil)
+            #expect(state.requestedMatchPatterns == nil)
+            #expect(state.grantedPermissions == ["proxy", "storage"])
+            #expect(state.grantedMatchPatterns == ["https://a.example/*"])
+            #expect(profile.store.proxyConfigurations.isEmpty)
+            #expect(!FileManager.default.fileExists(atPath: profile.installs.folder(for: work.id).appendingPathComponent("proxy.json").path))
+            // Where it may not run is your limit, whichever is there.
+            #expect(state.excludedSites == ["bank.example"])
+        }
+    }
+
+    @Test func reloadKeepsItsProxyOn() async throws {
+        let work = try Workspace(["permissions": ["proxy"]])
+        defer { work.cleanUp() }
+        let profile = await work.addProfile()
+        #expect(await ExtensionStore.loadUnpacked(work.package, in: profile) != nil)
+        let value: [String: Any] = ["mode": "fixed_servers", "rules": ["singleProxy": ["scheme": "http", "host": "127.0.0.1", "port": 9]]]
+        _ = try await profile.extensions.bridge.proxy.call("settings.set", args: [["value": value]], extensionID: work.id)
+        await ExtensionStore.reloadUnpacked(work.id)
+        #expect(profile.extensions.context(for: work.id) != nil)
+        #expect(profile.store.proxyConfigurations.count == 1)
+        #expect(FileManager.default.fileExists(atPath: profile.installs.folder(for: work.id).appendingPathComponent("proxy.json").path))
     }
 }

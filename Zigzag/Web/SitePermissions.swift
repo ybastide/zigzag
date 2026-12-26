@@ -231,7 +231,7 @@ enum SitePermissions {
             remember(answer.action, subject: subject, origin: origin, profile: profile)
             // The site's other open pages hear it, as from Site Controls. An embedded frame's own answer ends nothing
             // live: the cut is the whole page's, and would end the page's own call.
-            if !origin.contains("|embed:"), let permission = SitePermission(rawValue: subject) ?? (subject.hasPrefix("app:") ? .apps : nil) {
+            if !origin.contains("|embed:"), let permission = permission(of: subject) {
                 choiceChanged.send((permission, origin))
             }
         } else if let tab {
@@ -420,6 +420,37 @@ enum SitePermissions {
     /// Nothing is kept for the site now: every open page of it loses what that kept away.
     private static func tellPages(of origin: String) {
         for permission in SitePermission.allCases { choiceChanged.send((permission, origin)) }
+    }
+
+    /// Whose row an answer is on: its own kind's, or Open apps for one app's ("app:zoommtg").
+    private static func permission(of subject: String) -> SitePermission? {
+        SitePermission(rawValue: subject) ?? (subject.hasPrefix("app:") ? .apps : nil)
+    }
+
+    /// What's kept in each of `profiles`, for `answersReplaced`.
+    static func answers(in profiles: [UUID]) -> [UUID: [String: String]] {
+        Dictionary(profiles.map { ($0, stored(in: $0)) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    /// The stores were written whole by a restored backup. Each answer that isn't as `before` had it takes effect as
+    /// one chosen in Settings; an embedded frame's own ends nothing live, as in `rememberAnswer`.
+    static func answersReplaced(since before: [UUID: [String: String]]) {
+        var changes: [(permission: SitePermission, origin: String, profile: UUID)] = [], differ = false
+        for (profile, old) in before {
+            cached[profile] = nil
+            let now = stored(in: profile)
+            var seen: Set<String> = []
+            for key in Set(old.keys).union(now.keys) where old[key] != now[key] {
+                differ = true
+                let parts = key.split(separator: "|", maxSplits: 1).map(String.init)
+                guard parts.count == 2, let permission = permission(of: parts[1]),
+                      seen.insert("\(parts[0])|\(permission.rawValue)").inserted else { continue }
+                changes.append((permission, parts[0], profile))
+            }
+        }
+        guard differ else { return }
+        changed.send()
+        for change in changes { tellChange(change.permission, origin: change.origin, profile: change.profile) }
     }
 
     /// Sites (origins) with a remembered choice of any kind.
@@ -632,9 +663,18 @@ enum SitePermissions {
             now["\(origin)|\(permission.primaryKind)"] = action
         }
         setStored(now, in: profile)
-        if permission == .notifications, choice != .allow { WebNotifications.shared.removeAll(origin: origin, profile: profile) }
+        if choice == .ask, permission == .webRTC { WebRTCProtection.forgetPutAway(origin: origin) }
+        if choice == .ask, permission == .notifications { WebNotifications.shared.forgetPutOff(origin: origin) }
+        tellChange(permission, origin: origin, profile: profile)
+    }
+
+    /// A site's choice changed: its notifications go unless they're allowed, its apps are asked about again, and its
+    /// open pages feel it, not just the next one (#545).
+    private static func tellChange(_ permission: SitePermission, origin: String, profile: UUID) {
+        if permission == .notifications, notifications(origin: origin, profile: profile) != true {
+            WebNotifications.shared.removeAll(origin: origin, profile: profile)
+        }
         if permission == .apps { ExternalLinks.forgetAnswers(origin: origin) }
-        // The page that is open now has to feel it, not just the next one (#545).
         choiceChanged.send((permission, origin))
     }
 
@@ -673,6 +713,8 @@ enum SitePermissions {
         forgetEverything(origin: origin, profile: profile)
         WebNotifications.shared.removeAll(origin: origin, profile: profile)
         ExternalLinks.forgetAnswers(origin: origin)
+        WebRTCProtection.forgetPutAway(origin: origin)
+        WebNotifications.shared.forgetPutOff(origin: origin)
     }
 
     #if DEBUG
@@ -725,6 +767,21 @@ enum SitePermissions {
     private static func decision(key: String, type: WKMediaCaptureType, tab: Tab?, profile: UUID) -> Bool? {
         kept(decision(origin: key, type: type, profile: profile), for: tab)
             ?? tab?.permissionAnswers.answer(key: key, kind: kind(type))
+    }
+
+    /// What a page that checks before it asks (`navigator.permissions.query`) is told: the answer it would get, or that
+    /// you'd be asked. It asks nothing, and doesn't count as asking. WebKit says which page asks, not which frame.
+    static func state(of name: String, origin: String?, page: String?, tab: Tab?, profile: UUID) -> WKPermissionDecision {
+        guard let origin, origin == page else { return .prompt }
+        let known: Bool? = switch name {
+        case "camera": decision(key: origin, type: .camera, tab: tab, profile: profile)
+        case "microphone": decision(key: origin, type: .microphone, tab: tab, profile: profile)
+        case "geolocation": location(key: origin, tab: tab, profile: profile)
+        // As `Notification.permission` says on the same page; a pop-up's shows none.
+        case "notifications": tab.flatMap { WebNotifications.alwaysDenies($0) ? false : notifications(origin: origin, tab: $0, profile: profile) }
+        default: nil
+        }
+        return known.map { $0 ? .grant : .deny } ?? .prompt
     }
 
     /// Location, asked the same way as the camera. A page with no origin to keep it under (file:) is asked every time.
@@ -1046,6 +1103,8 @@ final class PermissionPrompt: FloatingPanelView {
     private var hasAppIcon = false
     private let request = Label("", font: Tokens.Font.body(.medium), color: Tokens.Color.textPrimary)
     private let asker = Label("", font: Tokens.Font.small(), color: Tokens.Color.textSecondary)
+    /// The words under the question in place of the site (the files to upload), for VoiceOver to read after it.
+    private var detail: String?
     /// Keeps the answer for the site; hidden where nothing can be kept.
     private let remember = Checkbox()
     private var remembers = false
@@ -1066,8 +1125,8 @@ final class PermissionPrompt: FloatingPanelView {
     /// on the same host.
     private var askingOrigin: String?
     /// When it came up. Allow takes no click for the first half second, so a page can't ask just as you click
-    /// (a "click fast" game) and catch that click on Allow.
-    private var shownAt = Date.distantFuture
+    /// (a "click fast" game) and catch that click on Allow; nor does a click outside put it off that soon.
+    var shownAt = Date.distantFuture
     var acceptsAllow: Bool { Date().timeIntervalSince(shownAt) > allowDelay }
     /// How long Allow takes no click; an AI app's question waits a second, as its others do.
     private var allowDelay: TimeInterval = 0.5
@@ -1083,6 +1142,8 @@ final class PermissionPrompt: FloatingPanelView {
     private weak var askingTab: Tab?
     /// Checked again just before showing, in case the page was answered while this waited.
     var recheck: (() -> PermissionAnswer?)?
+    /// Asked with the command bar open: it comes up once the bar has closed (`PageQuestions.barClosed`).
+    var waitsForBar = false
     private weak var controller: PromptHost?
     private var tabsToken: SignalToken?
     private var waitingToken: SignalToken?
@@ -1239,6 +1300,7 @@ final class PermissionPrompt: FloatingPanelView {
             let prompt = PermissionPrompt(frame: .zero)
             prompt.cancelToken = cancellation?.changed.observe { [weak prompt] in prompt?.finish(nil) }
             prompt.request.stringValue = String(localized: "\(request)?", comment: "A site's permission question: the request, then a question mark, like “Use your camera?”.")
+            prompt.detail = detail
             prompt.asker.stringValue = detail ?? host.withoutWWW
             if detail != nil {
                 // A sentence wraps; a bare host and a list's lines keep their ends.
@@ -1335,40 +1397,13 @@ final class PermissionPrompt: FloatingPanelView {
                     prompt.finish(nil)
                 }
             }
-            // A click anywhere else, outside it and the address it hangs from, puts it off too.
-            prompt.clickMonitor = TouchPress.addMonitor(matching: [.leftMouseDown, .rightMouseDown]) { [weak prompt, weak controller] event in
-                guard let prompt, !prompt.isHidden, event.window === prompt.window else { return event }
-                // The command bar over it has its own clicks.
-                if controller?.promptIsCovered == true { return event }
-                // The card's dropdown menu draws past the card; clicks on it aren't clicks away.
-                if let menu = MenuPanel.current, menu.window === prompt.window,
-                   menu.bounds.contains(menu.convert(event.locationInWindow, from: nil)) { return event }
-                let inside = prompt.bounds.contains(prompt.convert(event.locationInWindow, from: nil))
-                let address = controller?.promptAnchor
-                let onAddress = address.map { $0.bounds.contains($0.convert(event.locationInWindow, from: nil)) } ?? false
-                if !inside && !onAddress { prompt.finish(nil) }
-                // A click in the card gives it the keyboard, so Return answers.
-                if inside, !prompt.hasFocus {
-                    DispatchQueue.main.async { [weak prompt] in
-                        guard let prompt, prompt.answer != nil, !prompt.hasFocus else { return }
-                        prompt.window?.makeFirstResponder(prompt)
-                    }
-                }
+            prompt.clickMonitor = TouchPress.addMonitor(matching: [.leftMouseDown, .rightMouseDown]) { [weak prompt] event in
+                prompt?.clicked(event)
                 return event
             }
-            prompt.monitor = EventMonitors.add(matching: .keyDown) { [weak prompt, weak controller] event in
-                guard let prompt, !prompt.isHidden, event.window === prompt.window else { return event }
-                // Under notes or the command bar opened after it, Esc is theirs.
-                if WhatsNewSheet.isShowing(in: prompt.window) || controller?.promptIsCovered == true { return event }
-                let modified = !event.modifierFlags.intersection([.command, .option, .control]).isEmpty
-                switch Self.keyAction(keyCode: event.keyCode, modified: modified, focused: prompt.hasFocus, shift: event.modifierFlags.contains(.shift)) {
-                case .cancel: prompt.finish(nil); return nil
-                case .primary:
-                    guard prompt.hasDefault else { return event }
-                    prompt.pressPrimary(); return nil
-                case .next(let back): prompt.moveFocus(back: back); return nil
-                case .pass: return event
-                }
+            prompt.monitor = EventMonitors.add(matching: .keyDown) { [weak prompt] event in
+                guard let prompt else { return event }
+                return prompt.handle(event)
             }
             if cancellation?.isCancelled == true { prompt.finish(nil); return }
             // Last, once it listens: a tab already gone puts it off here, and that takes down what was just set up.
@@ -1386,13 +1421,15 @@ final class PermissionPrompt: FloatingPanelView {
     }
 
     /// Shown while the asking tab is in front (either split side), hidden otherwise, "not now" once the tab closes or
-    /// moves window. Waits behind Save password? (`PageQuestions`).
+    /// moves window. Waits behind Save password? (`PageQuestions`), and until the command bar closes.
     func followTab() {
         guard answer != nil, let controller else { return }
         guard let tab = askingTab, !tab.isClosed, controller.promptHolds(tab) else { finish(nil); return }
         let inFront = controller.promptShows(tab)
         if inFront, isHidden {
             if let known = recheck?() { finish(known); return }
+            if controller.promptIsCovered { waitsForBar = true }
+            guard !waitsForBar else { return }
             // Placed hidden so a card over another split pane doesn't block it (`PageQuestions`).
             place(in: controller)
             guard PageQuestions.mayShow(self, in: controller.promptOverlay) else { return }
@@ -1439,6 +1476,8 @@ final class PermissionPrompt: FloatingPanelView {
     /// In from above the page's top edge, eased to a stop, as every notice comes (`slidesFromTop`): something new
     /// arriving, seen now and then, not a key. It never fades up out of the page.
     private func slideIn() {
+        // Said once, not each time its tab comes back.
+        if shownAt == .distantFuture { Announcement.post(Words.sentences(accessibilityLabel() ?? "", detail), priority: .high) }
         shownAt = Date()
         slidesFromTop = true
         present()
@@ -1493,8 +1532,8 @@ final class PermissionPrompt: FloatingPanelView {
         case next(back: Bool)
     }
 
-    /// Esc always cancels. Return or Enter press the filled answer, and Tab moves, only while the card has the
-    /// keyboard: a question that comes up while you type never takes your Return.
+    /// Esc always cancels. Return or Enter press the filled answer (or the one Tab reached), and Tab moves, only while
+    /// the card has the keyboard: a question that comes up while you type never takes your Return.
     static func keyAction(keyCode: UInt16, modified: Bool, focused: Bool, shift: Bool = false) -> KeyAction {
         if keyCode == 53 { return .cancel }
         guard focused, !modified else { return .pass }
@@ -1502,6 +1541,50 @@ final class PermissionPrompt: FloatingPanelView {
         case 36, 76: return .primary
         case 48: return .next(back: shift)
         default: return .pass
+        }
+    }
+
+    /// A click while the card is up: anywhere outside it and the address it hangs from puts it off too.
+    func clicked(_ event: NSEvent) {
+        guard !isHidden, let window, event.window === window else { return }
+        // The command bar over it has its own clicks.
+        if controller?.promptIsCovered == true { return }
+        // The card's dropdown menu draws past the card; clicks on it aren't clicks away.
+        if let menu = MenuPanel.current, menu.window === window, menu.bounds.contains(menu.convert(event.locationInWindow, from: nil)) { return }
+        guard bounds.contains(convert(event.locationInWindow, from: nil)) else {
+            let onAddress = controller?.promptAnchor.map { $0.bounds.contains($0.convert(event.locationInWindow, from: nil)) } ?? false
+            // Nor does the second of a double-click whose first brought it up, or an answer to the other pane's question.
+            if !onAddress, acceptsAllow, !isOnAnotherQuestion(event) { finish(nil) }
+            return
+        }
+        // A click in the card gives it the keyboard, so Return answers.
+        guard !hasFocus else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.answer != nil, !self.hasFocus else { return }
+            self.window?.makeFirstResponder(self)
+        }
+    }
+
+    private func isOnAnotherQuestion(_ event: NSEvent) -> Bool {
+        guard let overlay = controller?.promptOverlay else { return false }
+        let spot = NSRect(origin: overlay.convert(event.locationInWindow, from: nil), size: NSSize(width: 1, height: 1))
+        return PageQuestions.showing(in: overlay, except: self, over: spot) != nil
+    }
+
+    /// A key while the card is up.
+    func handle(_ event: NSEvent) -> NSEvent? {
+        guard !isHidden, event.window === window else { return event }
+        // Under notes or the command bar opened after it, or a menu, the card's dropdown's too, the keys are theirs.
+        if WhatsNewSheet.isShowing(in: window) || controller?.promptIsCovered == true || MenuPanel.isOpen(in: window) { return event }
+        let modified = !event.modifierFlags.intersection([.command, .option, .control]).isEmpty
+        switch Self.keyAction(keyCode: event.keyCode, modified: modified, focused: hasFocus, shift: event.modifierFlags.contains(.shift)) {
+        case .cancel: finish(nil); return nil
+        case .primary:
+            // An answer Tab reached takes Return itself.
+            guard hasDefault, !answers.contains(where: \.hasKeyboardFocus) else { return event }
+            pressPrimary(); return nil
+        case .next(let back): moveFocus(back: back); return nil
+        case .pass: return event
         }
     }
 
@@ -1526,10 +1609,12 @@ final class PermissionPrompt: FloatingPanelView {
         }
     }
 
-    /// Tab order: Remember, the duration, the answers, the menu (the split's two parts).
+    /// The answers, the split's two parts last.
+    private var answers: [InteractiveView] { buttons.map(\.button) + (answersMenu ? [answerSplit.main, answerSplit.more] : []) }
+
+    /// Tab order: Remember, the duration, the answers, the menu that only picks.
     private var focusable: [InteractiveView] {
-        ([remember, duration] + buttons.map(\.button) + (menuChoices.isEmpty ? [] : answersMenu ? [answerSplit.main, answerSplit.more] : [answerMenu]))
-            .filter { !$0.isHidden && $0.isDescendant(of: self) }
+        ([remember, duration] + answers + (hasChooser ? [answerMenu] : [])).filter { !$0.isHidden && $0.isDescendant(of: self) }
     }
 
     private func moveFocus(back: Bool) {
@@ -1580,7 +1665,7 @@ final class PermissionPrompt: FloatingPanelView {
         urlToken = nil
         cancelToken = nil
         if let controller, Self.shown[ObjectIdentifier(controller)] === self {
-            // Point at whichever card is still up, if any, not one answered and sliding away.
+            // Point at whichever card is still up, if any.
             Self.shown[ObjectIdentifier(controller)] = controller.promptOverlay.subviews
                 .compactMap { $0 as? PermissionPrompt }
                 .first { !$0.isHidden && !$0.dismissing && $0 !== self }

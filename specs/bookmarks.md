@@ -10,6 +10,15 @@ bookmarks and folders in your order.
 - Bookmarks › Bookmark Page…, Bookmark Page… right after Pin in a tab's or a pinned tab's right-click menu, in the bookmarks bar's right-click menu, or in the command bar → the page is bookmarked at once, and a panel at the top of the page shows its name and folder to change; Done, Return or Esc closes it, Remove takes the bookmark out again.
   Test: BookmarkEditorTests.bookmarkPageBookmarksAtOnceAndThePanelEditsIt
   Test: BookmarkEditorTests.theRowMenusOfferBookmarkPageAfterPin
+- Return or Esc typed in another field while the panel is up (Find's) → that field's, and the panel stays.
+  Test: BookmarkEditorTests.keysTypedInFindAreNotThePanels
+- Esc typed in the panel with Find open too → the panel closes, and the next Esc closes Find.
+  Test: BookmarkEditorTests.escClosesThePanelBeforeFind
+- The command bar or another panel opened over the panel, or its window closed → the panel closes, what's in it kept.
+  Test: BookmarkEditorTests.thePanelAndTheCommandBarTakeEachOthersPlace
+  Test: BookmarkEditorTests.closingTheWindowKeepsWhatsInThePanel
+- A site's permission question coming up while the panel is open → the panel stays, and the name you're typing goes on in it.
+  Test: BookmarkEditorTests.aSitesQuestionLeavesThePanelAsItIs
 - Bookmark Link… right after Pin Link in a page's right-click menu over a link → the link is bookmarked without opening it, named after its text, with the same panel.
   Test: PinLinkTests.bookmarkLinkIsNeverStoppedAsAPopUp
   Test: PinLinkTests.aLinkIsNamedAfterItsText
@@ -26,6 +35,10 @@ bookmarks and folders in your order.
   Test: BookmarkStoreTests.aNewBookmarkGoesWhereTheLastOneWent
 - The panel's folder menu → Bookmarks Bar, Other Bookmarks and every folder in them, each named with the folders it's in ("Bookmarks Bar › Work"), then New Folder… to name one in the folder chosen.
   Test: BookmarkEditorTests.theFolderMenuListsEveryFolder
+- Bookmark Page… on a Markdown, text, JSON or CSV file or an Office document from the web, which Zigzag shows in its own viewer → bookmarks the file's own web address; the same for its tab carried onto the bookmarks bar.
+  Test: BookmarkEditorTests.aWebFileInAViewerIsBookmarkedAtItsOwnAddress
+- Return or Esc in the open folder menu → Return picks the folder, Esc closes the menu, and the panel stays.
+  Test: BookmarkEditorTests.theFolderMenuWorksFromTheKeyboard
 - Bookmark Page… on Zigzag's own pages (Settings, History, Bookmarks) or a new tab with no page → off.
   Test: BookmarkEditorTests.zigzagsOwnPagesAreNeverBookmarked
 
@@ -58,8 +71,12 @@ bookmarks and folders in your order.
   Test: BookmarksPageTests.aRowsMenuOffersWhatItCanDo
 - Open All in Tabs → every bookmark in the folder and its folders opens in tabs behind, in order; past 10 it asks first.
   Test: BookmarksPageTests.openAllAsksPastTen
+  Test: BookmarksPageTests.openAllKeepsTheFoldersOrder
+  Test: BookmarksPageTests.openAllKeepsTheOrderOfNewSitesOnTop
 - Open All in Tabs from a bookmarks folder → one ⌘Z closes every tab it opened.
   Test: BookmarksPageTests.openAllIsOneUndo
+- Several chosen bookmarks opened in tabs behind, from their right-click menu or with ⌘Return → in order, and one ⌘Z closes them.
+  Test: BookmarksPageTests.openingSeveralChosenIsOneUndo
 - New Folder → a folder named New Folder at the top of the folder shown, its name ready to change.
   Test: BookmarksPageTests.newFolderGoesAtTheTopReadyToRename
 - Dragging rows → they move together to the line between two rows, or into a folder when let go on its middle row or on a folder in the column; a folder never goes into itself; one ⌘Z puts them back.
@@ -87,10 +104,16 @@ bookmarks and folders in your order.
   Test: BookmarksBarTests.aMiddleClickInAMenuOpensATabBehind
 - Drag a bookmark along the bar → it stays faint where it was, a line marks where it goes, and let go it moves there, or into a folder let go on its middle; a link or an address dropped on the bar is bookmarked there; one ⌘Z each.
   Test: BookmarksBarTests.dropsReorderAndBookmark
+- Text dropped on the bar that may be words as well as an address (node:18, router/, a link with words after it) → not taken.
+  Test: BookmarksBarTests.droppedTextIsTakenOnlyAsAnAddress
 - A tab or pinned page carried from the sidebar onto the bar → its page is bookmarked where the line shows, and it stays where it was in the sidebar; off the bar, the drag goes on as before.
   Test: BookmarksBarTests.aRowCarriedFromTheSidebarIsBookmarked
 - A bookmark's right-click → Open in New Tab, Open in New Window, Open in Split View, Copy Link, Edit…, Delete; a folder's → Open All in Tabs, Rename…, Delete; the bar's empty space → Bookmark Page…, Show Bookmarks, Hide Bookmarks Bar.
   Test: BookmarksBarTests.itsMenusOfferWhatTheyCanDo
+- The sidebar shown, hidden, folded or moved to the other side with the bar on → the bookmarks glide with the page under
+  them, from where they were to where they end; none jumps, and one there's room for now comes along behind the rest. An
+  extension's side panel beside the page glides with them.
+  Test: BookmarksBarTests.theBookmarksGlideWithThePage
 - The Bookmarks Bar with nothing in it → one quiet line saying bookmarks put there show here.
   Test: BookmarksBarTests.anEmptyBarSaysWhatItsFor
 - A page taking The Whole Screen → no bar; it's back after.
@@ -110,6 +133,8 @@ bookmarks and folders in your order.
   Test: BookmarksPageTests.aBookmarkWithoutANameShowsItsHostQuietly
 - In the command bar → named by its host, its address under it.
   Test: BookmarkStoreTests.theCommandBarNamesABookmarkWithoutANameByItsHost
+- Deleted → the toast names it by its host.
+  Test: BookmarksPageTests.deletingOneWithoutANameSaysItsSite
 - The panel Bookmark Page… opens, and Edit… → the name field empty with the address as its placeholder; left empty, the bookmark keeps no name. Changed in 1.0: an emptied name was put back, or replaced with the address.
   Test: BookmarkEditorTests.aBookmarkWithoutANameHasAnEmptyNameField
 
@@ -147,6 +172,8 @@ bookmarks and folders in your order.
   Test: BookmarkImportTests.anHTMLFilesToolbarComesToTheBar
 - Ten thousand bookmarks → read and put in off the main thread, and the window keeps answering throughout.
   Test: BookmarkImportTests.tenThousandBookmarksNeverStallTheWindow
+- While Import Bookmarks… is still reading → the profile the bookmarks go into can't be deleted yet, as with any import, and Delete Profile says so.
+  Test: BookmarkImportTests.theProfileItGoesIntoCantBeDeletedMeanwhile
 - Export Bookmarks… → an HTML bookmarks file with the Bookmarks Bar as its toolbar folder, which browsers import and Zigzag reads back as it was; a bookmark without a name is written without one.
   Test: BookmarkImportTests.anExportReadsBackAsItWas
   Test: BookmarkImportTests.anExportKeepsBookmarksWithoutAName
@@ -178,6 +205,14 @@ bookmarks and folders in your order.
 - A bookmarks file that can't be read → set aside beside it, never written over, and Zigzag starts with empty bookmarks, a toast saying so; one written by a newer Zigzag is left as it is and said.
   Test: BookmarkStoreTests.anUnreadableFileIsSetAside
   Test: BookmarkStoreTests.aNewerFileIsLeftAsItIs
+- The backup from before an update → has a copy of the bookmarks; ones that can't be copied are left out of it, and the rest is still backed up. Restore… in Settings › General adds the ones missing from today's and never removes one; with today's file gone or unreadable, all of them come back. The sheet that asks says so. With the backup's copy unreadable, today's stay and a toast says only part came back. A removed profile's bookmarks go from the backups too, and a damaged copy, which can't be put back, goes whole.
+  Test: UpdateBackupTests.aRestoreAddsBackMissingBookmarks
+  Test: UpdateBackupTests.bookmarksThatCantBeReadComeBackFromTheBackup
+  Test: UpdateBackupTests.aBackupWithoutBookmarksLeavesTheOnesHere
+  Test: UpdateBackupTests.aBackupsDamagedBookmarksAreSaid
+  Test: UpdateBackupTests.bookmarksThatCantBeCopiedDontCostTheBackup
+  Test: UpdateBackupTests.aRemovedProfilesBookmarksGoFromTheBackups
+  Test: UpdateBackupTests.aDamagedCopyOfTheBookmarksGoesWithTheProfile
 - Opening Zigzag → bookmarks are read off the main thread; a change made before they're in waits for them, so nothing is lost.
   Test: BookmarkStoreTests.aChangeBeforeTheReadWaitsForIt
 - A search, the command bar or the bar over ten thousand bookmarks → answers in a few milliseconds.
@@ -192,6 +227,15 @@ bookmarks and folders in your order.
 ## Profiles
 - Each profile → bookmarks of its own; the bar, the page, the panel and the command bar show those of the profile the window's space is in.
   Test: BookmarkStoreTests.eachProfileKeepsItsOwn
+- Delete a profile, or data from one that's no longer listed → its bookmarks are erased with the rest, for good, and the sheet that asks says so; other profiles' stay. Cut short, or while the bookmarks file can't be written, it's finished at the next start.
+  Test: BookmarkStoreTests.deletingAProfileDeletesItsBookmarks
+  Test: BookmarkStoreTests.forgettingAProfileWaitsForTheReadAndLeavesTheOthers
+  Test: BookmarkStoreTests.aRemovalWaitsForANewerFile
+  Test: BookmarkStoreTests.aDeletionIsntDoneWhileItsBookmarksAreInTheFile
+  Test: BookmarkStoreTests.redoBringsBackNothingOfADeletedProfile
+  Test: BookmarkStoreTests.theDeleteSheetSaysBookmarksGo
+- The space you're in moved to another profile → the bar shows that profile's bookmarks at once.
+  Test: BookmarksBarTests.theBarFollowsItsSpaceToAnotherProfile
 
 ## iCloud
 - Bookmarks → stay on this Mac for now; Sync with iCloud doesn't carry them.

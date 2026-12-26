@@ -11,6 +11,15 @@ import WebKit
     var listsExtensions: Bool { get }
     func copyPageURL(_ sender: Any?)
     func confirmClear(_ kind: WebsiteData.Kind, of tab: Tab)
+    /// The size part of a page is shown at, in a Mini that shows only that: its own, never the site's zoom. Nil for a
+    /// whole page.
+    var partZoom: CGFloat? { get }
+    func setPartZoom(_ zoom: CGFloat)
+}
+
+extension SitePanelPageHost {
+    var partZoom: CGFloat? { nil }
+    func setPartZoom(_ zoom: CGFloat) {}
 }
 
 /// Everything about the page you're on, behind one button by the address (#174). Its first page reads top down: the
@@ -44,6 +53,8 @@ final class SitePanel: FloatingPanelView {
     /// A private window's, even on a new tab with no page yet: no extensions there.
     private let isPrivate: Bool
     private let url: URL
+    /// The page's address now: it can go on within its site while the panel is open.
+    var pageURL: URL { tab.url ?? url }
     private let site: String
     /// The name the header shows: the site, with its port when it has its own (`init`).
     private var shownName = ""
@@ -58,12 +69,16 @@ final class SitePanel: FloatingPanelView {
     func describes(_ other: Tab?) -> Bool { other === tab || other == nil && isBlank }
     /// Opened from a split pane's strip, under its address: it belongs to where that strip is.
     private(set) var isFromPane = false
+    /// Whether the button it hangs from is one of `view`'s.
+    func hangs(from view: NSView) -> Bool { opener?.isDescendant(of: view) == true }
     /// Opened from the sidebar address: aligned with the field's edge.
     private var isAlongAddress = false
     /// Sidebar on the right: aligned with the address's trailing edge.
     private var alignsTrailing = false
     /// Opened from a strip's Site Controls button (Zigzag Mini, an app): its right edge on the button's.
     private var isAlongButton = false
+    /// Opened with the sidebar folded, where no address shows: in the page's corner beside the column.
+    private var isAtPage = false
 
     private let icon = FaviconView()
     private let siteName = Label("", font: Tokens.Font.voice(20), color: Tokens.Color.textPrimary)
@@ -73,6 +88,9 @@ final class SitePanel: FloatingPanelView {
     private var actionTiles: [PanelTile] = []
     /// Your extensions, on the first page, in reach without another page (#215).
     private(set) var extensionsSection: SiteExtensionsSection?
+    /// What the tiles were made from, so a change to it makes them again.
+    private var shownAccess: [String: SiteExtensionAccess] = [:]
+    private var extensionsRebuildDue = false
     /// The developer tools (#141), for a development page that doesn't have them in the bar above it.
     private var developerTiles: [PanelTile] = []
     private let developerLabel = Label.section(String(localized: "Developer", comment: "Section label over the developer tools' tiles in the site panel, on a development site."))
@@ -134,6 +152,7 @@ final class SitePanel: FloatingPanelView {
     /// A hairline under a page's header while the page has scrolled under it, as a built-in page's header has.
     private let headerEdge = ColorView(color: Tokens.Color.separator)
     private var zoomStepper: ZoomStepper?
+    private var zoomTokens: [NSKeyValueObservation] = []
 
     /// The panel's pages: the site at a glance, and one each for what's behind its rows.
     /// "more" is the ⋯ menu to `sitepage`, so More for This Site goes by "morepage".
@@ -192,9 +211,9 @@ final class SitePanel: FloatingPanelView {
 
     #if DEBUG
     /// A panel for `tab` outside any window, for tests; with `controller`, its actions and extensions too.
-    static func forTesting(tab: Tab, controller: BrowserWindowController? = nil, touch: Bool = false) -> SitePanel? {
+    static func forTesting(tab: Tab, controller: BrowserWindowController? = nil, pageHost: SitePanelPageHost? = nil, touch: Bool = false) -> SitePanel? {
         touchSized = touch
-        return SitePanel(controller: controller, tab: tab)
+        return SitePanel(controller: controller, pageHost: pageHost, tab: tab)
     }
     #endif
 
@@ -213,6 +232,7 @@ final class SitePanel: FloatingPanelView {
         let origin = SiteOrigin.of(url)
         self.origin = origin
         super.init(frame: .zero)
+        autoresizingMask = Self.hearsResizes
         // Everything scrolls in one sheet when the window is too short for the whole panel.
         scroll.drawsBackground = false
         scroll.useSlimScroller()
@@ -314,7 +334,12 @@ final class SitePanel: FloatingPanelView {
         panel.anchor = anchor
         panel.isFromPane = Self.paneStrip(of: anchor) != nil
         let overlay = controller.root.overlay
-        let anchorFrame = anchor.convert(anchor.bounds, to: overlay)
+        let root = controller.root
+        // Folded, the address is in the column, out of sight: the panel is at the page's corner beside it.
+        let atPage = root.isFolded && !root.isSidebarFloatingVisible && anchor === controller.sidebar.address && !anchor.isDescendant(of: root.topBar)
+        let page = root.cardFrame, margin = Tokens.Space.x3, gap: CGFloat = 4
+        let anchorFrame = atPage ? NSRect(x: page.minX + margin, y: page.minY + margin - gap, width: page.width - margin * 2, height: 0)
+            : anchor.convert(anchor.bounds, to: overlay)
         // Fixed width, independent of the sidebar (#335).
         let pane = Self.paneStrip(of: anchor) != nil
         let aboveThePage = anchor.isDescendant(of: controller.root.topBar)
@@ -325,12 +350,13 @@ final class SitePanel: FloatingPanelView {
             panel.recedes = [controller.sidebar.list]
         }
         // Aligned with the address field's outer edge.
-        let alongAddress = !aboveThePage && !pane && anchorFrame.minX >= 0
+        let alongAddress = !aboveThePage && !pane && !atPage && anchorFrame.minX >= 0
         panel.isAlongAddress = alongAddress
+        panel.isAtPage = atPage
         panel.alignsTrailing = alongAddress && controller.root.sidebarOnRight
-        let x = aboveThePage || pane || panel.alignsTrailing ? anchorFrame.maxX - panel.width : anchorFrame.minX
+        let x = aboveThePage || pane || panel.alignsTrailing || (atPage && root.sidebarOnRight) ? anchorFrame.maxX - panel.width : anchorFrame.minX
         panel.frame.origin = NSPoint(x: SitePanelSizing.x(x, alongAddress: alongAddress, inset: inset, width: panel.width, overlayWidth: overlay.bounds.width),
-                                     y: anchorFrame.maxY + 4)
+                                     y: anchorFrame.maxY + gap)
         // Never past the window's bottom: what doesn't fit scrolls.
         panel.maxHeight = SitePanelSizing.maxHeight(overlayHeight: overlay.bounds.height, top: panel.frame.minY)
         panel.frame.size = NSSize(width: panel.width, height: panel.fittedHeight)
@@ -340,7 +366,9 @@ final class SitePanel: FloatingPanelView {
         // pane's ⋯, out of ⋯.
         let opener = (anchor as? PaneAddressView)?.siteControls ?? (anchor as? IconButton) ?? controller.sidebar.address.siteControlsButton
         panel.opener = opener
-        if panel.frame.width > 0 {
+        if atPage {
+            panel.growsFrom = CGPoint(x: root.sidebarOnRight ? 1 : 0, y: 0)
+        } else if panel.frame.width > 0 {
             let b = opener.convert(opener.bounds, to: controller.root.overlay)
             panel.growsFrom = CGPoint(x: min(max((b.midX - panel.frame.minX) / panel.frame.width, 0), 1), y: 0)
         } else {
@@ -404,6 +432,9 @@ final class SitePanel: FloatingPanelView {
         guard event.window === window, MenuPanel.current == nil else { return event }
         if event.type == .keyDown {
             if event.keyCode == 53, !ConfirmSheet.isUp(over: self) {
+                // A zoom being typed goes first.
+                if (window?.firstResponder as? NSTextView)?.hasMarkedText() == true { return event }
+                if zoomStepper?.cancelTyping() == true { return nil }
                 if showsSubpage { show(.main) } else { close() }
                 return nil
             }
@@ -434,9 +465,20 @@ final class SitePanel: FloatingPanelView {
         opener?.isSelected = false
         if let monitor { TouchPress.removeMonitor(monitor) }
         monitor = nil
+        zoomTokens = []
         if Self.current === self { Self.current = nil }
+        returnKeyboardToPage()
         dismiss()
         Self.closed.send()
+    }
+
+    /// Typing goes to the page again, unless you've put it somewhere else since.
+    private func returnKeyboardToPage() {
+        let reader = controller?.tabManager.selectedTab === tab ? controller?.findableWebView : nil
+        guard let window, window.isVisible, tab.pdfViewer == nil, let webView = reader ?? tab.webView, webView.window === window else { return }
+        let focus = window.firstResponder
+        let mine = ((focus as? NSTextView)?.delegate as? NSView ?? focus as? NSView)?.isDescendant(of: self) == true
+        if focus === window || mine { window.makeFirstResponder(webView) }
     }
 
     // MARK: Content
@@ -452,7 +494,8 @@ final class SitePanel: FloatingPanelView {
         let share = String(localized: "Share", comment: "Action in the site panel: shares the page.")
         specs.append(("square.and.arrow.up", share, share, false, { [weak self] in
             guard let self else { return }
-            let opener = self.opener, url = self.url
+            // The file's own address, never its viewer's.
+            let opener = self.opener, url = FilePages.source(of: self.pageURL) ?? self.pageURL
             self.close()
             if let controller = self.controller { controller.sharePage(nil); return }
             guard let opener else { return }
@@ -461,7 +504,7 @@ final class SitePanel: FloatingPanelView {
         let copyLink = String(localized: "Copy Link", comment: "Action in the site panel: copies the page's address.")
         specs.append(("link", copyLink, copyLink, false, { [weak self] in
             guard let self else { return }
-            if let controller = self.controller { controller.copyLink(self.url, title: self.tab.displayTitle) } else { self.pageHost?.copyPageURL(nil) }
+            if let controller = self.controller { controller.copyLink(self.pageURL, title: self.tab.displayTitle) } else { self.pageHost?.copyPageURL(nil) }
             self.close()
         }, #selector(BrowserWindowController.copyPageURL(_:))))
         if let controller, controller.capture.canBegin, !readerOn {
@@ -656,10 +699,20 @@ final class SitePanel: FloatingPanelView {
     /// The window grew or shrank under it (full screen, a resize): it takes the room there is now, and what doesn't fit
     /// scrolls.
     override func resize(withOldSuperviewSize oldSize: NSSize) {
+        super.resize(withOldSuperviewSize: oldSize)
         guard let superview, maxHeight < .greatestFiniteMagnitude else { return }
-        // Narrower now: as narrow as it must be, and back inside the window's right edge, as it opened.
-        let inset = Tokens.Metric.cardInset
+        // Narrower now: as narrow as it must be.
         width = Self.fittingWidth(in: superview.bounds.width)
+        placeAgain()
+        frame.size.width = width
+        maxHeight = SitePanelSizing.maxHeight(overlayHeight: superview.bounds.height, top: frame.minY)
+        resize()
+    }
+
+    /// Inside the window's right edge, as it opened.
+    override func placeAgain() {
+        guard let superview, maxHeight < .greatestFiniteMagnitude else { return }
+        let inset = Tokens.Metric.cardInset
         if isAlongAddress, let anchor, anchor.window === window {
             // Keep alignment with the address after a resize.
             let along = anchor.convert(anchor.bounds, to: superview)
@@ -668,12 +721,13 @@ final class SitePanel: FloatingPanelView {
         } else if isAlongButton, let anchor, anchor.window === window {
             frame.origin.x = SitePanelSizing.x(underButton: anchor.convert(anchor.bounds, to: superview), width: width,
                                                overlayWidth: superview.bounds.width)
+        } else if isAtPage, let root = controller?.root {
+            let page = root.cardFrame, margin = Tokens.Space.x3
+            frame.origin.x = SitePanelSizing.x(root.sidebarOnRight ? page.maxX - margin - width : page.minX + margin, alongAddress: false,
+                                               inset: inset, width: width, overlayWidth: superview.bounds.width)
         } else {
             frame.origin.x = max(inset, min(frame.minX, superview.bounds.width - inset - width))
         }
-        frame.size.width = width
-        maxHeight = SitePanelSizing.maxHeight(overlayHeight: superview.bounds.height, top: frame.minY)
-        resize()
     }
 
     /// The connection line again, as the page now is: a page that finished loading has its certificate.
@@ -918,7 +972,7 @@ final class SitePanel: FloatingPanelView {
     /// ("1 Open in").
     func debugChooseRow(_ arg: String) {
         let f = arg.split(separator: " ", maxSplits: 1).map(String.init)
-        guard f.count == 2, let index = Int(f[0]), let row = allRows.first(where: { $0.debugTitle.hasPrefix(f[1] + ":") }) else { return }
+        guard f.count == 2, let index = Int(f[0]), let row = (allRows + permissionsGroup.rows).first(where: { $0.debugTitle.hasPrefix(f[1] + ":") }) else { return }
         row.debugChoose(index)
     }
 
@@ -985,21 +1039,15 @@ final class SitePanel: FloatingPanelView {
         guard #available(macOS 15.4, *), listsExtensions, let host = tab.extensionHost else { return }
         // A blank private window's stand-in tab isn't private itself: the window says it.
         let actions = host.actions(for: tab).filter { PrivateAccess.sees(isPrivate: isPrivate, allowed: $0.context.hasAccessToPrivateData) }
-        if isPrivate, actions.isEmpty { return }
+        // With no page, the section is the whole panel: its ways to get and manage them are always there.
+        if isPrivate, actions.isEmpty, !isBlank { return }
         let installs = tab.profile.installs
-        let offHere = !isBlank && (ExtensionStore.extensionsOffSites(in: tab.profile).contains(site) || compatible)
-        let web = ["http", "https"].contains(url.scheme ?? "")
-        let tab = tab, url = url
+        shownAccess = access(of: actions)
         var items: [SiteExtensionsSection.Item] = actions.map { action in
             let context = action.context
-            // Only a web page can be out of an extension's reach; one that never asks for any site works anywhere.
-            let wants = web && context.webExtension.allRequestedMatchPatterns.contains { $0.matches(url) }
-            let excluded = ExtensionInstalls.covers(site, in: installs.excludedSites(action.id) + installs.offSites(action.id))
-            let access = web ? SiteExtensionAccess.of(offHere: offHere, excludedHere: excluded, hasAccess: context.hasAccess(to: url, in: tab), wantsSite: wants,
-                                                      clickAccess: installs.siteAccess(action.id) == .click) : .runs
             return SiteExtensionsSection.Item(id: action.id, name: context.webExtension.displayName ?? action.label, label: action.label,
                                               icon: action.icon, badge: action.badge,
-                                              needsAttention: action.attention != nil, access: access,
+                                              needsAttention: action.attention != nil, access: shownAccess[action.id] ?? .runs,
                                               run: { [weak self] view in
                                                   guard let self else { return }
                                                   // No popup without a browser window: the click opens its menu.
@@ -1041,7 +1089,55 @@ final class SitePanel: FloatingPanelView {
         section.onResize = { [weak self] opening in self?.resize(opening: opening) }
         addSubview(section)
         extensionsSection = section
-        extensionsToken = ExtensionCenter.changed.observe { [weak section] in section?.refreshPins() }
+        extensionsToken = ExtensionCenter.changed.observe { [weak self, weak section] in
+            // One turned off or excluded here from its tile's menu: the tiles show it.
+            if let self, self.accessNow != self.shownAccess { self.rebuildExtensionsSoon() } else { section?.refreshPins() }
+        }
+    }
+
+    /// What each extension can do on this site, by its id.
+    @available(macOS 15.4, *)
+    private func access(of actions: [ExtensionHost.ActionItem]) -> [String: SiteExtensionAccess] {
+        let installs = tab.profile.installs
+        let offHere = !isBlank && (ExtensionStore.extensionsOffSites(in: tab.profile).contains(site) || compatible)
+        let web = ["http", "https"].contains(url.scheme ?? "")
+        return Dictionary(actions.map { action in
+            guard web else { return (action.id, .runs) }
+            // Only a web page can be out of an extension's reach; one that never asks for any site works anywhere.
+            let wants = action.context.webExtension.allRequestedMatchPatterns.contains { $0.matches(url) }
+            let excluded = ExtensionInstalls.covers(site, in: installs.excludedSites(action.id) + installs.offSites(action.id))
+            return (action.id, .of(offHere: offHere, excludedHere: excluded, hasAccess: action.context.hasAccess(to: url, in: tab), wantsSite: wants,
+                                   clickAccess: installs.siteAccess(action.id) == .click))
+        }, uniquingKeysWith: { first, _ in first })
+    }
+
+    private var accessNow: [String: SiteExtensionAccess] {
+        guard #available(macOS 15.4, *), let host = tab.extensionHost else { return [:] }
+        return access(of: host.actions(for: tab).filter { PrivateAccess.sees(isPrivate: isPrivate, allowed: $0.context.hasAccessToPrivateData) })
+    }
+
+    /// The tiles again, once a switch that changed them has moved.
+    private func rebuildExtensionsSoon() {
+        guard !extensionsRebuildDue else { return }
+        extensionsRebuildDue = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + Tokens.Motion.state) { [weak self] in
+            guard let self else { return }
+            self.extensionsRebuildDue = false
+            self.rebuildExtensions()
+            self.resize()
+        }
+    }
+
+    private func rebuildExtensions() {
+        // A tile you're on with the keyboard hands its place to the one that's there after.
+        let focused = extensionsSection.flatMap { section in section.buttons.firstIndex { $0 === window?.firstResponder } }
+        extensionsSection?.removeFromSuperview()
+        extensionsSection = nil
+        extensionsToken = nil
+        buildExtensions()
+        if let focused, let buttons = extensionsSection?.buttons, !buttons.isEmpty {
+            window?.makeFirstResponder(buttons[min(focused, buttons.count - 1)])
+        }
     }
 
     /// Compatibility mode (#497): its row's name, here and in Settings › Privacy › Sites, from `SiteControl`.
@@ -1110,6 +1206,8 @@ final class SitePanel: FloatingPanelView {
             }
         }
     }
+
+    static let localAppsTitle = String(localized: "Apps on this Mac", comment: "Row in the site panel's This Site group: lets this site's own scripts talk to a program listening on this Mac.")
 
     /// The JavaScript row's choices (#282).
     static let javaScriptAllowed = String(localized: "javascript.allowed", defaultValue: "Allow", comment: "A choice in the JavaScript dropdown, in the site panel and in Settings › Privacy: pages run their scripts.")
@@ -1225,6 +1323,19 @@ final class SitePanel: FloatingPanelView {
         }
     }
 
+    private var zoomNow: CGFloat { pageHost?.partZoom ?? tab.webView?.pageZoom ?? ZoomLevels.zoom(for: url) }
+
+    /// ⌘+, ⌘− and ⌘0 work with the panel open: the row says where they left the page.
+    private func followZoom() {
+        guard let webView = tab.webView else { zoomTokens = []; return }
+        let follow: () -> Void = { [weak self] in
+            guard let self, let stepper = self.zoomStepper, abs(stepper.zoom - self.zoomNow) > 0.0001 else { return }
+            stepper.zoom = self.zoomNow
+        }
+        zoomTokens = [webView.observe(\.pageZoom) { _, _ in MainActor.assumeIsolated(follow) },
+                      webView.observe(\.magnification) { _, _ in MainActor.assumeIsolated(follow) }]
+    }
+
     /// The rows for these kinds, top to bottom: none for one that doesn't apply after all, a row per permission asked.
     private func makeRows(_ kinds: [SitePanelRows.Row], controls context: SiteControl.Context) -> [PanelRow] {
         var rows: [PanelRow] = []
@@ -1234,13 +1345,29 @@ final class SitePanel: FloatingPanelView {
             case .zoom:
                 // The page's zoom as it is: in a private window that's its own, which isn't saved for the site.
                 let stepper = ZoomStepper()
-                stepper.zoom = tab.webView?.pageZoom ?? ZoomLevels.zoom(for: url)
+                stepper.zoom = zoomNow
                 stepper.onChange = { [weak self] zoom in
                     guard let self else { return }
+                    if let host = self.pageHost, host.partZoom != nil {
+                        host.setPartZoom(zoom)
+                        self.zoomStepper?.zoom = self.zoomNow
+                        return
+                    }
                     self.tab.webView?.pageZoom = zoom
                     if !self.tab.isPrivate && !self.isPrivate { ZoomLevels.set(zoom, for: self.url) }
                 }
+                // Part of a page can be shown smaller or larger than a page's own steps go.
+                stepper.nextStep = { [weak self] zoom, direction in
+                    self?.pageHost?.partZoom == nil ? nil : MiniSection.zoomStep(from: zoom, by: direction)
+                }
+                stepper.onReset = { [weak self] in
+                    guard let self, let host = self.pageHost, host.partZoom != nil else { return false }
+                    (host as? MiniWindowController)?.actualSize(nil)
+                    self.zoomStepper?.zoom = self.zoomNow
+                    return true
+                }
                 zoomStepper = stepper
+                followZoom()
                 rows.append(.custom(String(localized: "Zoom", comment: "Row in the site panel's This Site group."), control: stepper))
             case .adBlocking:
                 let control = SiteControl.adBlocking
@@ -1258,9 +1385,12 @@ final class SitePanel: FloatingPanelView {
                 let banner = CookieBanners.outcome(in: tab.webView, site: site)
                 let rejected = String(localized: "Rejected on this site", comment: "Under Cookie banners in the site panel's This Site group: Zigzag said no to the cookies the site's consent pop-up asked for.")
                 let hidden = String(localized: "Hidden on this site", comment: "Under Cookie banners in the site panel's This Site group: the site's cookie notice was only hidden, since there was nothing to say no to.")
+                let again = String(localized: "Clear its cookies to be asked again", comment: "Under Cookie banners in the site panel's This Site group, once it's turned off on a site whose consent pop-up Zigzag already said no to: the site remembers that in its cookies, so its pop-up comes back only once they're cleared (Clear Cookies and Saved Data… in the panel's … menu). Short, it fits beside a switch; “its” is the site's.")
                 let handledNow = control.isOn(in: context)
                 rows.append(.toggle(title, on: handledNow, note: { on in
-                                        guard on, on == handledNow else { return nil }
+                                        guard handledNow else { return nil }
+                                        // The site keeps the no in its cookies: off alone brings no pop-up back.
+                                        guard on else { return banner == .rejected ? again : nil }
                                         return banner == .rejected ? rejected : banner == .hidden ? hidden : nil
                                     }) { [weak self] on in
                     guard let self else { return }
@@ -1332,10 +1462,12 @@ final class SitePanel: FloatingPanelView {
                 // This site's own scripts may reach a program listening on this Mac (LocalReceivers): a switch, never
                 // a question the page can raise. Off until it is turned on here.
                 guard let origin else { break }
-                let profile = tab.profile.id
-                rows.append(.toggle(String(localized: "Apps on this Mac", comment: "Row in the site panel's This Site group: lets this site's own scripts talk to a program listening on this Mac."),
+                let tab = tab, profile = tab.profile.id
+                rows.append(.toggle(Self.localAppsTitle,
                                     on: SitePermissions.localReceivers(origin: origin, profile: profile)) { on in
                     SitePermissions.setLocalReceivers(on, origin: origin, profile: profile)
+                    // A page gets its way to them as it loads. Turned off, what it has open ends at once.
+                    if on { tab.reload() }
                 })
             case .alwaysTranslate:
                 guard let language = tab.foreignLanguage else { break }
@@ -1399,6 +1531,8 @@ final class SitePanel: FloatingPanelView {
                 if on { sites.remove(self.site) } else { sites.insert(self.site) }
                 ExtensionStore.setExtensionsOffSites(sites, in: profile)
                 self.tab.reload()
+                self.refreshPermissionsRow()
+                self.rebuildExtensionsSoon()
             }
             permissionRows.append(row)
         }
@@ -1409,8 +1543,9 @@ final class SitePanel: FloatingPanelView {
             let allowed = SiteJavaScript.allows(url, in: tab)
             let row = PanelRow.choice(String(localized: "JavaScript", comment: "Row in the site panel's Permissions page: whether the site's pages may run their scripts. A name: keep it as it is."),
                                       options: [Self.javaScriptAllowed, Self.javaScriptNotAllowed], selected: allowed ? 0 : 1,
-                                      status: { _ in Self.javaScriptStatus(url: url, tab: tab) }) { index in
+                                      status: { _ in Self.javaScriptStatus(url: url, tab: tab) }) { [weak self] index in
                 SiteJavaScript.choose(index == 0, for: url, in: tab)
+                self?.refreshPermissionsRow()
             }
             permissionRows.append(row)
             javaScriptRow = row
@@ -1493,10 +1628,7 @@ final class SitePanel: FloatingPanelView {
 
     /// Rows and extension tiles again, after a change that touches both.
     private func rebuildAll() {
-        extensionsSection?.removeFromSuperview()
-        extensionsSection = nil
-        extensionsToken = nil
-        buildExtensions()
+        rebuildExtensions()
         rebuildRows()
     }
 
@@ -1936,7 +2068,7 @@ final class PinMark: NSView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
@@ -2064,7 +2196,7 @@ final class PanelGroup: NSView {
     var topSlack: CGFloat { rows.first?.topSlack ?? 0 }
     var bottomSlack: CGFloat { rows.last?.bottomSlack(for: bounds.width) ?? 0 }
 
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
 
     override func layout() {
         super.layout()
@@ -2151,7 +2283,7 @@ final class PanelRow: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
 
     #if DEBUG
     /// The line under its name while it shows, and its control.
@@ -2472,6 +2604,10 @@ final class ZoomStepper: NSView, NSTextFieldDelegate {
     /// The zoom now, as the page has it.
     var zoom: CGFloat = 1 { didSet { refresh() } }
     var onChange: ((CGFloat) -> Void)?
+    /// The next step that way where it isn't one of `steps`; nil goes by them.
+    var nextStep: ((CGFloat, Int) -> CGFloat?)? { didSet { refresh() } }
+    /// Puts it back in a way of its own; false goes by `reset`.
+    var onReset: (() -> Bool)?
 
     /// Wide enough for the widest step ("300%"), so the buttons around it never move.
     private var percentWidth: CGFloat {
@@ -2497,7 +2633,7 @@ final class ZoomStepper: NSView, NSTextFieldDelegate {
             guard let self else { return }
             // Shift-click asks for a percentage instead of resetting (#395).
             if event.modifierFlags.contains(.shift) { self.beginTyping(); return }
-            self.set(self.reset())
+            self.putBack()
         }
         typedField.isHidden = true
         typedField.alignment = .center
@@ -2520,7 +2656,7 @@ final class ZoomStepper: NSView, NSTextFieldDelegate {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
 
     override var intrinsicContentSize: NSSize {
         NSSize(width: Tokens.Metric.compactIconButton * 2 + percentWidth, height: Tokens.Page.controlHeight)
@@ -2543,22 +2679,30 @@ final class ZoomStepper: NSView, NSTextFieldDelegate {
         switch which {
         case "in": go(1)
         case "out": go(-1)
-        default: set(reset())
+        default: putBack()
         }
     }
 
-    func debugType(_ text: String) {
+    func debugType(_ text: String, finishes: Bool = true) {
         beginTyping()
         typedField.stringValue = text
-        endTyping(commit: true)
+        if finishes { endTyping(commit: true) }
     }
 
     var debugPercentToolTip: String? { percent.toolTip }
     #endif
 
     private func go(_ direction: Int) {
-        guard ZoomLevels.canStep(zoom, by: direction, in: steps) else { return }
-        set(ZoomLevels.step(zoom, by: direction, in: steps))
+        guard canStep(direction) else { return }
+        set(nextStep?(zoom, direction) ?? ZoomLevels.step(zoom, by: direction, in: steps))
+    }
+
+    private func canStep(_ direction: Int) -> Bool {
+        nextStep?(zoom, direction).map { abs($0 - zoom) > 0.001 } ?? ZoomLevels.canStep(zoom, by: direction, in: steps)
+    }
+
+    private func putBack() {
+        if onReset?() != true { set(reset()) }
     }
 
     // MARK: Holding a button (#395)
@@ -2594,7 +2738,7 @@ final class ZoomStepper: NSView, NSTextFieldDelegate {
     /// One step of a hold, or the end of it at the stepper's end.
     @discardableResult
     private func stepWhileHolding(_ direction: Int) -> Bool {
-        guard ZoomLevels.canStep(zoom, by: direction, in: steps) else { stopHolding(); return false }
+        guard canStep(direction) else { stopHolding(); return false }
         go(direction)
         return true
     }
@@ -2662,6 +2806,13 @@ final class ZoomStepper: NSView, NSTextFieldDelegate {
         }
     }
 
+    /// Esc while typing: the zoom stays as it was. False when nothing is being typed.
+    func cancelTyping() -> Bool {
+        guard !typedField.isHidden else { return false }
+        endTyping(commit: false)
+        return true
+    }
+
     private var outsideClick: Any?
 
     /// A click anywhere but the field finishes it, as leaving a field does; the click itself still goes where it
@@ -2706,8 +2857,8 @@ final class ZoomStepper: NSView, NSTextFieldDelegate {
         percent.toolTip = [resetTip, typingTip].compactMap { $0 }.joined(separator: "\n")
         percent.title = ZoomLevels.percent(zoom)
         percent.setAccessibilityLabel(String(format: percentName, ZoomLevels.percent(zoom)))
-        minus.isEnabled = ZoomLevels.canStep(zoom, by: -1, in: steps)
-        plus.isEnabled = ZoomLevels.canStep(zoom, by: 1, in: steps)
+        minus.isEnabled = canStep(-1)
+        plus.isEnabled = canStep(1)
     }
 
     override func layout() {
@@ -2874,7 +3025,7 @@ final class PanelPageHeader: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
 
     override func layout() {
         super.layout()

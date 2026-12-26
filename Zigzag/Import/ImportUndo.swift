@@ -13,6 +13,8 @@ final class ImportUndo {
         var takenBack: [String] = []
         /// Notes on what couldn't, for the person to see.
         var stayed: [String] = []
+        /// Pinned pages, favorites and bookmarks, said as one number.
+        fileprivate var bookmarks = 0
         var tookAnythingBack: Bool { !takenBack.isEmpty }
     }
 
@@ -148,10 +150,15 @@ final class ImportUndo {
         if !extensions.isEmpty { await takeBackExtensions(&report) }
         if !signIns.isEmpty { await takeBackSignIns(&report) }
         if !passwordsAdded.isEmpty || !passwordsUpdated.isEmpty || passwordsUnread > 0 { await takeBackPasswords(&report) }
-        if !history.isEmpty { takeBackHistory(&report) }
         if !bookmarks.isEmpty { takeBackBookmarks(&report) }
         if !libraries.isEmpty { takeBackLibrary(&report) }
+        // After what's done at once: a long history takes a while, and Zigzag can be used or quit meanwhile.
+        if !history.isEmpty { await takeBackHistory(&report) }
         if !addedProfiles.isEmpty { await takeBackProfiles(&report) }
+        if report.bookmarks > 0 {
+            report.takenBack.append(String(localized: "\(report.bookmarks) bookmarks",
+                                           comment: "Item in a list of what a browser holds or what came over, in the Import window."))
+        }
 
         if settingsCame {
             report.stayed.append(String(localized: "The backup’s settings stay as they are.",
@@ -244,11 +251,11 @@ final class ImportUndo {
         }
     }
 
-    private func takeBackHistory(_ report: inout Report) {
+    private func takeBackHistory(_ report: inout Report) async {
         var restored = 0, skipped = 0
         for write in history.reversed() {
             guard let profile = Profiles.shared.listed(write.profile) else { skipped += write.visits.count; continue }
-            let back = profile.history.undoImport(write.visits)
+            let back = await profile.history.undoImport(write.visits)
             restored += back.restored
             skipped += back.skipped
         }
@@ -293,10 +300,7 @@ final class ImportUndo {
             }
             if tree != before { store.set(tree, for: write.profile) }
         }
-        if restored > 0 {
-            report.takenBack.append(String(localized: "\(restored) bookmarks",
-                                           comment: "Item in a list of what a browser holds or what came over, in the Import window."))
-        }
+        report.bookmarks += restored
         if skipped > 0 {
             report.stayed.append(String(localized: "Some bookmarks changed while the import ran, so they stayed.",
                                         comment: "Import window after Undo It on a stopped import: some bookmarks it brought couldn't be taken back."))
@@ -322,10 +326,7 @@ final class ImportUndo {
             report.takenBack.append(String(localized: "\(spaces) spaces",
                                            comment: "Item in the list of what came over, in the Import window."))
         }
-        if books > 0 {
-            report.takenBack.append(String(localized: "\(books) bookmarks",
-                                           comment: "Item in a list of what a browser holds or what came over, in the Import window."))
-        }
+        report.bookmarks += books
         if skipped {
             report.stayed.append(String(localized: "Some spaces changed while the import ran, so they stayed.",
                                         comment: "Import window after Undo It on a stopped import: some spaces it brought couldn't be taken back."))
@@ -334,10 +335,13 @@ final class ImportUndo {
 
     /// Profiles an import made for Arc's own, once nothing it brought is left in them.
     private func takeBackProfiles(_ report: inout Report) async {
+        await withCheckedContinuation { done in BookmarkStore.shared.whenLoaded { done.resume() } }
         for id in addedProfiles {
             guard Library.shared.spaces(in: id).isEmpty, Library.shared.favorites(in: id).isEmpty else { continue }
             guard Profiles.shared.listed(id) != nil else { continue }
-            if !(await Profiles.shared.remove(id)) {
+            // Bookmarks still in it aren't the import's, and they'd be deleted with it.
+            let removed = BookmarkStore.shared.tree(id).count == 0 ? await Profiles.shared.remove(id) : false
+            if !removed {
                 report.stayed.append(String(localized: "A profile made for the import stays.",
                                             comment: "Import window after Undo It on a stopped import: a profile the import made couldn't be removed."))
             }

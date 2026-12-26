@@ -78,6 +78,29 @@ import Testing
         }
     }
 
+    /// VoiceOver and the keyboard, whose press has no place in the row, press the part of the page you're in, or the
+    /// first: with the partner on either side, and stacked in the folded sidebar.
+    @Test(arguments: [false, true], [false, true]) func aPressFromTheKeyboardIsOnThePageYoureIn(partnerLeads: Bool, stacked: Bool) {
+        let tabs = ["A", "B"].map { Tab(url: nil, title: $0, spaceID: UUID()) }
+        let row = row(tabs[0], partners: [tabs[1]])
+        row.partnerLeads = partnerLeads
+        if stacked {
+            let side = Tokens.Sidebar.foldedTile
+            row.iconOnly = true
+            row.setFrameSize(NSSize(width: side, height: TabRowView.iconOnlyHeight(side: side, pages: 2)))
+        }
+        var pressed: [Tab?] = []
+        row.onClick = { [weak row] event in
+            guard let row else { return }
+            pressed.append(row.partPage(at: row.convert(event.locationInWindow, from: nil)))
+        }
+        #expect(row.accessibilityPerformPress())
+        row.isSelected = true
+        row.focusedHalf = 1
+        #expect(row.accessibilityPerformPress())
+        #expect(pressed.count == 2 && pressed[0] === tabs[0] && pressed[1] === tabs[1])
+    }
+
     /// Each part's × sits inside it, the size, inset and height of a single tab's, and only on the part you point at
     /// or the page you're in.
     @Test(arguments: [2, 4]) func theCloseButtonSitsInItsPart(count: Int) throws {
@@ -182,6 +205,32 @@ import Testing
             controller.sidebarUndo.undo()
             #expect(manager.currentTabs.map(\.displayTitle) == ["A", "C", "B"])
             #expect(manager.currentTabs.first { $0.displayTitle == "A" }.flatMap(manager.split(for:)) != nil)
+        }
+    }
+
+    /// Unload Pages on a pinned or favorite split of three or four, then one ⌘Z: every page is side by side again as it
+    /// was laid out, on the page you were on.
+    @Test(arguments: [3, 4], [false, true]) func unloadPagesOnAKeptSplitUndoesWhole(count: Int, favorite: Bool) throws {
+        try inWindow((0..<count).map { "Page \($0)" } + ["Other"]) { controller, tabs in
+            let manager = controller.tabManager
+            let pages = Array(tabs[0..<count])
+            manager.makeGroup(pages, shape: count == 3 ? TileShape(regions: [.left, .topRight, .bottomRight], column: 0.4, row: 0.3)
+                : TileShape(regions: [.topLeft, .topRight, .bottomLeft, .bottomRight], column: 0.4, row: 0.3))
+            if favorite { manager.favoriteTab(pages[0]) } else { manager.bookmarkTab(pages[0]) }
+            let marks = pages.compactMap(\.bookmarkID)
+            try #require(marks.count == count)
+            manager.select(pages[2])
+            let shape = try #require(manager.split(for: pages[2])?.shape)
+            let unload = try #require(item("Unload Pages", in: SidebarMenus.itemMenu(for: .pinned(marks[2]), controller: controller)))
+            NSApp.sendAction(try #require(unload.action), to: unload.target, from: unload)
+            #expect(marks.allSatisfy { manager.bookmarkTab(for: $0) == nil })
+            controller.sidebarUndo.undo()
+            let back = marks.compactMap { manager.bookmarkTab(for: $0) }
+            try #require(back.count == count)
+            let split = try #require(manager.split(for: back[2]))
+            #expect(split.ids == back.map(\.id))
+            #expect(split.shape == shape)
+            #expect(manager.selectedTab === back[2])
         }
     }
 
@@ -431,6 +480,89 @@ import Testing
             #expect(controller.focusedPaneFrame == frames[0])
             click(frames[1])
             #expect(manager.selectedTab === tabs[0])
+        }
+    }
+
+    /// A link's address is in the corner of the page it's on, the one you're in or not, and leaving a link on one page
+    /// never hides the other's.
+    @Test func aLinksAddressIsOnItsOwnPage() throws {
+        let shows = LinkStatusController.showsOnHover
+        LinkStatusController.showsOnHover = true
+        defer { LinkStatusController.showsOnHover = shows }
+        try inWindow(["A", "B"]) { controller, tabs in
+            let manager = controller.tabManager, link = URL(string: "https://example.com/a/link"), status = controller.linkStatus
+            manager.makeSplit(tabs[0], with: tabs[1])
+            manager.select(tabs[0])
+            for tab in tabs {
+                let pane = try #require(controller.pageFrame(showing: tab))
+                controller.tab(tab, hoveringLink: link)
+                let pill = try #require(status.debugFrame)
+                #expect(pane.contains(pill) && pill.minX - pane.minX <= Tokens.Space.x2 && pane.maxY - pill.maxY <= Tokens.Space.x2, "\(pill) in \(pane)")
+                #expect(status.owner === tab)
+            }
+            controller.tab(tabs[0], hoveringLink: nil)
+            #expect(status.owner === tabs[1])
+            controller.tab(tabs[1], hoveringLink: nil)
+            #expect(status.owner == nil)
+        }
+    }
+
+    /// Both pages of a split are in view, so neither has a Now Playing row; behind an enlarged one, a page isn't.
+    @Test func bothPagesOfASplitAreInView() throws {
+        try inWindow(["A", "B", "C"]) { controller, tabs in
+            let manager = controller.tabManager
+            #expect(controller.tabsInView.map(\.id) == [tabs[0].id])
+            manager.makeSplit(tabs[0], with: tabs[1])
+            manager.select(tabs[1])
+            #expect(controller.tabsInView.map(\.id) == [tabs[0].id, tabs[1].id])
+            controller.toggleZoom(tabs[1])
+            #expect(controller.tabsInView.map(\.id) == [tabs[1].id])
+            controller.toggleZoom(tabs[1])
+            manager.select(tabs[2])
+            #expect(controller.tabsInView.map(\.id) == [tabs[2].id])
+        }
+    }
+
+    /// Esc puts an enlarged page back, but first ends the full screen of a video in it, and never while a name is typed.
+    @Test func escEndsFullScreenBeforeAnEnlargedPageGoesBack() throws {
+        try inWindow(["A", "B"]) { controller, tabs in
+            let window = try #require(controller.window)
+            controller.tabManager.makeSplit(tabs[0], with: tabs[1])
+            controller.tabManager.select(tabs[1])
+            let esc = try NSEvent.key(53, [], typed: "\u{1b}", in: window)
+            #expect(!controller.zoomTakesEsc(esc))
+            controller.toggleZoom(tabs[1])
+            window.makeFirstResponder(nil)
+            #expect(controller.zoomTakesEsc(esc))
+            tabs[1].isInPageFullScreen = true
+            #expect(!controller.zoomTakesEsc(esc))
+            tabs[1].isInPageFullScreen = false
+            #expect(controller.zoomTakesEsc(esc))
+        }
+    }
+
+    /// ⌘Z takes a swap back, and then the resize and the turn before it.
+    @Test func undoTakesASwapBackAndWhatCameBeforeIt() throws {
+        try inWindow(["A", "B"]) { controller, tabs in
+            let manager = controller.tabManager, undo = controller.sidebarUndo, grouped = undo.groupsByEvent
+            undo.groupsByEvent = false
+            defer { undo.groupsByEvent = grouped }
+            func step(_ change: () -> Void) { undo.beginUndoGrouping(); change(); undo.endUndoGrouping() }
+            manager.makeSplit(tabs[0], with: tabs[1])
+            manager.select(tabs[0])
+            let start = try #require(manager.split(for: tabs[0]))
+            step { controller.toggleSplitOrientationWithUndo(tabs[0]) }
+            let stacked = try #require(manager.split(for: tabs[0]))
+            step { controller.swapSplitWithUndo(tabs[0]) }
+            let swapped = try #require(manager.split(for: tabs[0]))
+            #expect(swapped.ids == [tabs[1].id, tabs[0].id] && undo.undoActionName == PaneHeaderView.swapTitle(vertical: true))
+            undo.undo()
+            #expect(manager.split(for: tabs[0]) == stacked)
+            undo.undo()
+            #expect(manager.split(for: tabs[0]) == start)
+            undo.redo()
+            undo.redo()
+            #expect(manager.split(for: tabs[0]) == swapped)
         }
     }
 

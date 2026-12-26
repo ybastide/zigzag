@@ -5,6 +5,16 @@
   Test: SessionSafetyTests.askingForAWindowDuringTheWelcomeMakesNone
 - ⌘N from a browser window open in front of the welcome → a new window, as usual.
   Test: SessionSafetyTests.aNewWindowInFrontOfTheWelcomeIsShown
+- Return held down, or Continue or Skip double-clicked → one step on, never past a step you haven't seen.
+  Test: WelcomeStepTests.aHeldReturnGoesOneStep
+  Test: WelcomeStepTests.aDoubleClickOnContinueGoesOneStep
+- Back to a step already answered → it shows that answer, and Continue keeps it: ads still shown after Show Ads, and a site unpicked is a favorite no more.
+  Test: WelcomeStepTests.backKeepsTheAdsAnswer
+  Test: WelcomeStepTests.anUnpickedSiteIsNoFavorite
+- Importing → the line about your Mac's password shows only while a browser macOS asks about (Chrome or one like it) comes over with its passwords or sign-ins.
+  Test: WelcomeStepTests.thePasswordLineShowsOnlyWhereMacOSAsks
+- The last browser is done → so is the import step, with Continue ready at once.
+  Test: WelcomeStepTests.aQuickImportIsOverAtOnce
 
 ## What the ring marks
 - Open a new tab → the ring is around New Tab in the sidebar, scrolled into sight if it's out of view; while that row isn't shown (off in Settings › Sidebar, with tabs in the space), nothing is ringed.
@@ -18,6 +28,8 @@
   Test: TutorialTests.aBurstOfSkipsSkipsOneStep
 - A step done, its card fading into what changed → a click where Skip was skips nothing.
   Test: TutorialTests.skipDuringADoneNoteSkipsNothing
+- A panel or a Zigzag Mini open that isn't the step's → the card fades out and takes no clicks, nor does VoiceOver find it, until it's closed.
+  Test: TutorialTests.theCardTakesNoClicksWhileItsAside
 - Skip on the last step → the last card, Start Browsing, as when every step is done.
   Test: TutorialTests.skipGoesStraightToTheNextStep
 - Skip on Make a space with only one space → going back to your first space is skipped with it: there's no other space to go back from.

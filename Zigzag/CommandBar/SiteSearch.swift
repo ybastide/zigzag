@@ -30,8 +30,16 @@ struct SiteSearch: Equatable {
     var isLearned: Bool { id.hasPrefix(LearnedSiteSearch.idPrefix) }
 
     func url(for query: String) -> URL? {
-        let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed.subtracting(CharacterSet(charactersIn: "&+=?#"))) ?? query
+        let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed.subtracting(CharacterSet(charactersIn: isOneStep ? "&+=?#/" : "&+=?#"))) ?? query
         return URL(string: template.replacingOccurrences(of: "%s", with: encoded))
+    }
+
+    /// The words are one step of the address, after search/ in Spotify's path or Gmail's fragment: a slash would make
+    /// them two. In the path of a site you added or learned it goes as typed, as some servers refuse an encoded one.
+    private var isOneStep: Bool {
+        guard let words = template.range(of: "%s") else { return false }
+        let before = template[..<words.lowerBound]
+        return before.hasSuffix("#search/") || (before.hasSuffix("/search/") && (before.contains("#") || !(isCustom || isLearned)))
     }
 
     /// The keyword Settings shows: the shortest of its keys that isn't an address or two words.
@@ -196,7 +204,7 @@ struct LearnedSiteSearch: Codable, Equatable, Identifiable {
     /// As the command bar uses it: known by its keyword, its domain, its address and its name.
     var site: SiteSearch {
         var keys: [String] = []
-        for key in [keyword, domain, (home.host() ?? "").lowercased().withoutWWW, name.lowercased()] where !key.isEmpty && !keys.contains(key) {
+        for key in [keyword.lowercased(), domain, (home.host() ?? "").lowercased().withoutWWW, name.lowercased()] where !key.isEmpty && !keys.contains(key) {
             keys.append(key)
         }
         return SiteSearch(id: Self.idPrefix + domain, name: name, keys: keys, template: template, home: home, color: Tokens.Color.textPrimary)
@@ -403,13 +411,18 @@ enum SiteSearches {
             || custom.contains { self.domain(ofTemplate: $0.template) == domain }
     }
 
+    /// `template` as it's kept for a learned `domain`; nil unless it's https on that site with one `%s`.
+    static func learnable(_ template: String, on domain: String) -> String? {
+        guard let template = self.template(template), template.lowercased().hasPrefix("https://"), self.domain(ofTemplate: template) == domain else { return nil }
+        return template
+    }
+
     /// Remembers that you searched `domain` with `template`; false when it isn't kept: a site Zigzag already has, an
-    /// address that isn't https on that site with one `%s`. Known already, it's only dated, at most once a day and on
-    /// this Mac alone (`learnedDatesKey`), and stays as it is, off or on. Past `learnedLimit`, the one searched least recently goes.
+    /// address that isn't `learnable`. Known already, it's only dated, at most once a day and on this Mac alone
+    /// (`learnedDatesKey`), and stays as it is, off or on. Past `learnedLimit`, the one searched least recently goes.
     @discardableResult
     static func learn(domain: String, name: String, template: String, at date: Date = Date()) -> Bool {
-        guard !knows(domain), let template = self.template(template), template.lowercased().hasPrefix("https://"),
-              self.domain(ofTemplate: template) == domain else { return false }
+        guard !knows(domain), let template = learnable(template, on: domain) else { return false }
         var learned = learned
         if let index = learned.firstIndex(where: { $0.domain == domain }) {
             if date.timeIntervalSince(learned[index].searched) > 24 * 60 * 60 {
@@ -512,8 +525,10 @@ enum SiteSearches {
     static func problem(name: String, keyword: String, template: String, editing id: UUID? = nil, replacing: Replacing? = nil) -> Problem? {
         let keyword = keyword.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return .noName }
-        if keyword.contains(where: \.isWhitespace) { return .spaceInKeyword }
-        if keyword.count < 2, keyword != current(editing: id, replacing: replacing)?.lowercased() { return .keywordTooShort }
+        if keyword != current(editing: id, replacing: replacing)?.lowercased() {
+            if keyword.contains(where: \.isWhitespace) { return .spaceInKeyword }
+            if keyword.count < 2 { return .keywordTooShort }
+        }
         if let other = custom.first(where: { $0.id != id && $0.keyword.lowercased() == keyword }) { return .keywordTaken(other.name) }
         if let other = builtIns.first(where: { isOn($0.id) && replacing != .builtIn($0.id) && $0.keys.contains(keyword) }) { return .keywordTaken(other.name) }
         if self.template(template) == nil { return .invalidTemplate }

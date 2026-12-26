@@ -89,7 +89,7 @@ Hola, soy Zigao, estudiante de bachillerato en Shanghái. Usaba Arc todos los d�
 | **Descargas** | Envía los archivos de un tipo a su propia carpeta, o abre los seguros, como los PDF, en cuanto se guardan. Las reglas envían un enlace o una descarga a una app, a un script o a un gestor de descargas como aria2, preguntándote antes. Consulta [docs/download-rules.md](../../../docs/download-rules.md). |
 | **Automatización** | AppleScript, Atajos y `osascript` pueden listar y abrir pestañas y leer páginas, escritos como los aceptan Safari y Chrome. Consulta [docs/automation.md](../../../docs/automation.md). |
 | **Apps de IA** | Desactivado hasta que lo actives: las apps de IA de tu Mac pueden usar tus pestañas mediante MCP, nunca las ventanas privadas ni las contraseñas. Consulta [docs/automation.md](../../../docs/automation.md#ai-apps-mcp). |
-| **Tus datos** | Archivo › Exportar tus datos… guarda tus marcadores en un archivo HTML estándar que cualquier navegador importa, y una copia de seguridad completa de Zigzag que puedes restaurar en otro Mac. |
+| **Tus datos** | Archivo › Exportar tus datos… guarda tus pestañas fijadas y favoritos en un archivo HTML estándar que cualquier navegador importa, y una copia de seguridad completa de Zigzag, con tus marcadores, que puedes restaurar en otro Mac. |
 | **Idiomas** | Inglés, chino simplificado, chino tradicional, japonés, coreano, alemán, francés, italiano, español, portugués de Brasil, ruso, neerlandés, polaco y turco. |
 | **Y además** | Lector, visor de PDF, Handoff a tu iPhone, iPad u otro Mac, Captura de un área, de una parte de la página o de la página completa (⇧⌘2), traducción en el dispositivo, búsqueda en la página que marca cada coincidencia, un menú Historial con Cerradas recientemente y los últimos siete días, un zoom de página predeterminado, una barra de direcciones sobre la página si prefieres tenerla ahí, Imagen en imagen, ventanas privadas, Inspector web. |
 
@@ -101,6 +101,7 @@ Es mi navegador de todos los días, pero Zigzag es joven y encontrarás errores.
 - Los iconos de los espacios no se importan desde Arc; elígelos de nuevo en Zigzag. Los colores de los espacios se importan como el color de Zigzag más parecido.
 - No hay Easels ni Notes, y los Boosts son solo CSS (Ocultar elemento y Editar estilo, sin scripts por sitio). No hay IA integrada en el navegador: las apps de IA solo pueden usar Zigzag mediante MCP si lo activas.
 - Faltan todavía algunas API de extensiones de Chrome: la API de grupos de pestañas, los ajustes del depurador, el inicio de sesión con cuenta de Google propio de Chrome (`identity.getAuthToken`) y el antiguo bloqueo de peticiones de webRequest. Las extensiones de proxy pueden establecer un proxy HTTP, HTTPS o SOCKS5 fijo, pero no un script PAC, así que el modo Proxy by Patterns de FoxyProxy no funciona.
+- Los sitios solo pueden enviarte notificaciones mientras están abiertos en una pestaña. Web Push, para recibirlas de un sitio cerrado, todavía no es compatible.
 - EasyList y las demás listas de bloqueo integradas se actualizan con Zigzag, no por su cuenta; solo las de uBlock Origin lo hacen.
 - Solo macOS 15.4 o posterior.
 
@@ -149,8 +150,7 @@ conexiones que Zigzag hace por su cuenta, además de las páginas que abres:
   Las peticiones no llevan cookies ni nada sobre ti o tu navegación.
 - **Extensiones.** Instalar una la descarga de Chrome Web Store. Al iniciar, como máximo una vez al día, Zigzag
   pregunta a la tienda si tus extensiones tienen actualizaciones, lo que envía sus ID y versiones a Google.
-- **Configuración inicial.** Las pantallas de bienvenida muestran unos pocos iconos de sitios del servicio de iconos de Google y cargan la portada de Wikipedia
-  como vista previa.
+- **Configuración inicial.** Las pantallas de bienvenida muestran unos pocos iconos de sitios del servicio de iconos de Google.
 
 La traducción se ejecuta en tu Mac, con la traducción en el dispositivo de Apple. Las advertencias de sitios web fraudulentos son las propias de WebKit,
 las mismas que las de Safari. Las contraseñas se quedan en el llavero de tu Mac y se sincronizan solo mediante tu propio llavero de iCloud.

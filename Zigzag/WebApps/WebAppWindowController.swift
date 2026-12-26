@@ -6,7 +6,7 @@ import WebKit
 /// sidebar; or, with the toolbar off, just the page with the traffic lights over it. Its page is a real tab on
 /// the app's profile, so you stay signed in and extensions, blocking and passwords work as anywhere. A link you click to
 /// another site opens in the browser window. Its frame is remembered for the next time. Opened only by the app's small
-/// app (`ZigzagWebApp`), which quits when this window closes.
+/// app (`ZigzagWebApp`), which quits when this window closes, or again after Zigzag's own restart (`UpdateRelaunch`).
 final class WebAppWindowController: NSWindowController, NSWindowDelegate {
     override func noResponder(for eventSelector: Selector) {
         if QuietKeys.answer(eventSelector, NSApp.currentEvent) { return }
@@ -39,6 +39,23 @@ final class WebAppWindowController: NSWindowController, NSWindowDelegate {
     /// Fires when this window gains or loses key, which shows or hides its held question.
     private let promptFrontChanged = Signal<Void>()
     private var isClosing = false
+    /// Zigzag is starting its small app again after a restart (`reopen`): the first ask for the window is that, not you.
+    private var launcherAsksAsItStarts = false
+    /// The pop-ups Hide took off screen with this window, to come back with it, the front one last.
+    private var hiddenPopups: [ObjectIdentifier] = []
+    /// The pop-ups that came back with the window, and until when another ask for it leaves them in front: the small app
+    /// asks twice for one click in the Dock.
+    private var returnedPopups: (ids: [ObjectIdentifier], until: Date)?
+
+    /// The pop-ups over this window, each after the one that opened it. One still held for its question isn't open yet.
+    private var popups: [PopupWindowController] {
+        let over = PopupWindowController.all.compactMap { popup -> (popup: PopupWindowController, depth: Int)? in
+            guard !popup.isHoldingFirstLoad, let own = popup.window,
+                  let depth = WebAppMenuBar.windows(from: own).firstIndex(where: { $0 === window }) else { return nil }
+            return (popup, depth)
+        }
+        return over.sorted { $0.depth < $1.depth }.map { $0.popup }
+    }
 
     /// Questions waiting while the window isn't key or on screen; drives the edge glow.
     private var questionsWaitingForPage: Int {
@@ -50,28 +67,35 @@ final class WebAppWindowController: NSWindowController, NSWindowDelegate {
     /// Shows the app's window, opening it if it isn't, and brings it forward on its own.
     /// `sender`: the process that asked, if known.
     static func show(_ app: WebApp, from sender: pid_t? = nil) {
-        if let open = controller(for: app.id) { open.bringForward(); return }
+        if let open = controller(for: app.id) {
+            if open.launcherAsksAsItStarts { open.launcherAsksAsItStarts = false } else { open.bringForward() }
+            return
+        }
         if isLeftover(sender: sender, closing: closedLaunchers[app.id] ?? [], closedAt: closedAt[app.id]) { return }
         let controller = WebAppWindowController(app: app)
         all.append(controller)
+        ExtensionCenter.pageWindowOpened(controller, inFront: false)
         Diagnostics.note("Web app opened", site: app.url.host())
         controller.bringForward()
         if let webView = controller.tab.webView { controller.window?.makeFirstResponder(webView) }
     }
 
     /// The space the window wears and the page's profile comes from: the one it was installed from, else another of
-    /// that profile's, else the first.
+    /// that profile's, else the first. For an app whose profile was deleted, that profile is the first one.
     static func space(for app: WebApp) -> UUID {
-        let library = Library.shared
-        if let space = library.space(app.spaceID), library.profileID(ofSpace: space.id) == app.profileID { return space.id }
-        return library.spaces(in: app.profileID).first?.id ?? library.spaces[0].id
+        let library = Library.shared, profile = Profiles.shared.profile(app.profileID).id
+        if let space = library.space(app.spaceID), library.profileID(ofSpace: space.id) == profile { return space.id }
+        return library.spaces(in: profile).first?.id ?? library.spaces[0].id
     }
 
     static func frameName(_ id: String) -> String { "WebApp \(id)" }
 
-    private init(app: WebApp) {
+    /// `saved`: the page it had before a restart, instead of the app's own address.
+    private init(app: WebApp, saved: UpdateRelaunch.WebAppWindow? = nil) {
         self.app = app
-        tab = Tab(url: app.url, spaceID: Self.space(for: app))
+        tab = Tab(url: saved?.url ?? app.url, spaceID: Self.space(for: app), interactionState: saved?.interactionState)
+        // Back after a restart, its page starts no sound until you use it.
+        tab.isRestored = saved != nil
         // As in Zigzag Mini: no mini player of a browser window's tabs.
         tab.isOutsideTabList = true
         tab.keepsSite = true
@@ -187,14 +211,47 @@ final class WebAppWindowController: NSWindowController, NSWindowDelegate {
     /// (`NSApp.yieldActivation`), and `NSApp.activate()` is the request that honors that.
     func bringForward() {
         guard let window else { return }
-        if window.isMiniaturized { window.deminiaturize(nil) }
-        showWindow(nil)
-        window.makeKeyAndOrderFront(nil)
+        let popups = returningPopups().compactMap(\.window)
         if !NSApp.isActive { MiniLinkWake.activatingForOneWindow() }
+        if !popups.isEmpty, NSApp.isHidden { NSApp.unhide(nil) }
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        if let front = popups.last {
+            front.makeKeyAndOrderFront(nil)
+            // Activating raises only the pop-up in front: the windows under it come over the app you're in on their own.
+            ([window] + popups).forEach { $0.orderFrontRegardless() }
+        } else {
+            showWindow(nil)
+            window.makeKeyAndOrderFront(nil)
+        }
         NSApp.activate()
     }
 
+    /// The pop-ups to put over the window as it comes forward: the hidden ones, or those that only just came back.
+    private func returningPopups() -> [PopupWindowController] {
+        if !hiddenPopups.isEmpty { returnedPopups = (hiddenPopups, Date().addingTimeInterval(1.5)) }
+        hiddenPopups = []
+        guard let returnedPopups, Date() < returnedPopups.until else { return [] }
+        return stillOpen(returnedPopups.ids)
+    }
+
+    /// Puts the hidden pop-ups back on screen without this window.
+    private func showHiddenPopups() {
+        let back = stillOpen(hiddenPopups)
+        hiddenPopups = []
+        returnedPopups = nil
+        back.forEach { $0.window?.makeKeyAndOrderFront(nil) }
+    }
+
+    /// The pop-ups of `ids` that haven't closed or gone to the Dock since.
+    private func stillOpen(_ ids: [ObjectIdentifier]) -> [PopupWindowController] {
+        let popups = popups.filter { $0.window?.isMiniaturized == false }
+        return ids.compactMap { id in popups.first { ObjectIdentifier($0) == id } }
+    }
+
     func windowDidBecomeKey(_ notification: Notification) {
+        // You went to the window itself: the pop-ups no longer go over it.
+        returnedPopups = nil
+        ExtensionCenter.pageWindowFocused(self)
         // Became key: show a held question.
         promptFrontChanged.send()
     }
@@ -208,7 +265,11 @@ final class WebAppWindowController: NSWindowController, NSWindowDelegate {
         switch change {
         case .url, .loading, .title, .navigation, .webView:
             refreshStrip()
-            if change == .webView, tab.webView != nil, !isClosing { root.card.show(tab.webView) }
+            if change == .webView, let webView = tab.webView, !isClosing {
+                root.card.show(webView)
+                // The keyboard was in the page this one replaces.
+                if let window, window.firstResponder === window { window.makeFirstResponder(webView) }
+            }
             if change == .webView || change == .loading { refreshBar(animated: false) }
         case .themeColor, .darkPage:
             refreshBar(animated: true)
@@ -260,7 +321,7 @@ final class WebAppWindowController: NSWindowController, NSWindowDelegate {
     @objc func printPage(_ sender: Any?) { PagePrinting.print(tab, in: window) }
 
     @objc func copyPageURL(_ sender: Any?) {
-        guard let url = tab.url else { return }
+        guard let url = tab.shownURL else { return }
         CleanLink.write(url, title: tab.displayTitle)
         Toast.show(String(localized: "Link copied", comment: "Toast after the page's address is copied."), symbol: "link", over: overlay, area: promptToastPlace.area)
     }
@@ -268,22 +329,51 @@ final class WebAppWindowController: NSWindowController, NSWindowDelegate {
     /// The app menu's Quit: the app quits, as any Mac app does, and Zigzag with its other windows stays.
     @objc func quitWebApp(_ sender: Any?) { window?.performClose(sender) }
 
+    /// Quit from a pop-up over this window: the pop-ups go with the app, once every page has agreed; Stay on any keeps
+    /// them all.
+    func quitWithPopups() { quit(with: popups) }
+
+    private func quit(with popups: [PopupWindowController], stays: @escaping () -> Void = {}) {
+        let pages: [any AsksToLeave] = popups.reversed()
+        Tab.askToLeave(pages + [tab]) { [weak self] leaves in
+            guard leaves else { stays(); return }
+            popups.filter { !$0.isClosed }.forEach { $0.window?.close() }
+            if let self, !isClosing { window?.close() }
+        }
+    }
+
     /// The app menu's Hide: this window goes away until the app is chosen again (its Dock icon, ⌘Tab), and Zigzag's
     /// other windows stay where they are. With no other window of Zigzag's showing, Zigzag steps back so the app
     /// you were in before comes forward, as hiding an app does.
-    @objc func hideWebApp(_ sender: Any?) {
+    @objc func hideWebApp(_ sender: Any?) { hide(with: []) }
+
+    /// Hide from `front`, a pop-up over this window: the pop-ups go and come back with the app, in the order they were in.
+    func hide(from front: PopupWindowController) {
+        let order = NSApp.orderedWindows
+        func place(_ popup: PopupWindowController) -> Int {
+            popup === front ? -1 : popup.window.flatMap { order.firstIndex(of: $0) } ?? 0
+        }
+        hide(with: popups.filter { $0.window?.isVisible == true }.sorted { place($0) > place($1) })
+    }
+
+    private func hide(with popups: [PopupWindowController]) {
         guard let window else { return }
-        window.orderOut(sender)
-        let others = NSApp.windows.contains { $0 !== window && $0.isVisible && $0.level == .normal && !($0 is NSPanel) }
-        if !others { NSApp.hide(sender) }
-        WebAppMenuBar.shared?.follow(NSApp.keyWindow === window ? nil : NSApp.keyWindow)
+        let ids = popups.map { ObjectIdentifier($0) }
+        hiddenPopups = hiddenPopups.filter { !ids.contains($0) } + ids
+        returnedPopups = nil
+        // One in the Dock stays there.
+        let windows = ([window] + popups.compactMap(\.window)).filter { !$0.isMiniaturized }
+        windows.forEach { $0.orderOut(nil) }
+        let others = NSApp.windows.contains { !windows.contains($0) && $0.isVisible && $0.level == .normal && !($0 is NSPanel) }
+        if !others { NSApp.hide(nil) }
+        WebAppMenuBar.shared?.follow(NSApp.keyWindow.flatMap { windows.contains($0) ? nil : $0 })
     }
 
     /// File › Open in Zigzag: the page as it is now, in a tab of a browser window.
     @objc func openInBrowser(_ sender: Any?) {
         guard let url = tab.url else { return }
         let target = MiniWindowController.browserWindow()
-        target.open(url, disposition: .foregroundTab, allowSwitch: false)
+        target.open(url, disposition: .foregroundTab, allowSwitch: false, profile: tab.linkProfile)
         target.window?.makeKeyAndOrderFront(nil)
         NSApp.activate()
     }
@@ -306,6 +396,7 @@ final class WebAppWindowController: NSWindowController, NSWindowDelegate {
     @objc func actualSize(_ sender: Any?) {
         if tab.zoomPDF(0) { return }
         setZoom(ZoomLevels.defaultZoom)
+        tab.webView?.magnification = 1
     }
 
     private func setZoom(_ zoom: CGFloat) {
@@ -334,21 +425,28 @@ final class WebAppWindowController: NSWindowController, NSWindowDelegate {
     }
 
     /// Its small app was quit and the page is being asked whether it may go.
-    private var isLauncherQuitting = false
+    private(set) var isLauncherQuitting = false
 
-    /// The small app was quit (its Dock icon, or Q in ⌘Tab): the window closes, asking first as the red light does. Stay
-    /// starts the small app again, so the window has its Dock icon back.
+    /// The small app was quit (its Dock icon, or Q in ⌘Tab): the window closes, asking first as the red light does, and
+    /// pop-ups hidden with it go too. Stay starts the small app again, so the window has its Dock icon back.
     func launcherQuit() {
         isLauncherQuitting = true
-        tab.askToLeave { [weak self] leaves in
+        quit(with: popups.filter { hiddenPopups.contains(ObjectIdentifier($0)) }) { [weak self] in
             guard let self, !isClosing else { return }
             isLauncherQuitting = false
-            if leaves { window?.close() } else { WebAppInstaller.relaunch(for: self) }
+            if !hiddenPopups.isEmpty {
+                bringForward()
+                // The small app asks for the window once more when it has started again.
+                returnedPopups?.until = Date().addingTimeInterval(10)
+            }
+            WebAppInstaller.relaunch(for: self)
         }
     }
 
     func windowWillClose(_ notification: Notification) {
         isClosing = true
+        // Closed while hidden (removed in Settings): nothing else would bring them back.
+        showHiddenPopups()
         if SitePanel.isOpen(in: window) { SitePanel.closeCurrent() }
         Self.closedAt[app.id] = Date()
         Self.closedLaunchers[app.id] = Set(WebAppStore.runningLauncher(of: app.id).map(\.processIdentifier))
@@ -356,8 +454,9 @@ final class WebAppWindowController: NSWindowController, NSWindowDelegate {
         linkStatus.hide()
         Autofill.shared.forget(windowOf: window)
         tokens.removeAll()
-        if #available(macOS 15.4, *) { ExtensionCenter.tabClosed(tab, windowClosing: true) }
+        ExtensionCenter.tabClosed(tab, windowClosing: true)
         tab.close()
+        ExtensionCenter.pageWindowClosed(self)
         Self.all.removeAll { $0 === self }
         // The small app goes with its window, so its Dock icon does too.
         WebAppStore.runningLauncher(of: app.id).forEach { $0.terminate() }
@@ -379,13 +478,63 @@ final class WebAppWindowController: NSWindowController, NSWindowDelegate {
     #endif
 }
 
+// MARK: - Through a restart
+
+extension WebAppWindowController {
+    /// This window as Zigzag's own restart brings it back: its page and back/forward list.
+    var savedForRelaunch: UpdateRelaunch.WebAppWindow {
+        UpdateRelaunch.WebAppWindow(id: app.id, url: tab.url ?? app.url, interactionState: tab.interactionStateForSaving)
+    }
+
+    /// Opens one again as it was, and its small app behind it for its Dock icon. An app that's gone stays gone.
+    @discardableResult
+    static func reopen(_ saved: UpdateRelaunch.WebAppWindow) -> WebAppWindowController? {
+        guard controller(for: saved.id) == nil, let app = WebAppStore.shared.app(saved.id), WebAppStore.shared.bundle(of: app) != nil else { return nil }
+        let controller = WebAppWindowController(app: app, saved: saved)
+        controller.launcherAsksAsItStarts = true
+        all.append(controller)
+        ExtensionCenter.pageWindowOpened(controller, inFront: false)
+        controller.showWindow(nil)
+        if let webView = controller.tab.webView { controller.window?.makeFirstResponder(webView) }
+        WebAppInstaller.relaunch(for: controller)
+        return controller
+    }
+}
+
+// MARK: - As extensions see it
+
+/// An installed app, for extensions: a popup-type window holding its one tab, as Zigzag Mini is.
+extension WebAppWindowController: PageWindow {
+    func tabs(for context: WKWebExtensionContext) -> [any WKWebExtensionTab] { [tab] }
+    func activeTab(for context: WKWebExtensionContext) -> (any WKWebExtensionTab)? { tab }
+    func windowType(for context: WKWebExtensionContext) -> WKWebExtension.WindowType { .popup }
+    func windowState(for context: WKWebExtensionContext) -> WKWebExtension.WindowState {
+        guard let window else { return .normal }
+        if window.isMiniaturized { return .minimized }
+        return window.styleMask.contains(.fullScreen) ? .fullscreen : .normal
+    }
+    func isPrivate(for context: WKWebExtensionContext) -> Bool { false }
+    func frame(for context: WKWebExtensionContext) -> CGRect { window?.frame ?? .null }
+    func screenFrame(for context: WKWebExtensionContext) -> CGRect { window?.screen?.frame ?? .null }
+
+    func focus(for context: WKWebExtensionContext, completionHandler: @escaping ((any Error)?) -> Void) {
+        window?.makeKeyAndOrderFront(nil)
+        completionHandler(nil)
+    }
+
+    func close(for context: WKWebExtensionContext, completionHandler: @escaping ((any Error)?) -> Void) {
+        window?.performClose(nil)
+        completionHandler(nil)
+    }
+}
+
 extension WebAppWindowController: NSMenuItemValidation {
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
         case #selector(goBack(_:)): return tab.canGoBack
         case #selector(goForward(_:)): return tab.canGoForward
         case #selector(stopLoading(_:)): return tab.isLoading
-        case #selector(printPage(_:)): return tab.webView != nil
+        case #selector(printPage(_:)): return PagePrinting.canPrint(tab)
         case #selector(copyPageURL(_:)), #selector(openInBrowser(_:)): return tab.url != nil
         case #selector(toggleToolbar(_:)):
             item.title = Self.toolbarTitle(showing: current.showsToolbar)
@@ -416,13 +565,15 @@ extension WebAppWindowController: TabHost {
     func tab(_ tab: Tab, openURL url: URL, disposition: OpenDisposition, by sender: Tab.LoadSender = .page) {
         switch disposition {
         // A page's link (Tab sends only links to the web here): the page's doing wherever it opens.
-        case .currentTab, .mini:
+        case .currentTab:
             tab.load(url, by: sender)
+        case .mini:
+            openInMini(url, by: sender)
         case .newWindow, .privateWindow:
-            WindowManager.shared.newWindowKeepingSession(url: url, isPrivate: disposition == .privateWindow, by: sender)
+            WindowManager.shared.newWindowKeepingSession(url: url, isPrivate: disposition == .privateWindow, by: sender, profile: tab.linkProfile)
         case .foregroundTab, .backgroundTab:
             let target = MiniWindowController.browserWindow()
-            target.open(url, disposition: disposition, allowSwitch: false, by: sender)
+            target.open(url, disposition: disposition, allowSwitch: false, by: sender, profile: tab.linkProfile)
             if disposition == .foregroundTab {
                 target.window?.makeKeyAndOrderFront(nil)
                 NSApp.activate()
@@ -430,11 +581,30 @@ extension WebAppWindowController: TabHost {
         }
     }
 
+    /// A link for Zigzag Mini (⇧-click, Open Link in Zigzag Mini): one over this window, in the page's space and profile.
+    /// A link to another app asks here instead. `configuration`: WebKit's, for the web view it asked for.
+    @discardableResult
+    private func openInMini(_ url: URL, configuration: WKWebViewConfiguration? = nil, asker: WKSecurityOrigin? = nil,
+                            by sender: Tab.LoadSender = .page) -> WKWebView? {
+        guard Tab.route(forPageLink: url, from: tab.url) == .load else {
+            tab.openFromPage(url, isClick: true, asker: asker)
+            return nil
+        }
+        let page = Tab(url: url, spaceID: tab.spaceID, configuration: configuration)
+        page.opener = tab
+        page.firstLoad.sender = sender
+        return MiniWindowController.open(moving: page, from: window).tab.webView
+    }
+
     func tab(_ tab: Tab, createWebViewWith configuration: WKWebViewConfiguration, for action: WKNavigationAction, features: WKWindowFeatures) -> WKWebView? {
         let pending = BrowserWebView.takePendingDisposition(for: tab.webView)
+        if pending == .mini, let url = action.request.url {
+            return openInMini(url, configuration: configuration, asker: action.sourceFrame.securityOrigin)
+        }
         if pending == .newWindow || pending == .privateWindow, let url = action.request.url {
             if Tab.route(forPageLink: url, from: tab.url) == .load {
-                WindowManager.shared.newWindowKeepingSession(url: url, isPrivate: pending == .privateWindow, by: .page)
+                WindowManager.shared.newWindowKeepingSession(url: url, isPrivate: pending == .privateWindow,
+                                                             by: tab.linkSender(asker: action.sourceFrame.securityOrigin, wasClicked: true), profile: tab.linkProfile)
             } else {
                 tab.openFromPage(url, isClick: true, asker: action.sourceFrame.securityOrigin)
             }
@@ -446,9 +616,10 @@ extension WebAppWindowController: TabHost {
         }
         // A plain click on a link to the app's own host (or its sign-in) that asks for a new tab: it opens here, as
         // the app is that site. A link through the site's redirector (google.com/url from Gmail) goes to the browser.
-        // An app's link from it (no site to leave) asks, as the page's own doing, and the site's Block holds.
+        // An app's link from it (no site to leave) asks, as the page's own doing, and the site's Block holds. A blank
+        // window goes to the browser: the page writes in it, or gives it an address later.
         let modified = action.modifierFlags.contains(.command) || action.modifierFlags.contains(.shift)
-        if pending == nil, !modified, let url = action.request.url, let here = tab.url,
+        if pending == nil, !modified, !PopupNotice.popupTarget(action.request.url).isBlank, let url = action.request.url, let here = tab.url,
            Tab.route(forPageLink: url, from: here) != .load || Self.newTabStaysInApp(url, from: here) {
             tab.openFromPage(url, isClick: PopupNotice.isUserInitiated(action), asker: action.sourceFrame.securityOrigin)
             return nil
@@ -476,6 +647,8 @@ extension WebAppWindowController: TabHost {
     }
     func tabWantsToReturnToOpener(_ tab: Tab) {}
     func tabWantsToBeShown(_ tab: Tab) {
+        // Under the page that's wanted, not over it.
+        showHiddenPopups()
         // Quit from its Dock icon with another app in front: the question comes over that app.
         if isLauncherQuitting, let window { AppDelegate.bringForwardToAsk(window) } else { bringForward() }
     }
@@ -572,6 +745,7 @@ final class WebAppRootView: ColorView {
         dragStrip.frame = NSRect(x: 0, y: 0, width: bounds.width, height: min(bounds.height, Tokens.Metric.webAppTitleBarHeight))
         overlay.frame = cardFrame
         attentionEdge.frame = AttentionEdge.frame(forPage: cardFrame, sidebarOnRight: BrowserRootView.sidebarOnRight)
+        attentionEdge.isOnRight = BrowserRootView.sidebarOnRight
         let waiting = attentionWaiting?() ?? 0
         attentionEdge.waiting = waiting
         attentionEdge.isHidden = waiting == 0
@@ -594,7 +768,7 @@ final class WebAppDragStrip: NSView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    override var isFlipped: Bool { true }
+    nonisolated override var isFlipped: Bool { true }
     override var mouseDownCanMoveWindow: Bool { true }
 
     /// The parts of it that take the pointer, in its own coordinates.
@@ -623,7 +797,7 @@ final class WebAppDragStrip: NSView {
 
     private func showMenu(for event: NSEvent) {
         guard let entries = menuEntries?(), !entries.isEmpty else { return }
-        MenuPanel.show(entries, from: self, placement: .at(convert(event.locationInWindow, from: nil)))
+        MenuPanel.show(entries, from: self, placement: .at(event.locationInWindow))
     }
 }
 
@@ -680,7 +854,7 @@ final class WebAppStripView: TitlebarStrip {
 
     private func showMenu(for event: NSEvent) {
         guard let entries = menuEntries?(), !entries.isEmpty else { return }
-        MenuPanel.show(entries, from: self, placement: .at(convert(event.locationInWindow, from: nil)))
+        MenuPanel.show(entries, from: self, placement: .at(event.locationInWindow))
     }
 
     /// A window's title dims while the window isn't the one you're in, as every Mac window's does.

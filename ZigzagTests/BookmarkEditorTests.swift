@@ -80,6 +80,151 @@ struct BookmarkEditorTests {
         #expect(BookmarkStore.shared.tree(profile)[made.id]?.title == "")
     }
 
+    /// Return and Esc typed in Find are Find's: the panel stays, and takes them again once you're back in it.
+    @Test func keysTypedInFindAreNotThePanels() async throws {
+        await BookmarkStoreTests.loaded()
+        let (controller, _, done) = Self.window()
+        defer { done() }
+        let window = try #require(controller.window)
+        controller.bookmarkPage(nil)
+        let panel = try #require(BookmarkPanel.current)
+        controller.findBar.show()
+        defer { controller.findBar.hide() }
+        let typing = try #require(window.firstResponder as? NSText)
+        #expect(!typing.isDescendant(of: panel))
+        NSApp.sendEvent(try NSEvent.key(36, typed: "\r", in: window))
+        #expect(BookmarkPanel.current === panel && controller.findBar.isVisible)
+        let esc = try NSEvent.key(53, typed: "\u{1b}", in: window)
+        NSApp.sendEvent(esc)
+        #expect(BookmarkPanel.current === panel)
+        // NSApp hands a key on to a key window alone, and this one may not be.
+        if controller.findBar.isVisible { window.sendEvent(esc) }
+        #expect(BookmarkPanel.current === panel && !controller.findBar.isVisible)
+        window.makeFirstResponder(panel.name.field)
+        NSApp.sendEvent(try NSEvent.key(36, typed: "\r", in: window))
+        #expect(BookmarkPanel.current == nil)
+    }
+
+    /// Typing in the panel with Find open too, whichever came first: Esc closes the panel, and the next one Find.
+    @Test(arguments: [true, false])
+    func escClosesThePanelBeforeFind(_ findFirst: Bool) async throws {
+        await BookmarkStoreTests.loaded()
+        let (controller, _, done) = Self.window()
+        defer { done() }
+        let window = try #require(controller.window)
+        if findFirst { controller.findBar.show() }
+        controller.bookmarkPage(nil)
+        let panel = try #require(BookmarkPanel.current)
+        if !findFirst { controller.findBar.show() }
+        defer { controller.findBar.hide() }
+        window.makeFirstResponder(panel.name.field)
+        // Key monitors run in no set order, so Find's has to leave Esc alone.
+        #expect(controller.findBarIsCovered)
+        let esc = try NSEvent.key(53, typed: "\u{1b}", in: window)
+        NSApp.sendEvent(esc)
+        #expect(BookmarkPanel.current == nil && controller.findBar.isVisible)
+        NSApp.sendEvent(esc)
+        #expect(!controller.findBar.isVisible)
+    }
+
+    /// The folder menu takes the keys while it's open: Return picks a folder and Esc closes the menu, the panel stays.
+    @Test func theFolderMenuWorksFromTheKeyboard() async throws {
+        await BookmarkStoreTests.loaded()
+        let (controller, _, done) = Self.window()
+        defer { done() }
+        let window = try #require(controller.window), profile = controller.bookmarkProfile
+        let work = BookmarkItem.folder("Work")
+        BookmarkStore.shared.update(profile) { tree in tree.add(work, to: tree.other) }
+        controller.bookmarkPage(nil)
+        let panel = try #require(BookmarkPanel.current)
+        panel.layoutSubtreeIfNeeded()
+        defer { MenuPanel.current?.close(animated: false) }
+        let at = try #require(panel.folderIDs.firstIndex(of: work.id))
+        #expect(panel.folder.selectedIndex != at)
+        panel.folder.openMenu()
+        let menu = try #require(MenuPanel.current)
+        // Down, then Home to the first folder, then down to Work.
+        for key: UInt16 in [125, 115] { NSApp.sendEvent(try NSEvent.key(key, in: window)) }
+        for _ in 0..<at where menu.highlightedIndex != at { NSApp.sendEvent(try NSEvent.key(125, in: window)) }
+        #expect(menu.highlightedIndex == at)
+        NSApp.sendEvent(try NSEvent.key(36, typed: "\r", in: window))
+        #expect(MenuPanel.current == nil && BookmarkPanel.current === panel)
+        #expect(panel.folder.selectedIndex == at)
+        panel.folder.openMenu()
+        #expect(MenuPanel.current != nil)
+        NSApp.sendEvent(try NSEvent.key(53, typed: "\u{1b}", in: window))
+        #expect(MenuPanel.current == nil && BookmarkPanel.current === panel)
+        // Then the panel's own Return keeps the folder.
+        NSApp.sendEvent(try NSEvent.key(36, typed: "\r", in: window))
+        #expect(BookmarkPanel.current == nil)
+        let made = try #require(BookmarkStore.shared.bookmarks(of: Self.site, in: profile).first)
+        #expect(BookmarkStore.shared.tree(profile).parent(of: made.id) == work.id)
+    }
+
+    /// One floating thing at a time: the command bar takes the panel's place, what was typed in the panel kept, and
+    /// the panel takes the command bar's. Another window's panels leave it be.
+    @Test func thePanelAndTheCommandBarTakeEachOthersPlace() async throws {
+        await BookmarkStoreTests.loaded()
+        let (controller, _, done) = Self.window()
+        defer { done() }
+        let (other, doneOther) = BookmarkStoreTests.window()
+        defer { doneOther() }
+        let profile = controller.bookmarkProfile, bar = controller.commandBar
+        controller.bookmarkPage(nil)
+        let panel = try #require(BookmarkPanel.current)
+        #expect(controller.hasFloatingPanel && !BookmarkPanel.isOpen(in: other.window))
+        other.closeFloatingPanels()
+        #expect(BookmarkPanel.current === panel)
+        panel.name.stringValue = "Typed"
+        bar.show(mode: .newTab)
+        defer { bar.dismiss() }
+        #expect(BookmarkPanel.current == nil && bar.debugFieldHasKeys)
+        #expect(BookmarkStore.shared.bookmarks(of: Self.site, in: profile).map(\.title) == ["Typed"])
+        controller.bookmarkPage(nil)
+        #expect(BookmarkPanel.isOpen(in: controller.window) && !bar.isVisible)
+    }
+
+    /// A site's question comes up by itself: the name you're typing goes on in the panel, and Return still ends it.
+    @Test func aSitesQuestionLeavesThePanelAsItIs() async throws {
+        await BookmarkStoreTests.loaded()
+        let (controller, tab, done) = Self.window()
+        defer { done() }
+        let window = try #require(controller.window), profile = controller.bookmarkProfile
+        controller.bookmarkPage(nil)
+        let panel = try #require(BookmarkPanel.current)
+        let typing = try #require(window.firstResponder as? NSTextView), atCursor = NSRange(location: NSNotFound, length: 0)
+        #expect(typing.isDescendant(of: panel))
+        typing.insertText("Half a ", replacementRange: atCursor)
+        let question = QuestionCancellation()
+        defer { question.cancel() }
+        let asking = Task { await PermissionPrompt.ask(host: "127.0.0.1", what: "your camera", symbol: "video.fill", in: controller, tab: tab,
+                                                       title: "Use your camera", cancellation: question) }
+        let deadline = Date().addingTimeInterval(10)
+        while !PermissionPrompt.isShowing(in: controller), Date() < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(PermissionPrompt.isShowing(in: controller))
+        #expect(BookmarkPanel.current === panel && window.firstResponder === typing)
+        typing.insertText("name", replacementRange: atCursor)
+        NSApp.sendEvent(try NSEvent.key(36, typed: "\r", in: window))
+        #expect(BookmarkPanel.current == nil && PermissionPrompt.isShowing(in: controller))
+        #expect(BookmarkStore.shared.bookmarks(of: Self.site, in: profile).map(\.title) == ["Half a name"])
+        question.cancel()
+        _ = await asking.value
+    }
+
+    @Test func closingTheWindowKeepsWhatsInThePanel() async throws {
+        await BookmarkStoreTests.loaded()
+        let (controller, _, done) = Self.window()
+        defer { done() }
+        let profile = controller.bookmarkProfile
+        let monitors = EventMonitors.counts["BookmarkPanel", default: 0]
+        controller.bookmarkPage(nil)
+        try #require(BookmarkPanel.current).name.stringValue = "Typed"
+        controller.window?.close()
+        #expect(BookmarkPanel.current == nil)
+        #expect(BookmarkStore.shared.bookmarks(of: Self.site, in: profile).map(\.title) == ["Typed"])
+        #expect(EventMonitors.counts["BookmarkPanel", default: 0] == monitors)
+    }
+
     @Test func bookmarkingAgainEditsTheSameBookmark() async throws {
         await BookmarkStoreTests.loaded()
         let (controller, _, done) = Self.window()
@@ -191,6 +336,37 @@ struct BookmarkEditorTests {
             #expect(!BrowserWindow.browserKeeps(event, in: menu), "\(flags)")
         }
         for action in ["bookmarkPage:", "showBookmarks:", "toggleBookmarksBar:"] { #expect(!BrowserWindow.browserActions.contains(action)) }
+    }
+
+    /// A web file one of Zigzag's viewers shows is bookmarked at its own address, everywhere a page is.
+    @Test func aWebFileInAViewerIsBookmarkedAtItsOwnAddress() async throws {
+        await BookmarkStoreTests.loaded()
+        let (controller, tab, done) = Self.window()
+        defer { done() }
+        let profile = controller.bookmarkProfile
+        let notes = URL(string: "http://127.0.0.1:9/bookmarks/notes.md")!, letter = URL(string: "http://127.0.0.1:9/bookmarks/letter.docx")!
+        func row() -> NSMenuItem? {
+            SidebarMenus.itemMenu(for: .tab(tab.id), controller: controller).items.first { $0.title == BrowserWindowController.bookmarkPageTitle }
+        }
+        for (page, file) in [(FilePage.address(for: notes, kind: .markdown), notes), (QuickLookPage.address(for: letter), letter)] {
+            tab.debugShow(page)
+            #expect(controller.canBookmarkPage)
+            #expect(CommandRanker.context(for: controller.tabManager).canBookmark)
+            #expect(controller.bookmarkable(.tab(tab.id))?.url == file)
+            // From the tab's menu, then the menu bar: one bookmark, at the file's address.
+            let item = try #require(row())
+            _ = item.target?.perform(try #require(item.action), with: item)
+            BookmarkPanel.current?.close(keeping: true)
+            controller.bookmarkPage(nil)
+            BookmarkPanel.current?.close(keeping: true)
+            #expect(BookmarkStore.shared.bookmarks(of: file, in: profile).map(\.url) == [file])
+        }
+        // A file on this Mac in a viewer, and Zigzag's own pages: still off.
+        for page in [FilePage.address(for: URL(fileURLWithPath: "/tmp/notes.md"), kind: .markdown), SettingsPage.url] {
+            tab.debugShow(page)
+            #expect(!controller.canBookmarkPage && controller.bookmarkable(.tab(tab.id)) == nil && row() == nil, "\(page)")
+            #expect(!CommandRanker.context(for: controller.tabManager).canBookmark, "\(page)")
+        }
     }
 
     @Test func zigzagsOwnPagesAreNeverBookmarked() {

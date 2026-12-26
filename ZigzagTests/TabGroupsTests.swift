@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import Testing
+import WebKit
 @testable import Zigzag
 
 /// Tab groups (#209): a folder over one contiguous run of tabs that stays intact, collapses, restores with the session, and is cleared as one.
@@ -285,6 +286,30 @@ struct TabGroupRulesTests {
             manager.close(again)
             let list = manager.tabs(in: space)
             #expect(manager.selectedTab === list[min(index, list.count - 1)])
+        }
+    }
+
+    /// ⇧⌘T is no switch of yours either: closed one after another, a pinned page and a tab it brought back over a new
+    /// tab lead back to that tab, then to the one you were on.
+    @Test func reopenedTabsKeepWhereTheNewTabBeforeThemCameFrom() throws {
+        let library = Library.shared.snapshot
+        defer { Library.shared.restore(library) }
+        try window { manager, t in
+            manager.select(t[1])
+            manager.close(t[4])
+            manager.bookmarkTab(t[3])
+            manager.close(t[3])
+            let opened = manager.newTab(url: nil, spaceID: space, select: true)
+            let page = try #require(manager.reopenClosedTab())
+            #expect(page.bookmarkID != nil && manager.selectedTab === page)
+            let tab = try #require(manager.reopenClosedTab())
+            #expect(tab.bookmarkID == nil && manager.selectedTab === tab)
+            manager.close(tab)
+            #expect(manager.selectedTab === page)
+            manager.close(page)
+            #expect(manager.selectedTab === opened)
+            manager.close(opened)
+            #expect(manager.selectedTab === t[1])
         }
     }
 
@@ -679,6 +704,56 @@ struct TabGroupRulesTests {
         }
     }
 
+    /// Move to Space in a pinned page's menu and in a group's says where it went, with Undo, as a tab's does. Dropped on
+    /// a space's dot, it says nothing.
+    @Test func movingAPinnedPageOrAGroupFromItsMenuSaysWhere() throws {
+        try inWindow(["A", "B", "C"]) { controller, tabs in
+            let manager = controller.tabManager
+            let other = Library.shared.addSpace(name: "Other").id
+            let group = try #require(manager.makeGroup(with: [tabs[0], tabs[1]], name: "Two"))
+            let pinned = try #require(Library.shared.addBookmark(url: URL(string: "http://127.0.0.1:9/move/said")!, title: "Said", to: space))
+            func toasts() -> [String] { controller.root.overlay.subviews.compactMap { ($0 as? ToastView)?.label.stringValue } }
+            let undo = controller.sidebarUndo
+            undo.groupsByEvent = false
+            defer { undo.groupsByEvent = true }
+            func step(_ change: () -> Void) {
+                undo.beginUndoGrouping()
+                change()
+                undo.endUndoGrouping()
+            }
+            step { controller.listMoveGroup(group, to: Int.max, in: other) }
+            #expect(tabs[0].spaceID == other && toasts().isEmpty)
+            undo.undo()
+            step { controller.moveGroupToSpace(group, to: other) }
+            #expect(tabs[0].spaceID == other && tabs[1].spaceID == other && toasts() == ["Moved to Other"])
+            #expect(undo.undoActionName == "Move to Space")
+            undo.undo()
+            #expect(tabs[0].spaceID == space)
+            for toast in controller.root.overlay.subviews where toast is ToastView { toast.removeFromSuperview() }
+            step { controller.moveToSpace(.pinned(pinned.id), with: [], to: other) }
+            #expect(Library.shared.spaceID(ofBookmark: pinned.id) == other && toasts() == ["Moved to Other"])
+            #expect(undo.undoActionName == "Move to Space")
+            undo.undo()
+            #expect(Library.shared.spaceID(ofBookmark: pinned.id) == space)
+        }
+    }
+
+    /// Remove from Split View on a split you aren't on leaves you where you are; on the one on screen, the rest of it
+    /// stays there.
+    @Test func removingFromASplitBehindKeepsThePageYouAreOn() throws {
+        try inWindow(["A", "B", "C"]) { controller, tabs in
+            let manager = controller.tabManager
+            manager.makeSplit(tabs[0], with: tabs[1])
+            manager.select(tabs[2])
+            controller.leaveSplit(.tab(tabs[0].id))
+            #expect(manager.split(for: tabs[0]) == nil && manager.selectedTab === tabs[2])
+            manager.makeSplit(tabs[0], with: tabs[1])
+            manager.select(tabs[0])
+            controller.leaveSplit(.tab(tabs[0].id))
+            #expect(manager.split(for: tabs[0]) == nil && manager.selectedTab === tabs[1])
+        }
+    }
+
     /// The tab a space was on, closed or moved away while you're in another space (by sync, an extension, an AI app, a
     /// drag, or a favorite closed there): the space goes on to its most recent tab, not the empty page.
     @Test func aSpaceWhoseTabLeftWhileYouWereElsewhereShowsItsMostRecent() throws {
@@ -924,6 +999,23 @@ struct TabGroupRulesTests {
         #expect(WindowManager.shared.canReopenLastClosed(from: manager))
         WindowManager.shared.reopenLastClosed(from: manager)
         #expect(manager.tabs(in: space).map(\.displayTitle) == ["0", "2"])
+    }
+
+    /// A tab or pinned page you muted comes back muted, its page too; one you didn't comes back with its sound.
+    @Test func aMutedTabComesBackMuted() throws {
+        let before = Library.shared.snapshot
+        defer { Library.shared.restore(before) }
+        let (manager, t) = manager()
+        defer { manager.invalidate() }
+        manager.bookmarkTab(t[2])
+        let heard = manager.newTab(url: nil, spaceID: space, select: false)
+        for tab in t[1...] { tab.setMuted(true) }
+        for tab in [heard, t[2], t[1]] { manager.close(tab) }
+        for muted in [true, true, false] {
+            let back = try #require(manager.reopenClosedTab())
+            #expect(back.isMuted == muted)
+            #expect(back.webView?.pageMutedState.map(WKWebView.isAudioMuted) == muted)
+        }
     }
 
     /// A tab back with ⇧⌘T is told to its extensions, as a new tab is (#738).

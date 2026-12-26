@@ -232,6 +232,8 @@ final class ExtensionHost: NSObject {
     private var pageUse: (tab: WeakTab, at: Date)?
     /// The use each extension's app note last answered, so one use brings it up once.
     private var appNoticeUse: [String: Date] = [:]
+    /// Helpers whose app hasn't answered, each looked at again after a use that comes while it waits.
+    fileprivate let waitingOnApp = LooksAfterUse<NativeMessagingHost> { $0.pointAtAppAfterUse() }
     private struct WeakWindow { weak var value: BrowserWindowController? }
     private struct WeakTab { weak var value: Tab? }
     private var socketBridges: [ObjectIdentifier: WebSocketBridge] = [:]
@@ -373,7 +375,6 @@ final class ExtensionHost: NSObject {
         return controller.extensionContext(for: url)
     }
 
-    /// Stops an extension: its buttons, scripts and background page go away.
     /// Whether an extension's popup is showing now (some APIs act while it's open, as in Chrome).
     func isPopupShown(for id: String) -> Bool {
         openPopups.values.contains { $0.extensionID == id && $0.popover.isShown }
@@ -488,6 +489,7 @@ final class ExtensionHost: NSObject {
 
     private func noteOwnUse(_ id: String, in window: BrowserWindowController?) {
         ownUses[id] = (WeakWindow(value: window ?? WindowManager.shared.keyController), Date())
+        waitingOnApp.used()
     }
 
     /// The window to point at `id`'s app in while a connection that began at `since` waits: only when you used the
@@ -535,6 +537,7 @@ final class ExtensionHost: NSObject {
                 } else if let tab = self.webPage(under: event) {
                     self.use.pageGesture(on: tab.webView?.url?.host() ?? tab.url?.host())
                     self.pageUse = (WeakTab(value: tab), Date())
+                    self.waitingOnApp.used()
                 }
             }
             return event
@@ -606,17 +609,19 @@ final class ExtensionHost: NSObject {
     }
     #endif
 
-    func unload(_ id: String) {
+    /// Stops an extension: its buttons, scripts and background page go away. `startingAgain`: `loadAgain` follows, and
+    /// the proxy it set stays meanwhile, as in Chrome.
+    func unload(_ id: String, startingAgain: Bool = false) {
         guard let context = context(for: id) else {
             // One that never loaded may still hold the proxy kept from its last run (#647).
-            bridge.proxy.release(id)
+            if !startingAgain { bridge.proxy.release(id) }
             return
         }
         try? controller.unload(context)
         contexts.removeAll { $0 === context }
         // Its companion-app helpers end with it, whether or not WebKit closed their ports.
         NativeMessagingHost.terminateAll(for: id, of: self)
-        bridge.release(id)
+        bridge.release(id, startingAgain: startingAgain)
         if oldTwitterSolver.extensionID == id { oldTwitterSolver.release() }
         use.forget(id)
         Passkeys.refresh()
@@ -663,7 +668,6 @@ final class ExtensionHost: NSObject {
     /// Deletes what an extension stored (its storage, registered scripts, rule cache, what its pages kept in this
     /// profile's store), for removal.
     func removeData(for id: String) {
-        ExtensionShortcuts.forget(id)
         let store = store
         websiteDataRemoval = Task { [previous = websiteDataRemoval] in
             await previous?.value
@@ -710,6 +714,7 @@ final class ExtensionHost: NSObject {
             #if DEBUG
             context.isInspectable = true
             #endif
+            ExtensionStore.forgetDeclaredPermissions(id)
             restoreGrants(for: context, extension: ext)
             context.hasAccessToPrivateData = installs.allowsPrivate(id)
             try controller.load(context)
@@ -741,6 +746,14 @@ final class ExtensionHost: NSObject {
             debugLog("Extension \(id) failed to load: \(error.localizedDescription)")
             return nil
         }
+    }
+
+    /// Loads it after `unload(startingAgain:)`. The proxy it kept goes if it didn't start or may no longer set one.
+    @discardableResult
+    func loadAgain(_ id: String) async -> WKWebExtensionContext? {
+        let context = await load(id)
+        if !isGone, context == nil || !installs.approves(BridgeProxy.permission, for: id) { bridge.proxy.release(id) }
+        return context
     }
 
     // MARK: Permissions
@@ -928,8 +941,8 @@ final class ExtensionHost: NSObject {
     /// Allowed into private windows or kept out: it starts again, as in Chrome, so it holds nothing from before.
     func applyPrivateAccess(_ id: String) {
         guard context(for: id) != nil else { changed.send(); return }
-        unload(id)
-        Task { [weak self] in await self?.load(id) }
+        unload(id, startingAgain: true)
+        Task { [weak self] in await self?.loadAgain(id) }
     }
 
     /// Whether an extension here is allowed in private windows: only then are they told to WebKit at all.
@@ -947,8 +960,8 @@ final class ExtensionHost: NSObject {
         // WebKit keeps the content scripts and background's cross-site access it had: with less access it starts again.
         if Self.narrowed(from: before, to: Self.access(of: context)) {
             ExtensionLog.write("\(displayName(for: id)) has less site access; starting it again")
-            unload(id)
-            Task { [weak self] in await self?.load(id) }
+            unload(id, startingAgain: true)
+            Task { [weak self] in await self?.loadAgain(id) }
             return
         }
         bridge.userScripts.refresh()
@@ -1151,27 +1164,30 @@ final class ExtensionHost: NSObject {
         installs.approves(WKWebExtension.Permission.nativeMessaging.rawValue, for: context.uniqueIdentifier)
     }
 
-    /// Whether the person allowed the extension's native messaging: what its permissions.contains reads when the
-    /// manifest lists it as optional (BridgeNativeHosts), since WebKit's grant is for Zigzag's bridge.
+    /// Whether the person allowed the extension's native messaging, since WebKit's grant is for Zigzag's bridge.
     func allowsNativeHosts(_ id: String) -> Bool {
         installs.approves(WKWebExtension.Permission.nativeMessaging.rawValue, for: id)
     }
 
-    /// permissions.request for native messaging listed as optional (Bitwarden, before Touch ID unlock): the
-    /// more-access sheet asks, only right after you used the extension, as Chrome requires. Allowed is kept.
-    func askForNativeHosts(_ id: String) async -> Bool {
-        let permission = WKWebExtension.Permission.nativeMessaging.rawValue
+    /// Those of `names` the person allowed (BridgeOptionalPermissions).
+    func heldPermissions(_ names: Set<String>, by id: String) -> Set<String> {
+        names.filter { $0 == WKWebExtension.Permission.nativeMessaging.rawValue ? allowsNativeHosts(id) : bridge.allows($0, for: id) }
+    }
+
+    /// permissions.request naming one Zigzag answers for (Bitwarden's native messaging before Touch ID unlock,
+    /// Violentmonkey's downloads): the more-access sheet asks for all of them, only right after you used the extension,
+    /// as Chrome requires. Allowed is kept.
+    func askForPermissions(_ names: Set<String>, for id: String) async -> Bool {
         guard let context = context(for: id) else { return false }
-        if let answer = Self.nativeHostsAnswer(optional: ExtensionStore.declaredPermissions(id).optional.contains(permission),
-                                               allowed: allowsNativeHosts(id), recentGesture: hasRecentGesture(id)) {
-            if !answer { ExtensionLog.write("\(context.webExtension.displayName ?? id) asked for native messaging; not granted") }
+        let declared = ExtensionStore.declaredPermissions(id), missing = names.subtracting(heldPermissions(names, by: id))
+        let asked = Set(Self.sort(Set(missing.map(WKWebExtension.Permission.init(rawValue:)))).asked.map(\.rawValue))
+        if let answer = Self.requestAnswer(names, declared: declared.required.union(declared.optional), missing: missing, asked: asked,
+                                           recentGesture: hasRecentGesture(id)) {
+            if answer { grant(missing, to: context, approved: false) }
+            else { ExtensionLog.write("\(context.webExtension.displayName ?? id) asked for \(names.sorted().joined(separator: ", ")); not granted") }
             return answer
         }
-        guard !ExtensionSheet.isShowing,
-              let window = WindowManager.shared.keyController.flatMap({ $0.tabManager.isPrivate ? nil : $0 }) ?? openWindows.first else {
-            ExtensionLog.write("\(context.webExtension.displayName ?? id) asked for native messaging with no window to ask in; not granted")
-            return false
-        }
+        guard let window = windowToAsk(for: context, about: "\(asked.sorted())") else { return false }
         return await withCheckedContinuation { continuation in
             var answered = false
             let answer = { (allowed: Bool) in
@@ -1179,39 +1195,48 @@ final class ExtensionHost: NSObject {
                 answered = true
                 continuation.resume(returning: allowed)
             }
-            let report = ExtensionReport(requesting: [permission], id: id)
+            let report = ExtensionReport(requesting: asked, id: id)
             ExtensionSheet.present(Self.moreAccessSheet(for: context, report: report), in: window, onConfirm: { [weak self, weak context] in
                 guard let self, let context, self.context(for: id) === context else { answer(false); return }
                 self.use.touched(id)
-                self.approveNativeHosts(of: context)
+                self.grant(missing, to: context, approved: true)
                 answer(true)
             }, onCancel: { answer(false) })
         }
     }
 
-    /// A request for native messaging answered without asking: held already, or not listed as optional or with no
-    /// recent use (refused). Nil means the sheet asks.
-    static func nativeHostsAnswer(optional: Bool, allowed: Bool, recentGesture: Bool) -> Bool? {
-        guard optional else { return false }
-        if allowed { return true }
+    /// A request answered without asking: all held already or granted quietly (`sort`), one the manifest doesn't list,
+    /// or no recent use (refused). Nil means the sheet asks.
+    static func requestAnswer(_ names: Set<String>, declared: Set<String>, missing: Set<String>, asked: Set<String>, recentGesture: Bool) -> Bool? {
+        guard names.isSubset(of: declared) else { return false }
+        if missing.isEmpty || asked.isEmpty { return true }
         return recentGesture ? nil : false
     }
 
-    /// Records native messaging as the person's approval.
-    private func approveNativeHosts(of context: WKWebExtensionContext) {
-        saveGrants(of: context, approving: [WKWebExtension.Permission.nativeMessaging.rawValue])
+    /// `approved`: the person allowed them, rather than granted quietly.
+    private func grant(_ names: Set<String>, to context: WKWebExtensionContext, approved: Bool) {
+        guard !names.isEmpty else { return }
+        for name in names { context.setPermissionStatus(.grantedExplicitly, for: WKWebExtension.Permission(rawValue: name)) }
+        // As when they're granted at the start (`restoreGrants`).
+        if names.contains(BridgeUserScripts.permission) { context.setPermissionStatus(.grantedExplicitly, for: .scripting) }
+        saveGrants(of: context, approving: approved ? names : [])
+        bridge.permissionsChanged(for: context)
     }
 
-    /// permissions.remove for native messaging listed as optional: no longer allowed, and its helpers end. One the
+    /// permissions.remove for those Zigzag answers for: no longer allowed, and native messaging's helpers end. One the
     /// manifest requires can't be removed, as in Chrome.
-    func forgetNativeHosts(_ id: String) -> Bool {
-        let permission = WKWebExtension.Permission.nativeMessaging.rawValue
+    func forgetPermissions(_ names: Set<String>, of id: String) -> Bool {
+        let native = WKWebExtension.Permission.nativeMessaging.rawValue
         let declared = ExtensionStore.declaredPermissions(id)
-        guard declared.optional.contains(permission), !declared.required.contains(permission) else { return false }
-        let held = allowsNativeHosts(id)
-        installs.update(id) { $0.grantedPermissions?.removeAll { $0 == permission } }
-        NativeMessagingHost.terminateAll(for: id, of: self)
-        return held
+        guard let context = context(for: id), names.isSubset(of: declared.optional.subtracting(declared.required)) else { return false }
+        let held = heldPermissions(names, by: id)
+        installs.update(id) { $0.grantedPermissions?.removeAll { names.contains($0) } }
+        // WebKit's grant of native messaging stays, for the bridge.
+        for name in names where name != native { context.setPermissionStatus(.unknown, for: WKWebExtension.Permission(rawValue: name)) }
+        if names.contains(native) { NativeMessagingHost.terminateAll(for: id, of: self) }
+        bridge.release(names, of: id)
+        bridge.permissionsChanged(for: context)
+        return !held.isEmpty
     }
 
     private func announceExistingWindows(to context: WKWebExtensionContext) {
@@ -1322,6 +1347,8 @@ final class ExtensionHost: NSObject {
     private var popupRequest: PopupRequest?
     private static var onePasswordTrust = OnePasswordTrust()
     private var popupShownAt: Date?
+    /// The button presses so far, so a look back at one can tell another has come since.
+    private var presses = 0
     static let log = Logger(subsystem: "com.github.ybastide.lacet", category: "extensions")
     weak var lastAction: WKWebExtension.Action?
     /// A popup showing. Kept here rather than asked of WebKit: asking an action for its popup makes WebKit build one
@@ -1447,6 +1474,7 @@ final class ExtensionHost: NSObject {
         // page, its options page opens instead. One with a popup is left alone, however long it takes: a locked
         // 1Password is slow, not broken.
         popupShownAt = nil
+        presses += 1
         let tabsBefore = WindowManager.shared.openTabs.count
         let context = item.context
         let hasPopup = context.action(for: tab)?.presentsPopup ?? false
@@ -1454,7 +1482,9 @@ final class ExtensionHost: NSObject {
         // Its popup already open: the click closes it, as in Chrome. One open but out of sight (hidden when another
         // window or a prompt came up) would leave every click doing nothing: it's closed and opened again. So is
         // another tab's, left up after switching: this press is for the tab you're on.
+        var replacesOpen = false
         if hasPopup, let open = openPopups.values.first(where: { $0.extensionID == item.id && $0.window === controller.window && $0.popover.isShown }) {
+            replacesOpen = true
             // Either way that opening is over: on screen the click closes it; out of sight a new one replaces it.
             if let page = open.page {
                 let capture = bridge.tabCapture
@@ -1480,13 +1510,10 @@ final class ExtensionHost: NSObject {
         if hasPopup {
             // WebKit keeps its own note that the popup is up, and won't ask to show it again until that's cleared: a
             // popup hidden by another window or a prompt leaves the note behind. No popup soon after the click
-            // means that's what happened: cleared, and asked once more.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
-                guard let self, self.popupShownAt == nil, let action = context.action(for: tab) else { return }
-                ExtensionLog.write("popup for \(context.webExtension.displayName ?? "?") didn't come up; asking again")
-                action.closePopup()
-                context.performAction(for: tab)
-            }
+            // means that's what happened: cleared, and asked once more. One whose page is still loading is only slow.
+            // The page is asked for now, while it's there: later, WebKit could make a new one to answer.
+            let page = replacesOpen ? nil : context.action(for: tab)?.popupWebView
+            look(for: PopupWait(press: presses, wasLoading: page?.isLoading == true), of: context, on: tab, page: page)
             return
         }
         let clickedAt = Date()
@@ -1499,11 +1526,30 @@ final class ExtensionHost: NSObject {
                                           tabsBefore: tabsBefore, tabsNow: tabsNow, tabLoadedAt: self.tabLoads[item.id],
                                           listensForClicks: self.bridge.actionClicks.listening.contains(item.id)) else { return }
             // This profile's copy of its options, in a space on this profile, never in a private window.
-            let key = WindowManager.shared.keyController.flatMap { $0.tabManager.isPrivate ? nil : $0 }
-            guard let options = context.optionsPageURL, let controller = key ?? self.openWindows.first,
+            guard let options = context.optionsPageURL, let controller = Self.windowForPages,
                   let profile = self.profile, let space = controller.tabManager.space(for: profile) else { return }
             ExtensionLog.write("click did nothing; opening its options")
             controller.tabManager.newTab(url: options, spaceID: space)
+        }
+    }
+
+    /// Looks whether the popup a press asked for came up, until it did or there's nothing more to wait for.
+    private func look(for wait: PopupWait, of context: WKWebExtensionContext, on tab: Tab?, page: WKWebView?) {
+        let hadTab = tab != nil
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait.delay) { [weak self, weak tab, weak page] in
+            guard let self, self.context(for: context.uniqueIdentifier) === context else { return }
+            var wait = wait
+            // Up, another button pressed since, or its tab closed.
+            let isOver = self.popupShownAt != nil || self.presses != wait.press || (hadTab && tab == nil)
+            switch wait.look(isOver: isOver, isLoading: page?.isLoading == true) {
+            case .stop: return
+            case .lookAgain: self.look(for: wait, of: context, on: tab, page: page)
+            case .askAgain:
+                guard let action = context.action(for: tab) else { return }
+                ExtensionLog.write("popup for \(context.webExtension.displayName ?? "?") didn't come up; asking again")
+                action.closePopup()
+                context.performAction(for: tab)
+            }
         }
     }
 
@@ -1628,6 +1674,8 @@ final class ExtensionHost: NSObject {
         }
     }
 
+    func tabPinned(_ tab: Tab) { if tells(tab) { holdChange([.pinned], of: tab, for: 0) } }
+
     private struct HeldChanges {
         weak var tab: Tab?
         var properties: WKWebExtension.TabChangedProperties
@@ -1664,10 +1712,10 @@ final class ExtensionHost: NSObject {
     }
 
     // Sign-in popups: a window with one tab, opened, changed, focused and closed like any other.
-    func popupOpened(_ popup: PopupWindowController) {
+    func popupOpened(_ popup: PopupWindowController, inFront: Bool = true) {
         controller.didOpenWindow(popup)
         controller.didOpenTab(popup.tab)
-        controller.didFocusWindow(popup)
+        if inFront { controller.didFocusWindow(popup) }
         controller.didActivateTab(popup.tab, previousActiveTab: nil)
     }
     func popupChanged(_ popup: PopupWindowController, _ change: WKWebExtension.TabChangedProperties) {
@@ -1678,17 +1726,17 @@ final class ExtensionHost: NSObject {
         controller.didCloseTab(popup.tab, windowIsClosing: true)
         controller.didCloseWindow(popup)
     }
-    // Zigzag Mini windows: a window with its one tab, like a sign-in popup. Its tab is a real one, so its changes are told
-    // as any tab's are.
-    func miniOpened(_ mini: MiniWindowController) {
-        guard tells(mini.tab) else { return }
-        controller.didOpenWindow(mini)
-        controller.didOpenTab(mini.tab)
-        controller.didFocusWindow(mini)
-        controller.didActivateTab(mini.tab, previousActiveTab: nil)
+    // Zigzag Mini and installed apps' windows: a window with its one tab, like a sign-in popup. Its tab is a real one, so
+    // its changes are told as any tab's are.
+    func pageWindowOpened(_ window: any PageWindow, inFront: Bool) {
+        guard tells(window.tab) else { return }
+        controller.didOpenWindow(window)
+        controller.didOpenTab(window.tab)
+        if inFront { controller.didFocusWindow(window) }
+        controller.didActivateTab(window.tab, previousActiveTab: nil)
     }
-    func miniFocused(_ mini: MiniWindowController) { if tells(mini.tab) { controller.didFocusWindow(mini) } }
-    func miniClosed(_ mini: MiniWindowController) { if tells(mini.tab) { controller.didCloseWindow(mini) } }
+    func pageWindowFocused(_ window: any PageWindow) { if tells(window.tab) { controller.didFocusWindow(window) } }
+    func pageWindowClosed(_ window: any PageWindow) { if tells(window.tab) { controller.didCloseWindow(window) } }
     func windowClosed(_ window: BrowserWindowController) {
         guard !window.tabManager.isPrivate || runsInPrivate else { return }
         controller.didCloseWindow(window)
@@ -1698,8 +1746,31 @@ final class ExtensionHost: NSObject {
         controller.didFocusWindow(window?.tabManager.isPrivate == true && !runsInPrivate ? nil : window)
     }
 
-    /// Everyday windows, where what an extension opens goes.
+    /// Everyday windows, where an extension's questions are asked.
     private var openWindows: [BrowserWindowController] { WindowManager.shared.controllers.filter { !$0.tabManager.isPrivate } }
+
+    /// Where this extension asks for more access: the window you're in when it may see it, private ones too, else an
+    /// everyday one. Nil when it can't ask now, noted with why.
+    private func windowToAsk(for context: WKWebExtensionContext, about what: String) -> BrowserWindowController? {
+        let window = Self.windowToAsk(front: WindowManager.shared.keyController, all: WindowManager.shared.controllers,
+                                      isPrivate: \.tabManager.isPrivate, allowed: context.hasAccessToPrivateData)
+        let refused: String? = !hasRecentGesture(context.uniqueIdentifier) ? "without a click"
+            : ExtensionSheet.isShowing ? "with another question up" : window == nil ? "with no window to ask in" : nil
+        guard let refused else { return window }
+        ExtensionLog.write("\(context.webExtension.displayName ?? "extension") asked for \(what) \(refused); not granted")
+        return nil
+    }
+
+    static func windowToAsk<Window>(front: Window?, all: [Window], isPrivate: (Window) -> Bool, allowed: Bool) -> Window? {
+        if let front, PrivateAccess.sees(isPrivate: isPrivate(front), allowed: allowed) { return front }
+        return all.first { !isPrivate($0) } ?? all.first { PrivateAccess.sees(isPrivate: isPrivate($0), allowed: allowed) }
+    }
+
+    /// Where a page an extension opens goes: the everyday window in front, else the one used last.
+    static var windowForPages: BrowserWindowController? {
+        let windows = WindowManager.shared
+        return windows.keyController.flatMap { $0.tabManager.isPrivate ? nil : $0 } ?? windows.lastUsedWindow
+    }
 
     /// The windows this extension may see: private ones only when it's allowed in them.
     private func openWindows(for context: WKWebExtensionContext) -> [BrowserWindowController] {
@@ -1709,12 +1780,75 @@ final class ExtensionHost: NSObject {
     /// Keyboard shortcuts declared by extensions (1Password's fill shortcut). In a private window, only allowed ones'.
     func performCommand(for event: NSEvent) -> Bool {
         let window = event.window?.windowController as? BrowserWindowController
-        let inPrivate = window?.tabManager.isPrivate == true
-        for context in contexts where PrivateAccess.sees(isPrivate: inPrivate, allowed: context.hasAccessToPrivateData) && context.performCommand(for: event) {
-            noteInvocation(context.uniqueIdentifier, tab: window?.tabManager.selectedTab)
+        let mini = event.window?.windowController as? MiniWindowController
+        let inPrivate = window?.tabManager.isPrivate ?? mini?.isPrivate ?? false
+        for context in contexts where PrivateAccess.sees(isPrivate: inPrivate, allowed: context.hasAccessToPrivateData) {
+            let alone = ExtensionShortcuts.command(forFunctionKeyAlone: event, in: context)
+            // Its popup has nowhere to open in a Mini, and would come up over a window behind.
+            if let mini, let command = alone ?? context.command(for: event), ExtensionShortcuts.opensButton(command.id),
+               context.action(for: mini.tab)?.presentsPopup != false { continue }
+            if let alone { context.performCommand(alone) } else if !context.performCommand(for: event) { continue }
+            noteInvocation(context.uniqueIdentifier, tab: window?.tabManager.selectedTab ?? mini?.tab)
             return true
         }
         return false
+    }
+}
+
+/// A popup asked for by a press of its button and not up yet. WebKit shows one once its page has loaded, so a slow page
+/// is left to load; one that has loaded and still isn't shown has to be asked for again.
+struct PopupWait {
+    enum Next { case stop, lookAgain, askAgain }
+
+    /// Which press asked for it.
+    let press: Int
+    /// Whether its page was loading at the last look, or at the press.
+    private(set) var wasLoading: Bool
+    private(set) var waited: TimeInterval = 0
+    /// Past this, a page still loading comes up whenever it's done.
+    static let limit: TimeInterval = 10
+
+    init(press: Int, wasLoading: Bool) {
+        self.press = press
+        self.wasLoading = wasLoading
+    }
+
+    /// Until the next look.
+    var delay: TimeInterval { waited == 0 ? 0.8 : 0.4 }
+
+    mutating func look(isOver: Bool, isLoading: Bool) -> Next {
+        waited += delay
+        if isOver || (isLoading && waited >= Self.limit) { return .stop }
+        // One that loaded since the last look is about to be shown.
+        defer { wasLoading = isLoading }
+        return isLoading || wasLoading ? .lookAgain : .askAgain
+    }
+}
+
+/// What waits for you to use an extension or a page: looked at about a second after a use, once however many come in
+/// that second, and never in between, so a wait of hours costs nothing.
+final class LooksAfterUse<Waiting: AnyObject> {
+    private let waiting = NSHashTable<Waiting>.weakObjects()
+    private var isDue = false
+    private let delay: TimeInterval
+    /// False when it no longer waits.
+    private let look: (Waiting) -> Bool
+
+    init(delay: TimeInterval = 1, look: @escaping (Waiting) -> Bool) {
+        self.delay = delay
+        self.look = look
+    }
+
+    func add(_ object: Waiting) { waiting.add(object) }
+
+    func used() {
+        guard !isDue, !waiting.allObjects.isEmpty else { return }
+        isDue = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self else { return }
+            self.isDue = false
+            for object in self.waiting.allObjects where !self.look(object) { self.waiting.remove(object) }
+        }
     }
 }
 
@@ -1722,6 +1856,8 @@ final class ExtensionHost: NSObject {
 /// used the extension in the `useWindow` before it began or while it waits. Background connects never show it.
 enum CompanionAppNotice {
     static let patience: TimeInterval = 6
+    /// The first look comes a little later, as the clock may have been set back slightly while it waited.
+    static let firstLook = patience + 0.5
     static let useWindow: TimeInterval = 10
 
     static func follows(use: Date, waitingSince: Date, now: Date) -> Bool {
@@ -1838,16 +1974,17 @@ extension ExtensionHost: WKWebExtensionControllerDelegate {
     func webExtensionController(_ controller: WKWebExtensionController, openWindowsFor extensionContext: WKWebExtensionContext) -> [any WKWebExtensionWindow] {
         // The focused window first, as extensions expect; sign-in popups count too.
         // A browser window shows spaces of several profiles, so every profile's extensions have it, each seeing
-        // their own tabs there. A sign-in popup or a Zigzag Mini is one page: only its own profile's have it.
-        let popups: [any WKWebExtensionWindow] = PopupWindowController.all.filter(isOurs) + MiniWindowController.all.filter(isOurs)
+        // their own tabs there. A sign-in popup, a Zigzag Mini or an installed app is one page: only its own profile's
+        // have it.
+        let popups: [any WKWebExtensionWindow] = PopupWindowController.all.filter(isOurs) + Self.pageWindows.filter(isOurs)
         let windows: [any WKWebExtensionWindow] = openWindows(for: extensionContext)
-        let key: (any WKWebExtensionWindow)? = PopupWindowController.key.flatMap { isOurs($0) ? $0 : nil } ?? MiniWindowController.key.flatMap { isOurs($0) ? $0 : nil }
+        let key: (any WKWebExtensionWindow)? = PopupWindowController.key.flatMap { isOurs($0) ? $0 : nil } ?? Self.keyPageWindow.flatMap { isOurs($0) ? $0 : nil }
         return key.map { key in [key] + windows + popups.filter { $0 !== key } } ?? windows + popups
     }
 
     func webExtensionController(_ controller: WKWebExtensionController, focusedWindowFor extensionContext: WKWebExtensionContext) -> (any WKWebExtensionWindow)? {
         if let popup = PopupWindowController.key { return isOurs(popup) ? popup : nil }
-        if let mini = MiniWindowController.key, mini.isExtensionWindow { return isOurs(mini) ? mini : nil }
+        if let window = Self.keyPageWindow { return isOurs(window) ? window : nil }
         return WindowManager.shared.keyController.flatMap { PrivateAccess.sees(isPrivate: $0.tabManager.isPrivate, allowed: extensionContext.hasAccessToPrivateData) ? $0 : nil }
     }
 
@@ -1855,8 +1992,13 @@ extension ExtensionHost: WKWebExtensionControllerDelegate {
         !popup.isPrivate && popup.webView.configuration.websiteDataStore === store
     }
 
-    /// A Mini of this profile's. The edge preview's page is a browser tab already, so its Mini is no window of theirs.
-    private func isOurs(_ mini: MiniWindowController) -> Bool { mini.isExtensionWindow && mini.tab.extensionHost === self }
+    /// The edge preview's page is a browser tab already, so its Mini is no window of theirs.
+    private static var pageWindows: [any PageWindow] {
+        MiniWindowController.all.filter(\.isExtensionWindow) + WebAppWindowController.all
+    }
+    private static var keyPageWindow: (any PageWindow)? { pageWindows.first { $0.window?.isKeyWindow == true } }
+
+    private func isOurs(_ window: any PageWindow) -> Bool { window.tab.extensionHost === self }
 
     /// Whether the side panel a window shows is this profile's copy of an extension's, not another profile's copy
     /// of the same one.
@@ -1866,17 +2008,18 @@ extension ExtensionHost: WKWebExtensionControllerDelegate {
 
     /// What an extension hears when it asks for a tab or window and its profile has no space to open it in.
     private static let noSpace = NSError(domain: "app.zigzag.extensions", code: 1, userInfo: [NSLocalizedDescriptionKey: "This profile has no space to open a page in"])
+    /// What an extension hears when it asks for a window with a tab that can't go to another.
+    private static let notMovable = NSError(domain: "app.zigzag.extensions", code: 3, userInfo: [NSLocalizedDescriptionKey: "This tab can't be moved to a new window"])
     /// What an extension not allowed in private windows hears when it asks for one.
     private static let notInPrivate = NSError(domain: "app.zigzag.extensions", code: 2, userInfo: [NSLocalizedDescriptionKey: "This extension isn't allowed in private windows"])
 
     func webExtensionController(_ controller: WKWebExtensionController, openNewTabUsing configuration: WKWebExtension.TabConfiguration,
                                 for extensionContext: WKWebExtensionContext, completionHandler: @escaping ((any WKWebExtensionTab)?, (any Error)?) -> Void) {
         // Into a private window only when it names one, which only an extension allowed there can; else everyday browsing.
-        let key = WindowManager.shared.keyController.flatMap { $0.tabManager.isPrivate ? nil : $0 }
         let named = (configuration.window as? BrowserWindowController).flatMap {
             PrivateAccess.sees(isPrivate: $0.tabManager.isPrivate, allowed: extensionContext.hasAccessToPrivateData) ? $0 : nil
         }
-        let window = named ?? key ?? openWindows.last
+        let window = named ?? Self.windowForPages
             ?? WindowManager.shared.restoreIfNoWindows() ?? WindowManager.shared.newWindow(showCommandBar: false)
         // In a space on this profile: the page is the extension's, with this profile's sign-ins. A profile with no
         // space yet has nowhere to put it: better not opened than opened in another profile.
@@ -1888,17 +2031,23 @@ extension ExtensionHost: WKWebExtensionControllerDelegate {
     func webExtensionController(_ controller: WKWebExtensionController, openNewWindowUsing configuration: WKWebExtension.WindowConfiguration,
                                 for extensionContext: WKWebExtensionContext, completionHandler: @escaping ((any WKWebExtensionWindow)?, (any Error)?) -> Void) {
         guard let profile else { completionHandler(nil, Self.noSpace); return }
+        let placement = Self.placement(minimized: configuration.windowState == .minimized, focused: configuration.shouldBeFocused)
+        if !configuration.tabs.isEmpty {
+            let window = configuration.shouldBePrivate ? nil : moveToNewWindow(configuration.tabs, placement: placement)
+            if let window { Self.place(window, asked: configuration.frame) }
+            completionHandler(window, window == nil ? Self.notMovable : nil)
+            return
+        }
         // A small window of the extension's own page (a volume control), as Chrome opens it, not a whole browser window.
         if configuration.windowType == .popup, configuration.tabURLs.count <= 1, !configuration.shouldBePrivate {
             let url = configuration.tabURLs.first.map(Tab.extensionPageAddress) ?? extensionContext.baseURL
             let pageConfiguration = url.host() == extensionContext.baseURL.host() ? extensionContext.webViewConfiguration : nil
-            let popup = PopupWindowController.openForExtension(url: url, configuration: pageConfiguration ?? WebKitSetup.makeConfiguration(for: profile),
-                                                               frame: configuration.frame, parent: WindowManager.shared.keyController?.window)
+            let popup = PopupWindowController.openForExtension(url: url, configuration: pageConfiguration, profile: profile, frame: configuration.frame,
+                                                               parent: WindowManager.shared.keyController?.window, placement: placement)
             // In Chrome the popup that asked closes as the window takes focus; the window is where it continues.
             // Its popup page often opens the window before Zigzag has shown the popup at all: then it isn't shown.
-            if configuration.shouldBeFocused == false {
-                ComingForward.asks("an extension's window")
-                WindowManager.shared.keyController?.window?.makeKeyAndOrderFront(nil)
+            if placement != .front {
+                // The window you're in keeps the keyboard, and the popup that asked stays.
             } else if isPopupShown(for: extensionContext.uniqueIdentifier) {
                 closePopups(for: extensionContext.uniqueIdentifier)
             } else if Date().timeIntervalSince(lastActionClick(extensionContext.uniqueIdentifier)) < 3 {
@@ -1915,6 +2064,7 @@ extension ExtensionHost: WKWebExtensionControllerDelegate {
             guard extensionContext.hasAccessToPrivateData else { completionHandler(nil, Self.notInPrivate); return }
             let space = WindowManager.shared.keyController?.tabManager.space(for: profile) ?? Library.shared.spaces(in: profile.id).first?.id
             let window = WindowManager.shared.newWindow(url: configuration.tabURLs.first, spaceID: space, showCommandBar: false, isPrivate: true)
+            Self.place(window, asked: configuration.frame)
             for url in configuration.tabURLs.dropFirst() { window.tabManager.newTab(url: url, spaceID: space, select: false) }
             completionHandler(window, nil)
             return
@@ -1925,10 +2075,49 @@ extension ExtensionHost: WKWebExtensionControllerDelegate {
             completionHandler(nil, Self.noSpace)
             return
         }
-        let placement = Self.placement(minimized: configuration.windowState == .minimized, focused: configuration.shouldBeFocused)
+        let open = WindowManager.shared.controllers
         let window = WindowManager.shared.newWindow(url: configuration.tabURLs.first, spaceID: space, showCommandBar: false, placement: placement)
+        if !open.contains(where: { $0 === window }) { Self.place(window, asked: configuration.frame) }
         for url in configuration.tabURLs.dropFirst() { window.tabManager.newTab(url: url, spaceID: space, select: false) }
         completionHandler(window, nil)
+    }
+
+    /// `windows.create` with a tab that's open: it leaves its window for a new one, pages and all, and ⌘Z there sends it
+    /// back. Nil, and nothing opens, when one can't go: a pinned page, a favorite, a Mini's page, a private tab or another
+    /// profile's.
+    func moveToNewWindow(_ pages: [any WKWebExtensionTab], placement: WindowManager.Placement) -> BrowserWindowController? {
+        let tabs = pages.compactMap { $0 as? Tab }
+        let homes = tabs.compactMap { tab in WindowManager.shared.controllers.first { $0.tabManager.tab(with: tab.id) === tab } }
+        guard let first = tabs.first, tabs.count == pages.count, homes.count == tabs.count,
+              tabs.allSatisfy({ $0.bookmarkID == nil && $0.extensionHost === self }), !homes.contains(where: \.tabManager.isPrivate) else { return nil }
+        let target = WindowManager.shared.newWindow(spaceID: first.spaceID, showCommandBar: false, placement: placement)
+        for home in WindowManager.shared.controllers {
+            let leaving = zip(tabs, homes).filter { $0.1 === home }.map { $0.0 }
+            if !leaving.isEmpty { home.move(leaving, to: target, at: target.tabManager.tabs(in: first.spaceID).count, alone: leaving.count == 1, placement: placement) }
+        }
+        return target
+    }
+
+    private static func place(_ controller: BrowserWindowController, asked: CGRect) {
+        guard let window = controller.window else { return }
+        var frame = frame(asked: asked, instead: window.frame, minSize: window.minSize)
+        guard frame != window.frame else { return }
+        // On a screen there is, as an extension's small windows are.
+        let center = NSPoint(x: frame.midX, y: frame.midY)
+        if let screen = NSScreen.screens.first(where: { $0.frame.contains(center) }) ?? window.screen ?? NSScreen.main {
+            frame = WindowPlace.fitted(frame, in: screen.visibleFrame)
+        }
+        window.setFrame(frame, display: false)
+    }
+
+    /// The frame `windows.create` asked for, over the one the window has. WebKit leaves NaN where the extension said
+    /// nothing, and for `top` unless it said a height too: the window's top stays then.
+    static func frame(asked: CGRect, instead: CGRect, minSize: CGSize) -> CGRect {
+        func length(_ asked: CGFloat, _ own: CGFloat, _ least: CGFloat) -> CGFloat { asked.isFinite && asked > 0 ? max(asked, least) : own }
+        let size = CGSize(width: length(asked.size.width, instead.width, minSize.width), height: length(asked.size.height, instead.height, minSize.height))
+        // One raised to the least height there is grows downward.
+        let top = asked.origin.y.isFinite && asked.size.height.isFinite ? asked.origin.y + asked.size.height : instead.maxY
+        return CGRect(origin: CGPoint(x: asked.origin.x.isFinite ? asked.origin.x : instead.minX, y: top - size.height), size: size)
     }
 
     /// Where `windows.create` puts a window, as Chrome does: `state: 'minimized'` in the Dock, `focused: false` behind.
@@ -1939,8 +2128,7 @@ extension ExtensionHost: WKWebExtensionControllerDelegate {
     func webExtensionController(_ controller: WKWebExtensionController, openOptionsPageFor extensionContext: WKWebExtensionContext,
                                 completionHandler: @escaping ((any Error)?) -> Void) {
         // Never in a private window, where extensions don't run: their options page would be a blank one there.
-        let key = WindowManager.shared.keyController.flatMap { $0.tabManager.isPrivate ? nil : $0 }
-        guard let url = extensionContext.optionsPageURL, let window = key ?? openWindows.first else { completionHandler(nil); return }
+        guard let url = extensionContext.optionsPageURL, let window = Self.windowForPages else { completionHandler(nil); return }
         guard let profile, let space = window.tabManager.space(for: profile) else { completionHandler(Self.noSpace); return }
         window.tabManager.newTab(url: url, spaceID: space, title: extensionContext.webExtension.displayName)
         completionHandler(nil)
@@ -1958,9 +2146,7 @@ extension ExtensionHost: WKWebExtensionControllerDelegate {
             DispatchQueue.main.async { self.saveGrants(of: extensionContext, approving: approved ? Set(granted.map(\.rawValue)) : []) }
         }
         guard !asked.isEmpty else { finish(permissions, false); return }
-        guard hasRecentGesture(extensionContext.uniqueIdentifier), !ExtensionSheet.isShowing,
-              let window = WindowManager.shared.keyController.flatMap({ $0.tabManager.isPrivate ? nil : $0 }) ?? openWindows.first else {
-            ExtensionLog.write("\(extensionContext.webExtension.displayName ?? "extension") asked for \(asked.map(\.rawValue).sorted()) without a click; not granted")
+        guard let window = windowToAsk(for: extensionContext, about: "\(asked.map(\.rawValue).sorted())") else {
             finish(quiet, false)
             return
         }
@@ -2015,9 +2201,7 @@ extension ExtensionHost: WKWebExtensionControllerDelegate {
                                        denied: denied)
         guard !asked.isEmpty else { completionHandler(within, nil); return }
         let id = extensionContext.uniqueIdentifier
-        guard hasRecentGesture(id), !ExtensionSheet.isShowing,
-              let window = WindowManager.shared.keyController.flatMap({ $0.tabManager.isPrivate ? nil : $0 }) ?? openWindows.first else {
-            ExtensionLog.write("\(ext.displayName ?? "extension") asked for \(asked.map(\.string).sorted()) without a click; not granted")
+        guard let window = windowToAsk(for: extensionContext, about: "\(asked.map(\.string).sorted())") else {
             completionHandler(within, nil)
             return
         }
@@ -2247,10 +2431,10 @@ extension Tab: WKWebExtensionTab {
         PrivateAccess.sees(isPrivate: isPrivate, allowed: context.hasAccessToPrivateData) && context.webExtensionController === profile.startedExtensions?.controller
     }
 
-    /// The Zigzag Mini it's the page of, while it is.
-    private var miniWindow: MiniWindowController? { (host as? MiniWindowController).flatMap { $0.tab === self ? $0 : nil } }
+    /// The Zigzag Mini or installed app's window it's the page of, while it is.
+    private var pageWindow: (any PageWindow)? { (host as? any PageWindow).flatMap { $0.tab === self ? $0 : nil } }
 
-    func window(for context: WKWebExtensionContext) -> (any WKWebExtensionWindow)? { miniWindow ?? windowController }
+    func window(for context: WKWebExtensionContext) -> (any WKWebExtensionWindow)? { pageWindow ?? windowController }
     func indexInWindow(for context: WKWebExtensionContext) -> Int {
         // Counted among `tabs(for:)`.
         guard let window = windowController else { return 0 }
@@ -2276,7 +2460,7 @@ extension Tab: WKWebExtensionTab {
     }
     func isLoadingComplete(for context: WKWebExtensionContext) -> Bool { !isLoading }
     func isSelected(for context: WKWebExtensionContext) -> Bool {
-        if miniWindow != nil { return true }
+        if pageWindow != nil { return true }
         guard let window = windowController else { return false }
         if window.tabManager.selectedTab === self { return true }
         // With none of its tabs in the space in front, the one `activeTab(for:)` gives, so a query finds it too.
@@ -2292,8 +2476,8 @@ extension Tab: WKWebExtensionTab {
     }
 
     func activate(for context: WKWebExtensionContext, completionHandler: @escaping ((any Error)?) -> Void) {
-        miniWindow?.window?.makeKeyAndOrderFront(nil)
-        if miniWindow == nil { windowController?.tabManager.select(self) }
+        pageWindow?.window?.makeKeyAndOrderFront(nil)
+        if pageWindow == nil { windowController?.tabManager.select(self) }
         completionHandler(nil)
     }
 
@@ -2311,9 +2495,12 @@ extension Tab: WKWebExtensionTab {
     }
 
     func close(for context: WKWebExtensionContext, completionHandler: @escaping ((any Error)?) -> Void) {
-        miniWindow?.window?.close()
-        if miniWindow == nil { windowController?.tabManager.close(self) }
-        completionHandler(nil)
+        if let window = pageWindow?.window {
+            window.performClose(nil)
+            completionHandler(nil)
+        } else {
+            closeUnlessItStays { completionHandler(nil) }
+        }
     }
 
     func reload(fromOrigin: Bool, for context: WKWebExtensionContext, completionHandler: @escaping ((any Error)?) -> Void) {
@@ -2333,6 +2520,12 @@ extension Tab: WKWebExtensionTab {
     func setMuted(_ muted: Bool, for context: WKWebExtensionContext, completionHandler: @escaping ((any Error)?) -> Void) {
         setMuted(muted); completionHandler(nil)
     }
+}
+
+/// A window that's one page, for extensions: a Zigzag Mini or an installed app's.
+@available(macOS 15.4, *)
+protocol PageWindow: NSWindowController, WKWebExtensionWindow {
+    var tab: Tab { get }
 }
 
 @available(macOS 15.4, *)
@@ -2394,6 +2587,8 @@ final class NativeMessagingHost {
     let extensionID: String
     /// This connection already pointed at its app.
     private var pointedAtApp = false
+    /// When this connection's helper started, until it says something.
+    private var unansweredSince: Date?
     /// Every helper running, kept alive here until it ends, so quitting Zigzag or turning the extension off
     /// ends them too instead of leaving them running.
     private static var running: [ObjectIdentifier: NativeMessagingHost] = [:]
@@ -2677,9 +2872,10 @@ final class NativeMessagingHost {
         var sent = 0
         // What the extension says before the helper is up waits for it.
         var waiting: [Any] = []
-        onMessage = { [weak owner] message in
+        onMessage = { [weak self, weak owner] message in
             received += 1
             if received == 1 { owner?.helperStarts[id] = nil }
+            self?.unansweredSince = nil
             owner?.nativeHostReplied(message, for: id)
             port.sendMessage(message, completionHandler: nil)
         }
@@ -2704,7 +2900,8 @@ final class NativeMessagingHost {
             guard started else { self.finish(); return }
             waiting.forEach { self.write($0) }
             waiting = []
-            self.pointAtAppIfWaiting(received: { received }, sent: { sent })
+            self.unansweredSince = Date()
+            self.pointAtAppIfWaiting(sent: { sent })
             self.keepBackgroundAwake()
         }
         let delay = delayBeforeStarting()
@@ -2730,20 +2927,27 @@ final class NativeMessagingHost {
     /// No answer yet usually means the app is waiting on you in its own window (unlock, or allow Zigzag the
     /// first time). Keep the connection open, never cut it, and point at that window once, only when you just used
     /// the extension: a connect from its background on its own (start, wake, reconnect) never shows it.
-    private func pointAtAppIfWaiting(received: @escaping () -> Int, sent: @escaping () -> Int, since: Date = Date(), again: Bool = false) {
+    private func pointAtAppIfWaiting(sent: @escaping () -> Int) {
         let id = extensionID
-        DispatchQueue.main.asyncAfter(deadline: .now() + (again ? 1 : CompanionAppNotice.patience)) { [weak self] in
-            guard let self, !self.finished, !self.pointedAtApp, received() == 0, self.process?.isRunning == true else { return }
-            if !again { ExtensionLog.write("native host for \(id) waiting on the app after \(sent()) sent") }
-            guard id == ExtensionStore.onePasswordID else { return }
-            self.owner?.windowForAppNotice(id, waitingSince: since) { [weak self] controller in
-                guard let self, !self.finished, !self.pointedAtApp, received() == 0 else { return }
-                self.pointedAtApp = true
-                self.pointAtApp(in: controller)
-            }
-            // Checked again each second while it waits, for a use that comes later.
-            self.pointAtAppIfWaiting(received: received, sent: sent, since: since, again: true)
+        DispatchQueue.main.asyncAfter(deadline: .now() + CompanionAppNotice.firstLook) { [weak self] in
+            guard let self, self.isWaitingOnApp else { return }
+            ExtensionLog.write("native host for \(id) waiting on the app after \(sent()) sent")
+            guard id == ExtensionStore.onePasswordID, self.pointAtAppAfterUse() else { return }
+            self.owner?.waitingOnApp.add(self)
         }
+    }
+
+    private var isWaitingOnApp: Bool { !finished && !pointedAtApp && unansweredSince != nil && process?.isRunning == true }
+
+    /// Points at the app if you just used the extension. False once there's nothing more to wait for.
+    fileprivate func pointAtAppAfterUse() -> Bool {
+        guard isWaitingOnApp, let owner, let since = unansweredSince else { return false }
+        owner.windowForAppNotice(extensionID, waitingSince: since) { [weak self] controller in
+            guard let self, self.isWaitingOnApp else { return }
+            self.pointedAtApp = true
+            self.pointAtApp(in: controller)
+        }
+        return !pointedAtApp
     }
 
     private func pointAtApp(in controller: BrowserWindowController) {

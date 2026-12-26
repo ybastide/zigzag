@@ -1,11 +1,19 @@
 import AppKit
+import WebKit
+
+/// What floats over a page in its window: the password menu and toasts about the page, in a pop-up window too.
+protocol PageOverlay: AnyObject {
+    /// The flipped layer over the pages where floating things go.
+    var promptOverlay: NSView { get }
+    /// Where page toasts go: the flipped overlay and the area in it. Windows with something over the page (the desk, an
+    /// AI app's bar) override this; everything else comes from `promptToast`, so all windows show toasts the same way.
+    var promptToastPlace: (over: NSView, area: NSRect) { get }
+}
 
 /// A window a page's own questions show in: a site's permission question and Save password? come up over the page
 /// that asked, in a browser window or Zigzag Mini alike. This is all they need to know about where they are.
-protocol PromptHost: AnyObject {
+protocol PromptHost: PageOverlay {
     var window: NSWindow? { get }
-    /// The flipped layer over the pages where floating things go.
-    var promptOverlay: NSView { get }
     /// Where `tab`'s page is, in the overlay's coordinates; nil while it isn't in front.
     func pageFrame(showing tab: Tab) -> NSRect?
     /// The page you're in (its pane, in a split), in the overlay's coordinates.
@@ -25,13 +33,11 @@ protocol PromptHost: AnyObject {
     var promptPageViews: [NSView] { get }
     /// Puts away whatever floats over the page, for a question to come up clear of it.
     func clearForPrompt()
-    /// Something over the question (the command bar) that keeps its own clicks and Esc.
+    /// Something over the question (the command bar) that keeps its own clicks and Esc. A question that comes up
+    /// meanwhile waits until it closes.
     var promptIsCovered: Bool { get }
     /// The address the question hangs from: a click there doesn't put it off.
     var promptAnchor: NSView? { get }
-    /// Where page toasts go: the flipped overlay and the area in it. Windows with something over the page (the desk, an
-    /// AI app's bar) override this; everything else comes from `promptToast`, so all windows show toasts the same way.
-    var promptToastPlace: (over: NSView, area: NSRect) { get }
     /// What sits at the top of `tab`'s page, or the page you're in for nil (an AI app's strip, a file's bar): questions
     /// go under it.
     func promptTopRoom(for tab: Tab?) -> CGFloat
@@ -49,7 +55,9 @@ extension PromptHost {
         area.size.height -= top
         return (promptOverlay, PageQuestions.area(area, below: PageQuestions.occupied(in: promptOverlay)))
     }
+}
 
+extension PageOverlay {
     /// A toast over the page. `action` adds a button (title and handler) for offers (Allow Once, Try Again), which stay
     /// longer; `closes` adds a ×. The button ignores clicks for its first half second so a click meant for the page
     /// can't hit it.
@@ -79,6 +87,12 @@ extension WindowManager {
         if let mini = MiniWindowController.all.first(where: { $0.tab === tab }) { return mini }
         return WebAppWindowController.all.first { $0.tab === tab }
     }
+
+    /// What floats over the page in `webView`: its window's, or its own pop-up window's.
+    func pageOverlay(for webView: WKWebView) -> PageOverlay? {
+        if let host = promptHost(for: webView.window) { return host }
+        return PopupWindowController.showing(webView)
+    }
 }
 
 extension BrowserWindowController: PromptHost {
@@ -98,7 +112,8 @@ extension BrowserWindowController: PromptHost {
     }
     var promptPageViews: [NSView] { root.paneCards }
     func clearForPrompt() {
-        closeFloatingPanels()
+        // A question comes up by itself, and you may be typing in the bookmark panel.
+        closeFloatingPanels(exceptBookmarkPanel: true)
         Toast.hide(in: self)
         WhatsNewOffer.close(in: self)
     }
@@ -109,7 +124,7 @@ extension BrowserWindowController: PromptHost {
     func promptTopRoom(for tab: Tab?) -> CGFloat {
         let card = tab.flatMap { tab in root.paneCards.first { ($0.webView as? BrowserWebView)?.owner === tab } }
             ?? root.paneCards.first { $0.isFocusedPane } ?? root.card
-        return card.aiStripRoom + card.fileBarRoom
+        return card.topRoom
     }
 }
 
@@ -154,6 +169,17 @@ extension BrowserWindowController: PromptHost {
         } else {
             // Mini and app windows have no desk or agent bar, but their toast still moves below the question.
             Toast.reposition(in: host)
+        }
+    }
+
+    /// The command bar closed: the questions that waited for it come up on the next turn, once what it opened is in
+    /// front.
+    static func barClosed(in host: PromptHost) {
+        DispatchQueue.main.async { [weak host] in
+            for case let question as PermissionPrompt in host?.promptOverlay.subviews ?? [] where question.waitsForBar {
+                question.waitsForBar = false
+                question.followTab()
+            }
         }
     }
 

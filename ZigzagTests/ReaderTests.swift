@@ -307,6 +307,34 @@ struct ReaderTests {
         #expect(view.webView.value(forKey: "drawsBackground") as? Bool == true)
     }
 
+    /// Its web process ends: the article comes back where you were in it. Again within a minute, the page shows instead.
+    @Test func theArticleComesBackWhenItsProcessEnds() async throws {
+        let view = ReaderView(store: .nonPersistent())
+        view.frame = NSRect(x: 0, y: 0, width: 900, height: 600)
+        view.layoutSubtreeIfNeeded()
+        var closed = false
+        view.onClose = { closed = true }
+        let text = (0..<80).map { "<p>Paragraph \($0)</p>" }.joined()
+        let article = Reader.Article(title: "T", byline: "", site: "S", content: text, length: 1, lang: "en")
+        view.show(article, from: try #require(URL(string: "https://example.com/story")))
+        func shows(at place: Int) async -> Bool {
+            for _ in 0..<500 {
+                if (try? await view.webView.runOwnScript("document.querySelectorAll('article p').length === 80 && scrollY === \(place)")) as? Bool == true { return true }
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+            return false
+        }
+        #expect(await shows(at: 0))
+        view.scrolled(to: 900)
+        let end = NSSelectorFromString("_killWebContentProcessAndResetState")
+        view.webView.perform(end)
+        #expect(await shows(at: 900))
+        #expect(!closed)
+        view.webView.perform(end)
+        for _ in 0..<200 where !closed { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(closed)
+    }
+
     /// The colors are five plain dots, each named, in the space editor's swatch size.
     @Test func theColorsKeepAllFiveThemes() {
         let row = ReaderSwatches()
@@ -340,11 +368,19 @@ struct ReaderToggleTests {
         #expect(controller.isReaderOnHere)
         #expect(button.isSelected)
         let reader = try #require(controller.readerHere)
+        let window = try #require(controller.window)
+        window.layoutIfNeeded()
         reader.optionsButton.button.onClick?(NSEvent())
         #expect(ReaderOptions.isOpen(in: controller.window))
         #expect(reader.optionsButton.button.isSelected && reader.presence.panelOpen)
         #expect(ReaderOptions.debugCurrent?.debugRowCount == 4)
         #expect(ReaderOptions.debugCurrent?.debugThemes == Reader.Preferences.Theme.allCases)
+        // It stays in a window made narrower.
+        let panel = try #require(ReaderOptions.debugCurrent)
+        let room = controller.root.overlay.bounds.width - panel.frame.maxX
+        window.setFrame(NSRect(x: 0, y: 0, width: 760, height: 600), display: false)
+        window.layoutIfNeeded()
+        #expect(abs(controller.root.overlay.bounds.width - panel.frame.maxX - room) < 1)
         // A second click on the address's button: Reader goes, its panel with it, never the panel alone.
         button.onClick?(NSEvent())
         #expect(!controller.isReaderOnHere)
@@ -369,9 +405,7 @@ struct ReaderToggleTests {
         controller.showReader(article, in: tab, from: url, store: .nonPersistent())
         #expect(controller.isReaderOnHere)
         func readerTakesEscape(markedText: Bool = false) -> Bool {
-            BrowserWindowController.readerTakesEscape(floatingPanel: controller.hasFloatingPanel,
-                                                      findBarVisible: controller.findBar.isVisible,
-                                                      markedText: markedText)
+            BrowserWindowController.readerTakesEscape(inFront: controller.escIsForWhatsInFront, markedText: markedText)
         }
         #expect(readerTakesEscape())
         controller.findBar.show(focus: false, animated: false, searches: false)
@@ -414,6 +448,26 @@ struct ReaderInSplitTests {
         button.onClick?(NSEvent())
         #expect(!controller.isShowingReader)
         #expect(!button.isSelected)
+    }
+
+    /// Esc closes Reader with you in its half; in the other half it's that page's, and in a name being typed the name's.
+    @Test func escInTheOtherHalfOrANameLeavesReader() async throws {
+        try await inWindow(split: true) { shown in
+            let (controller, manager) = (shown.controller, shown.manager)
+            let window = try #require(controller.window)
+            let esc = try NSEvent.key(53, [], typed: "\u{1b}", in: window)
+            manager.select(shown.story)
+            window.makeFirstResponder(nil)
+            #expect(controller.readerTakesEsc(esc))
+            manager.select(shown.other)
+            #expect(controller.isShowingReader && !controller.readerTakesEsc(esc))
+            manager.select(shown.story)
+            let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 100, height: 22))
+            controller.root.overlay.addSubview(field)
+            defer { field.removeFromSuperview() }
+            try #require(window.makeFirstResponder(field))
+            #expect(window.firstResponder is NSText && !controller.readerTakesEsc(esc))
+        }
     }
 
     /// Its page went to another address while you were in the other half: back on it, Reader is gone, not on the old story.
@@ -500,6 +554,23 @@ struct ReaderInSplitTests {
             manager.unsplit(shown.story)
             manager.select(shown.other)
             #expect(!controller.isShowingReader, "off the screen, its page takes Reader with it")
+        }
+    }
+
+    /// After a rename in the sidebar, and after the command bar, typing goes to the article, not the page under it.
+    @Test func theKeyboardComesBackToTheArticle() async throws {
+        try await inWindow(split: false) { shown in
+            let controller = shown.controller
+            let reader = try #require(shown.reader), window = try #require(controller.window)
+            controller.sidebar.list.reload(animated: false)
+            controller.sidebar.layoutSubtreeIfNeeded()
+            controller.sidebar.list.beginRenaming(tab: shown.story.id)
+            let editor = try #require(window.firstResponder as? NSTextView)
+            editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+            #expect(window.firstResponder === reader.webView)
+            window.makeFirstResponder(nil)
+            controller.commandBarRestoreFocus()
+            #expect(window.firstResponder === reader.webView)
         }
     }
 

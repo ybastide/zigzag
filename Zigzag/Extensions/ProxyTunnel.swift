@@ -38,6 +38,9 @@ nonisolated final class ProxyTunnel: @unchecked Sendable {
     private var source: PacSource
     private var script: Task<Result<ProxyScript, ProxyFailure>, Never>
     private var bad: [ProxyHop: Date] = [:]
+    /// How many times the network has changed: a proxy that failed across a change isn't marked for it.
+    private var networkChanges = 0
+    private var pathKnown = false
     /// A script at a URL that failed to load is fetched again from then on, waiting twice as long each time.
     private var retryAt: Date?
     private let firstRetry: TimeInterval
@@ -61,7 +64,9 @@ nonisolated final class ProxyTunnel: @unchecked Sendable {
     private var resolverReached = true
     /// Names whose lookup just failed that way, and when.
     private var lookupsFailed: [String: Date] = [:]
-    /// A network change fetches a failed script again at once.
+    /// Secure DNS: whether each name a page last connected to was on this Mac or its network.
+    private var onNetwork: [String: Bool] = [:]
+    /// A network change fetches a failed script again at once, and gives every proxy another chance.
     private let path = NWPathMonitor()
 
     init(source: PacSource, onFailure: @escaping @Sendable (ProxyFailure) -> Void = { _ in }, onStopped: @escaping @Sendable () -> Void = {},
@@ -116,10 +121,20 @@ nonisolated final class ProxyTunnel: @unchecked Sendable {
             self.accept(connection)
         }
         path.pathUpdateHandler = { [weak self] path in
-            guard let self, path.status == .satisfied else { return }
-            self.lock.withLock { if self.retryAt != nil { self.retryAt = .distantPast } }
+            guard let self else { return }
+            // The first says how the network is, not that it changed.
+            let first = self.lock.withLock { defer { self.pathKnown = true }; return !self.pathKnown }
+            if !first, path.status == .satisfied { self.networkChanged() }
         }
         path.start(queue: queue)
+    }
+
+    private func networkChanged() {
+        lock.withLock {
+            networkChanges += 1
+            bad.removeAll()
+            if retryAt != nil { retryAt = .distantPast }
+        }
     }
 
     private func failed(_ error: Error) {
@@ -153,6 +168,8 @@ nonisolated final class ProxyTunnel: @unchecked Sendable {
     #if DEBUG
     /// Tests: the listener fails as if the system stopped it.
     func debugFail() { queue.async { self.failed(POSIXError(.ENETDOWN)) } }
+    /// Tests: the Mac is on another network.
+    func debugNetworkChanged() { networkChanged() }
     #endif
 
     /// A new setting from the extension: the script is loaded again.
@@ -216,24 +233,9 @@ nonisolated final class ProxyTunnel: @unchecked Sendable {
                 text = data
             } else if let url = source.url {
                 do {
-                    let configuration = URLSessionConfiguration.ephemeral
-                    configuration.timeoutIntervalForRequest = 10
-                    configuration.timeoutIntervalForResource = 15
-                    let session = URLSession(configuration: configuration)
-                    defer { session.finishTasksAndInvalidate() }
-                    let (bytes, response) = try await session.bytes(from: url)
-                    if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-                        return .failure(.script("Couldn't fetch the PAC script: HTTP \(http.statusCode)"))
-                    }
-                    // Stopped as soon as it's over the limit, not after it has all arrived.
-                    let tooLarge = ProxyFailure.script("The PAC script is over 8 MB")
-                    guard response.expectedContentLength <= maxScriptSize else { bytes.task.cancel(); return .failure(tooLarge) }
-                    var body = Data()
-                    for try await byte in bytes {
-                        body.append(byte)
-                        if body.count > maxScriptSize { bytes.task.cancel(); return .failure(tooLarge) }
-                    }
-                    text = String(decoding: body, as: UTF8.self)
+                    text = String(decoding: try await fetch(url), as: UTF8.self)
+                } catch let failure as ProxyFailure {
+                    return .failure(failure)
                 } catch {
                     return .failure(.script("Couldn't fetch the PAC script: \(error.localizedDescription)"))
                 }
@@ -244,6 +246,30 @@ nonisolated final class ProxyTunnel: @unchecked Sendable {
             if let failure = await script.check() { return .failure(failure) }
             return .success(script)
         }
+    }
+
+    private static let tooLarge = ProxyFailure.script("The PAC script is over 8 MB")
+
+    /// The script at `url`. Over plain http, only from this Mac or its network (Info.plist): elsewhere, anyone on the
+    /// way could replace it and choose the proxy pages go through.
+    static func fetch(_ url: URL) async throws -> Data {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = 10
+        configuration.timeoutIntervalForResource = 15
+        let session = URLSession(configuration: configuration)
+        defer { session.finishTasksAndInvalidate() }
+        let (bytes, response) = try await session.bytes(from: url)
+        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            throw ProxyFailure.script("Couldn't fetch the PAC script: HTTP \(http.statusCode)")
+        }
+        // Stopped as soon as it's over the limit, not after it has all arrived.
+        guard response.expectedContentLength <= maxScriptSize else { bytes.task.cancel(); throw tooLarge }
+        var body = Data()
+        for try await byte in bytes {
+            body.append(byte)
+            if body.count > maxScriptSize { bytes.task.cancel(); throw tooLarge }
+        }
+        return body
     }
 
     // MARK: One connection
@@ -275,10 +301,9 @@ nonisolated final class ProxyTunnel: @unchecked Sendable {
             try? await client.send(Data("HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8))
             return
         }
-        let expected = Data("\(username):\(password)".utf8).base64EncodedString()
         let given = lines.dropFirst().first { $0.lowercased().hasPrefix("proxy-authorization:") }
             .map { $0.dropFirst("proxy-authorization:".count).split(separator: " ", omittingEmptySubsequences: true) }
-        guard let given, given.count == 2, given[0].lowercased() == "basic", given[1] == expected else {
+        guard let given, given.count == 2, given[0].lowercased() == "basic", let user = user(signedInWith: given[1]) else {
             try? await client.send(Data("HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"Lacet\"\r\nContent-Length: 0\r\n\r\n".utf8))
             return
         }
@@ -291,6 +316,7 @@ nonisolated final class ProxyTunnel: @unchecked Sendable {
         var opened: (link: ProxyLink, early: Data)?
         let chosen = bypassingLoopback && Self.isLoopback(host) ? [.direct] : await hops(host: host, port: port)
         for hop in ordered(chosen) {
+            let changes = lock.withLock { networkChanges }
             do {
                 opened = try await open(hop, host: host, port: port)
                 lock.withLock { _ = bad.removeValue(forKey: hop) }
@@ -302,7 +328,7 @@ nonisolated final class ProxyTunnel: @unchecked Sendable {
                 break
             } catch {
                 guard let server = hop.server else { continue }
-                lock.withLock { bad[hop] = Date().addingTimeInterval(300) }
+                lock.withLock { if networkChanges == changes { bad[hop] = Date().addingTimeInterval(300) } }
                 lastFailure = ProxyFailure(error: "net::ERR_PROXY_CONNECTION_FAILED", details: "\(server.host):\(server.port): \(error)", fatal: true)
             }
         }
@@ -312,6 +338,11 @@ nonisolated final class ProxyTunnel: @unchecked Sendable {
             return
         }
         defer { upstream.cancel() }
+        upstream.endWhenNotViable()
+        guard allows(host, at: upstream.remoteAddress, to: user) else {
+            try? await client.send(Data("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".utf8))
+            return
+        }
         do {
             try await client.send(Data("HTTP/1.1 200 Connection Established\r\n\r\n".utf8))
             if !early.isEmpty { try await client.send(early) }
@@ -431,6 +462,47 @@ nonisolated final class ProxyTunnel: @unchecked Sendable {
             }
             return false
         }
+    }
+
+    // MARK: What a page names
+
+    private static let publicOnly = "public@"
+
+    /// The username for what a page names and Zigzag fetches (an icon, a style sheet): only public addresses are opened
+    /// for it, checked as it connects. `page`: the page's host, whose own site may be on this network with it.
+    static func publicUsername(for page: String? = nil) -> String {
+        // An address with colons can't be in a Basic username, and has no site of its own.
+        publicOnly + (page.flatMap { $0.contains(":") ? nil : $0.lowercased() } ?? "")
+    }
+
+    /// The username given with this tunnel's password, when it's one of its own.
+    private func user(signedInWith basic: Substring) -> String? {
+        guard let text = Data(base64Encoded: String(basic)).map({ String(decoding: $0, as: UTF8.self) }),
+              let colon = text.firstIndex(of: ":"), text[text.index(after: colon)...] == password else { return nil }
+        let user = String(text[..<colon])
+        return user == username || user.hasPrefix(Self.publicOnly) ? user : nil
+    }
+
+    /// Whether `user` may have the connection to `host` that opened at `remote`. Pages may have any.
+    private func allows(_ host: String, at remote: String?, to user: String) -> Bool {
+        let name = host.lowercased(), isPublic = remote.map(IconAddress.isPublicConnection) ?? false
+        guard user.hasPrefix(Self.publicOnly) else {
+            if resolver != nil {
+                lock.withLock {
+                    if onNetwork.count >= 1000 { onNetwork = onNetwork.filter(\.value) }
+                    onNetwork[name] = remote == nil ? nil : !isPublic
+                }
+            }
+            return true
+        }
+        let page = String(user.dropFirst(Self.publicOnly.count))
+        return isPublic || Self.isOwn(name, of: page, pageOnNetwork: lock.withLock { onNetwork[page] })
+    }
+
+    /// Whether `host`, on this network, is `page`'s own site while the page is there too (an intranet's), as
+    /// `FaviconStore.mayFetch` allows. `pageOnNetwork`: nil when no page connected to it yet: only its own name then.
+    static func isOwn(_ host: String, of page: String, pageOnNetwork: Bool?) -> Bool {
+        (pageOnNetwork ?? (host == page)) && IconAddress.sameSite(host, page)
     }
 
     // MARK: Reaching the site
@@ -598,6 +670,32 @@ nonisolated final class ProxyLink: @unchecked Sendable {
         guard let remote = connection.currentPath?.remoteEndpoint else { return true }
         if case .hostPort(.name, _) = remote { return true }
         return false
+    }
+
+    /// The address an open connection reached; nil when that isn't known.
+    var remoteAddress: String? {
+        guard !isLookingUp, case .hostPort(let host, _)? = connection.currentPath?.remoteEndpoint else { return nil }
+        return "\(host)"
+    }
+
+    /// How many times an open connection's network came or went.
+    private var viabilityTurn = 0
+
+    /// Once open: ends the connection when it has had no network for `grace` seconds. After a move to another network
+    /// one can stay open with nothing arriving, and the page behind it would wait on it.
+    func endWhenNotViable(for grace: TimeInterval = 2) {
+        connection.viabilityUpdateHandler = { [weak self] viable in self?.viabilityChanged(viable, grace: grace) }
+    }
+
+    /// Called on `queue`.
+    func viabilityChanged(_ viable: Bool, grace: TimeInterval) {
+        viabilityTurn += 1
+        guard !viable else { return }
+        let turn = viabilityTurn
+        queue.asyncAfter(deadline: .now() + grace) { [weak self] in
+            guard let self, self.viabilityTurn == turn else { return }
+            self.connection.cancel()
+        }
     }
 
     /// Fails `open` with `error` if it hasn't finished yet.
