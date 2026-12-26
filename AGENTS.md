@@ -35,8 +35,8 @@ Two builds can have the same version and build number: compare `codesign -dvvv` 
 
 ### Tests
 
-- They expect US English: with another system language, run `xcodebuild test -project Zigzag.xcodeproj -scheme Zigzag
-  -testLanguage en -testRegion US`. With `-xctestrun` those two options are silently ignored.
+- They expect US English. `scripts/test.sh` sets it; when you call `xcodebuild test` yourself, add `-testLanguage en
+  -testRegion US`. With `-xctestrun` those two options are silently ignored.
 - The displays must be awake, or popover and first-tab tests fail.
 - Don't run `screencapture`: it brings up macOS's Screen Recording question.
 - Timing tests can fail on a busy Mac. Run one alone before blaming a change.
