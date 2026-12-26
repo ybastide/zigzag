@@ -36,6 +36,8 @@ export TEST_RUNNER_ZIGZAG_TEST_VAULT=memory
 # Suites run in a process of their own with every string pseudo-localized from launch (docs/i18n/README.md).
 pseudo=(PseudoLocalizedLayoutTests)
 xcb=(xcodebuild -project Zigzag.xcodeproj -scheme Zigzag -destination 'platform=macOS' -derivedDataPath "$dd")
+# The tests compare US English text, whatever this Mac's language.
+english=(-testLanguage en -testRegion US)
 # ZZ_JOBS caps the compile jobs, so a build leaves room for whoever is using the Mac.
 [ -n "${ZZ_JOBS:-}" ] && xcb+=(-jobs "$ZZ_JOBS")
 
@@ -70,7 +72,7 @@ elif [ ${#only[@]} -gt 0 ]; then
     printf -- '-only-testing:ZigzagTests/%s ' "$suite" >> "$logs/$shard"
   done
 else
-  "${xcb[@]}" test-without-building -enumerate-tests -test-enumeration-style flat -test-enumeration-format json \
+  "${xcb[@]}" test-without-building "${english[@]}" -enumerate-tests -test-enumeration-style flat -test-enumeration-format json \
     -test-enumeration-output-path "$logs/tests.json" > "$logs/enumerate.log" 2>&1 || { echo "couldn't list the tests"; exit 1; }
   python3 -I - "$logs/tests.json" "$times" "$workers" "$logs" "$shard_of" "${pseudo[@]}" <<'EOF'
 import json, os, sys
@@ -238,7 +240,7 @@ for shard in $(ls "$logs" | grep -E '^shard-([0-9]+|pseudo)$' | sed "s|^|$logs/|
   # The test host is told its shard, so the watchdog can find it.
   export TEST_RUNNER_ZZ_TEST_SHARD="${shard##*/}"
   # shellcheck disable=SC2046
-  "${xcb[@]}" test-without-building -parallel-testing-enabled NO -test-timeouts-enabled YES \
+  "${xcb[@]}" test-without-building "${english[@]}" -parallel-testing-enabled NO -test-timeouts-enabled YES \
     -maximum-test-execution-time-allowance 600 -resultBundlePath "$shard.xcresult" $(cat "$shard") > "$shard.log" 2>&1 &
   pids+=($!)
   watch_shard "${shard##*/}" $! "$shard.log" &
